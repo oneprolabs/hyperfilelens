@@ -378,6 +378,22 @@ button:disabled {
   padding-block: 16px 20px;
 }
 
+.bc-quota-notice-with-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.bc-quota-notice-with-action > .bc-dialog-link {
+  min-height: 24px;
+  text-decoration: none;
+}
+
+.bc-quota-notice-with-action > .bc-dialog-link:is(:hover, :focus-visible) {
+  text-decoration: underline;
+}
+
 .bc-usage-compact .bundle-meter {
   padding-block: 8px;
 }
@@ -474,6 +490,10 @@ button:disabled {
   display: grid;
   gap: 4px;
   margin-block-start: 8px;
+}
+
+.billing-facts dd {
+  text-align: end;
 }
 
 .billing-facts .bc-renewal-risk-status {
@@ -1497,15 +1517,22 @@ button:disabled {
   margin: 16px 0;
 }
 
-.scenario-yearly {
-  margin: 0 0 16px;
-  padding: 10px 12px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+.bc-free-plan-note {
+  margin: 8px 0 0;
+  color: #606875;
+  font-size: 13px;
 }
 
-.scenario-yearly .scenario-grid {
-  margin: 8px 0 0;
+.bc-free-plan-actions {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+}
+
+@media (max-width: 700px) {
+  .bc-free-plan-actions {
+    justify-content: flex-start;
+  }
 }
 
 .bc-usage-near-limit {

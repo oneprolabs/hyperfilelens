@@ -7,7 +7,7 @@ import HflToastViewport from '../../components/feedback/HflToastViewport.vue'
 import { notifyError, notifySuccess } from '../../lib/notify'
 import { ArrowDown, ArrowLeft, ArrowUp, Bell, CalendarX, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Clock, CreditCard, FlaskConical, Gauge, HardDrive, Network, ReceiptText, RefreshCw, ShieldCheck, Sparkles, UserRound, Wallet, XCircle } from 'lucide-vue-next'
 import logo from '../../../public/brand/images/hyperfilelens-lockup-on-dark.png'
-import { billingRecordFor, changeRenewalPaymentMethod, createOrder, isAwaitingCompletion, isFailedRenewalForSubscription, isRenewalMethodAuthorized, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, paymentMethods, planFor, planPrice, plans, publicGatewayCapacityMb, refreshDemoPayment, renewalPaymentMethodFor, renewalReminderDays, renewalReminderFor, settle, submitDemoPayment, supportsAutoRenewal, urgentRenewalReminderDays, walletMethods, willAutoRenew, yearlyDemoMonthsSaved, yearlyDemoSavings } from './model'
+import { billingRecordFor, canManuallyRenew, changeRenewalPaymentMethod, createOrder, isAwaitingCompletion, isFailedRenewalForSubscription, isRenewalMethodAuthorized, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, paymentMethods, planFor, planPrice, plans, prepaidRenewalFor, publicGatewayCapacityMb, refreshDemoPayment, renewalPaymentMethodFor, renewalReminderDays, renewalReminderFor, settle, submitDemoPayment, supportsAutoRenewal, urgentRenewalReminderDays, walletMethods, willAutoRenew, yearlyMonthsSaved, yearlySavings } from './model'
 import type { Account, Choice, Cycle, Order, Outcome, PaymentMethod, PlanId, RenewalPaymentMethod, WalletMethod } from './model'
 
 const { t, locale } = useI18n()
@@ -15,8 +15,7 @@ const storageKey = 'hfl-personal-subscription-preview-v5'
 const profiles = ['personalA', 'personalB', 'organizationMember'] as const
 const profile = ref<typeof profiles[number]>('personalA')
 const personal = computed(() => profile.value !== 'organizationMember')
-type PreviewAccount = Account & { yearlyPurchaseDemo?: true; comparisonCycle?: Cycle }
-type PreviewAccounts = Record<typeof profiles[number], PreviewAccount>
+type PreviewAccounts = Record<typeof profiles[number], Account>
 function demoAccounts(): PreviewAccounts {
   const personalA = newAccount()
   const personalB = newAccount()
@@ -57,9 +56,21 @@ const supplementalUsage = [
 const collapsed = ref(false)
 const accountNavigation = ref(true)
 const accountMenu = ref<HTMLDetailsElement>()
-const yearlyReminderScenarios = ['demoLateUpgrade', 'demoYearlyManualRenewal', 'demoYearlyManualRenewalUrgent'] as const
-const yearlyScenarios = ['demoYearlyFirstPurchase', 'demoYearly', ...yearlyReminderScenarios] as const
-const scenarios = ['resetDemo', 'demoMonthly', 'demoMonthlyManualRenewal', 'demoTokens', 'demoStorage', 'demoUsageNearLimits', 'demoOverdue', 'demoScheduled', 'demoScheduledStorageWarning', 'demoScheduledStorageBlocked', 'demoPending', 'demoActivating', 'demoActivationIssue', 'demoUsageSyncing', 'demoUsagePartial', 'demoUsageUnknown', 'demoUsageFreeExhausted'] as const
+const scenarios = [
+  'resetDemo', 'demoMonthly', 'demoMonthlyEarlyRenewal', 'demoMonthlyManualRenewal',
+  'demoYearlyAutoRenewalNotNearExpiry', 'demoYearlyAutoRenewal', 'demoYearlyEarlyRenewal', 'demoYearlyManualRenewal', 'demoYearlyManualRenewalUrgent',
+  'demoTokens', 'demoStorage', 'demoUsageNearLimits', 'demoOverdue', 'demoScheduled', 'demoScheduledStorageWarning', 'demoScheduledStorageBlocked',
+  'demoPending', 'demoActivating', 'demoActivationIssue', 'demoUsageSyncing', 'demoUsagePartial', 'demoUsageUnknown', 'demoUsageFreeExhausted', 'demoUsageFreeStorageFull',
+] as const
+const renewalScenarios: Partial<Record<typeof scenarios[number], { cycle: Cycle; days?: number; autoRenew: boolean }>> = {
+  demoMonthlyEarlyRenewal: { cycle: 'monthly', autoRenew: false },
+  demoMonthlyManualRenewal: { cycle: 'monthly', days: urgentRenewalReminderDays, autoRenew: false },
+  demoYearlyAutoRenewalNotNearExpiry: { cycle: 'yearly', autoRenew: true },
+  demoYearlyAutoRenewal: { cycle: 'yearly', days: renewalReminderDays, autoRenew: true },
+  demoYearlyEarlyRenewal: { cycle: 'yearly', autoRenew: false },
+  demoYearlyManualRenewal: { cycle: 'yearly', days: renewalReminderDays, autoRenew: false },
+  demoYearlyManualRenewalUrgent: { cycle: 'yearly', days: urgentRenewalReminderDays, autoRenew: false },
+}
 const outcomes = ['paid', 'failed', 'processing', 'activating', 'activationIssue'] as const
 const orderStatuses = ['pending', ...outcomes, 'cancelled', 'superseded'] as const
 type View = 'home' | 'usage' | 'plans' | 'checkout' | 'payment' | 'order' | 'unavailable'
@@ -93,6 +104,7 @@ function syncRoute() {
   const fromCurrentProfile = snapshot?.profile === profile.value ? snapshot : undefined
   const renewalOnly = nextView === 'plans' && params.get('eligible') === 'renewal' && showBlockedScheduleCard.value
   const enteringPlans = nextView === 'plans' && (previous.view !== 'plans' || !!previous.renewalOnly !== renewalOnly)
+  if (enteringPlans) cycle.value = (renewalOnly ? subscription.value?.scheduled?.cycle : subscription.value?.cycle) ?? 'yearly'
   route.value = { view: nextView, id, renewalOnly }
   progressReturn.value = nextView === 'payment' && fromCurrentProfile?.orderId === id ? fromCurrentProfile : undefined
   if (previous.view === 'payment' && nextView === 'home' && fromCurrentProfile && fromCurrentProfile.orderId === previous.id) {
@@ -197,11 +209,7 @@ const cardRenewalAccepted = ref(false)
 const walletRenewalAccepted = ref(false)
 const scheduledPlan = ref<PlanId>('plus')
 const subscription = computed(() => account.value.subscription)
-const showCycleComparison = computed(() => account.value.comparisonCycle !== undefined || account.value.yearlyPurchaseDemo === true || subscription.value?.cycle === 'yearly')
-const cycle = computed<Cycle>({
-  get: () => account.value.comparisonCycle ?? subscription.value?.cycle ?? (account.value.yearlyPurchaseDemo ? 'yearly' : 'monthly'),
-  set: value => { if (showCycleComparison.value) account.value.comparisonCycle = value },
-})
+const cycle = ref<Cycle>('yearly')
 const current = computed(() => planFor(subscription.value?.plan ?? 'free'))
 const renewalMethod = computed(() => renewalPaymentMethodFor(subscription.value))
 const renewalMethodChoices = computed<RenewalPaymentMethod[]>(() => ['card', ...availableWallets.value])
@@ -222,7 +230,7 @@ const modalTitle = computed(() => {
   if (modal.value === 'manage') {
     if (verifyingRenewalMethod.value) return 'verifyRenewalMethodTitle'
     if (editingRenewalMethod.value) return 'changeRenewalMethodTitle'
-    if (!confirmingRenewal.value) return 'manageAutoRenewal'
+    if (!confirmingRenewal.value) return 'renewalSettings'
     return subscription.value?.autoRenew ? 'disableRenewal' : 'enableRenewal'
   }
   if (modal.value === 'schedule') return subscription.value?.scheduled ? 'replaceScheduleTitle' : 'scheduledTitle'
@@ -281,7 +289,9 @@ const orderBannerCopy: Partial<Record<Order['status'], { title: string; action: 
 }
 const pendingBanner = computed(() => pending.value && orderBannerCopy[pending.value.status])
 const renewalReminder = computed(() => scheduledRenewalAtRisk.value || inFlight.value || pending.value?.action === 'renewal' ? null : renewalReminderFor(account.value))
-const showManualRenewalAction = computed(() => renewalReminder.value?.automatic === false && !subscription.value?.scheduled)
+const showManualRenewalAction = computed(() => canManuallyRenew(account.value))
+const showRenewalActionInReminder = computed(() => showManualRenewalAction.value && renewalReminder.value?.automatic === false)
+const prepaidRenewal = computed(() => prepaidRenewalFor(account.value))
 const renewalReminderText = computed(() => {
   const reminder = renewalReminder.value
   if (!reminder) return ''
@@ -384,17 +394,21 @@ const meters = computed(() => {
   const tokenNote = !complete ? t(`usage_${usageStatus === 'complete' ? 'unknown' : usageStatus}`)
     : resetDate ? t('tokensRemaining', { remaining, date: date(resetDate) }) : remaining
   const storageRemaining = size(Math.max(0, Math.round((current.value.storage - storage) * 100) / 100))
-  const canUpgrade = current.value.id !== 'max'
+  const upgradeAction = subscription.value ? 'viewHigherPlans' : 'viewPaidPlans'
+  const storageFull = storage >= current.value.storage
+  const tokensFull = complete && tokens >= current.value.tokens
+  const canUpgradeStorage = plans.some(plan => plan.storage > Math.max(current.value.storage, storage))
+  const canUpgradeTokens = plans.some(plan => plan.tokens > current.value.tokens && plan.storage >= storage)
   const percent = (used: number, limit: number) => used >= limit ? 100 : Math.floor(used / limit * 100)
-  const storageNotice = storage >= current.value.storage ? 'storageLimit' : nearingQuota(storage, current.value.storage) ? 'storageNearLimit' : null
-  const tokenNotice = !complete ? null : tokens >= current.value.tokens
-    ? !subscription.value ? 'freeTokenLimit' : !resetDate ? 'tokenLimitBeforeExpiry' : canUpgrade ? 'tokenLimit' : 'maxTokenLimit'
+  const storageNotice = storageFull ? 'storageLimit' : nearingQuota(storage, current.value.storage) ? 'storageNearLimit' : null
+  const tokenNotice = !complete ? null : tokensFull
+    ? !subscription.value ? 'freeTokenLimit' : !resetDate ? 'tokenLimitBeforeExpiry' : canUpgradeTokens ? 'tokenLimit' : 'maxTokenLimit'
     : nearingQuota(tokens, current.value.tokens) ? 'tokenNearLimit' : null
   return [
-    { key: 'storage', label: t(subscription.value ? 'usedStorage' : 'freeStorage'), used: size(storage), limit: inactive.value ? null : size(current.value.storage), percent: inactive.value ? null : percent(storage, current.value.storage), full: storage >= current.value.storage, notice: inactive.value ? null : storageNotice, note: inactive.value ? null : t(subscription.value ? 'capacity' : 'freeCapacity', { remaining: storageRemaining }) },
+    { key: 'storage', label: t(subscription.value ? 'usedStorage' : 'freeStorage'), used: size(storage), limit: inactive.value ? null : size(current.value.storage), percent: inactive.value ? null : percent(storage, current.value.storage), full: storageFull, notice: inactive.value ? null : storageNotice, upgradeAction: !inactive.value && storageFull && canUpgradeStorage ? upgradeAction : null, note: inactive.value ? null : t(subscription.value ? 'capacity' : 'freeCapacity', { remaining: storageRemaining }) },
     inactive.value
       ? { key: 'token', label: t('aiAccess'), used: t('aiAccessPaused'), limit: null, percent: null, full: false, note: null }
-      : { key: 'token', label: t('tokenUsage'), used: tokens === null ? '—' : number(tokens), limit: number(current.value.tokens), percent: complete ? percent(tokens, current.value.tokens) : null, full: complete && tokens >= current.value.tokens, notice: tokenNotice, note: tokenNote, breakdown: { input: tokens === null ? '—' : number(input), output: tokens === null ? '—' : number(output) } },
+      : { key: 'token', label: t('tokenUsage'), used: tokens === null ? '—' : number(tokens), limit: number(current.value.tokens), percent: complete ? percent(tokens, current.value.tokens) : null, full: tokensFull, notice: tokenNotice, upgradeAction: tokensFull && canUpgradeTokens ? upgradeAction : null, note: tokenNote, breakdown: { input: tokens === null ? '—' : number(input), output: tokens === null ? '—' : number(output) } },
   ]
 })
 function openModal(key: string) {
@@ -531,6 +545,7 @@ function switchProfile(value: typeof profiles[number]) {
   subscriptionFeedback.value = ''
   cancelledBillId.value = ''
   profile.value = value
+  cycle.value = 'yearly'
   outcome.value = 'paid'
   walletAvailability.value = 'available'
   clearBillingFilters()
@@ -540,30 +555,32 @@ function switchProfile(value: typeof profiles[number]) {
 function changePlan() {
   go('plans')
 }
-function loadScenario(scene: typeof scenarios[number] | typeof yearlyScenarios[number]) {
+function loadScenario(scene: typeof scenarios[number]) {
   subscriptionFeedback.value = ''
   cancelledBillId.value = ''
-  const next: PreviewAccount = newAccount()
-  const yearly = yearlyScenarios.some(item => item === scene)
-  if (yearly) next.comparisonCycle = 'yearly'
+  const next = newAccount()
   if (scene === 'demoUsageFreeExhausted') {
     next.totalTokens = planFor('free').tokens
     next.input = next.totalTokens
-  } else if (scene !== 'resetDemo' && scene !== 'demoYearlyFirstPurchase') {
-    const nearRenewal = yearlyReminderScenarios.some(item => item === scene)
+  } else if (scene === 'demoUsageFreeStorageFull') {
+    next.storage = planFor('free').storage
+  } else if (scene !== 'resetDemo') {
     const scheduledStorageExceeded = scene === 'demoScheduledStorageWarning' || scene === 'demoScheduledStorageBlocked'
     const scheduled = scene === 'demoScheduled' || scheduledStorageExceeded
-    const order = createOrder(next, { plan: scheduled ? 'pro' : 'plus', cycle: yearly ? 'yearly' : 'monthly' }, 'purchase')
+    const renewal = renewalScenarios[scene]
+    const order = createOrder(next, { plan: scheduled ? 'pro' : 'plus', cycle: renewal?.cycle ?? 'monthly' }, 'purchase')
     if (scene === 'demoActivating' || scene === 'demoActivationIssue') settle(next, order, scene === 'demoActivating' ? 'activating' : 'activationIssue')
     else if (scene !== 'demoPending') {
       settle(next, order, 'paid')
-      if ((nearRenewal || scene === 'demoMonthlyManualRenewal') && next.subscription) {
-        if (yearly) for (let index = 0; index < 11; index++) nextTokenPeriod(next)
-        const days = scene === 'demoYearlyManualRenewalUrgent' || !yearly ? urgentRenewalReminderDays : renewalReminderDays
-        const end = new Date(next.subscription.end)
-        end.setUTCDate(end.getUTCDate() - days)
-        next.today = end.toISOString().slice(0, 10)
-        next.subscription.autoRenew = scene === 'demoLateUpgrade'
+      if (renewal && next.subscription) next.subscription.autoRenew = renewal.autoRenew
+      if (renewal?.days !== undefined && next.subscription) {
+        const reminderDate = new Date(next.subscription.end)
+        reminderDate.setUTCDate(reminderDate.getUTCDate() - renewal.days)
+        const target = reminderDate.toISOString().slice(0, 10)
+        for (let reset = nextTokenResetDate(next); reset && reset <= target; reset = nextTokenResetDate(next)) {
+          nextTokenPeriod(next)
+        }
+        next.today = target
       }
       const plan = planFor(order.plan)
       next.storage = scheduledStorageExceeded ? 105 : scene === 'demoStorage' ? plan.storage + 5 : scene === 'demoUsageNearLimits' ? plan.storage * 0.95 : 28.6
@@ -587,6 +604,7 @@ function loadScenario(scene: typeof scenarios[number] | typeof yearlyScenarios[n
     }
   }
   account.value = next
+  cycle.value = 'yearly'
   outcome.value = 'paid'
   dialog.value?.close()
   go(scene.startsWith('demoUsage') ? 'usage' : 'home')
@@ -665,7 +683,7 @@ function confirmModal() {
     <main class="main">
       <div v-if="view === 'usage'" class="bc-usage-page-heading">
         <h1 class="page-title">{{ t('usage') }}</h1>
-        <button type="button" class="btn" :class="{ link: !subscription }" @click="go('home')">{{ t(subscription ? 'manage' : 'upgradePlan') }}</button>
+        <button type="button" class="btn" :class="{ link: !subscription }" @click="go(subscription ? 'home' : 'plans')">{{ t(subscription ? 'manage' : 'comparePlans') }}</button>
       </div>
       <h1 v-else class="page-title">{{ t(view === 'unavailable' ? 'account' : 'subscription') }}</h1>
       <div ref="billingPanel" class="panel billing-panel" :class="{ 'usage-panel': view === 'usage', 'checkout-panel': checkoutOrder }"><div class="billing-page" :class="{ 'usage-page': view === 'usage' }">
@@ -738,20 +756,20 @@ function confirmModal() {
           <button type="button" class="btn" data-progress-trigger @click="isAwaitingCompletion(pending) ? openPaymentProgress(pending, 'banner') : openOrder(pending)">{{ t(pendingBanner.action) }}</button>
         </div>
 
-        <section v-if="view === 'plans' || (showHomeShell && !subscription)" class="billing-shop" aria-labelledby="plans-title">
-          <div v-if="view === 'plans'" class="bc-page-head"><button type="button" class="btn icon-only" :aria-label="t('back')" @click="go('home')"><ArrowLeft class="icon" /></button><h2>{{ t(route.renewalOnly ? 'renewalPlanSelection' : 'change') }}</h2></div>
+        <section v-if="view === 'plans'" class="billing-shop" aria-labelledby="plans-title">
+          <div class="bc-page-head"><button type="button" class="btn icon-only" :aria-label="t('back')" @click="go('home')"><ArrowLeft class="icon" /></button><h2>{{ t(route.renewalOnly ? 'renewalPlanSelection' : subscription ? 'change' : 'comparePlans') }}</h2></div>
           <div class="billing-shop-heading">
             <div class="billing-shop-intro">
               <h2 id="plans-title">{{ t(route.renewalOnly ? 'eligibleRenewalPlans' : 'plans') }}</h2>
               <p>{{ route.renewalOnly ? t('eligibleRenewalPlansNote', { used: size(account.storage) }) : t('planSharedCapabilities') }}</p>
             </div>
-            <fieldset v-if="showCycleComparison" class="billing-cycle-picker">
+            <fieldset class="billing-cycle-picker">
               <legend class="billing-sr">{{ t('interval') }}</legend>
               <label v-for="interval in ['monthly', 'yearly'] as const" :key="interval">
                 <input v-model="cycle" type="radio" name="cycle" :value="interval">
                 <span>
                   <span class="billing-cycle-name">{{ t(interval) }}</span>
-                  <small v-if="interval === 'yearly'" class="yearly-savings-badge">{{ t('yearlySavingsBadge', { count: yearlyDemoMonthsSaved }) }}</small>
+                  <small v-if="interval === 'yearly'" class="yearly-savings-badge">{{ t('yearlySavingsBadge', { count: yearlyMonthsSaved }) }}</small>
                 </span>
               </label>
             </fieldset>
@@ -764,7 +782,7 @@ function confirmModal() {
               <div class="billing-shop-price">{{ plan.id !== 'free' && cycle === 'yearly' ? billingMoney(planPrice({ plan: plan.id, cycle }) / 12) : money(plan.monthly) }}<span v-if="plan.id !== 'free'">&nbsp;{{ t('monthRate') }}</span></div>
               <div class="billing-shop-interval">
                 <p>{{ plan.id !== 'free' && cycle === 'yearly' ? t('annually', { price: billingMoney(planPrice({ plan: plan.id, cycle })) }) : t(plan.id === 'free' ? 'noMethod' : 'monthlyBill') }}</p>
-                <p v-if="cycle === 'yearly' && yearlyDemoSavings(plan.id) > 0" class="plan-yearly-savings">{{ t('yearlySavingsAmount', { price: money(yearlyDemoSavings(plan.id)) }) }}</p>
+                <p v-if="cycle === 'yearly' && yearlySavings(plan.id) > 0" class="plan-yearly-savings">{{ t('yearlySavingsAmount', { price: money(yearlySavings(plan.id)) }) }}</p>
               </div>
               <ul class="billing-shop-core">
                 <li><strong>{{ size(plan.storage) }}</strong> {{ t('planStorageCapacity') }}
@@ -800,17 +818,20 @@ function confirmModal() {
           </div>
         </section>
 
-        <section v-if="showHomeShell && subscription" class="billing-card bundle-current">
+        <section v-if="showHomeShell" class="billing-card bundle-current">
           <header><span class="billing-icon"><CreditCard class="icon" /></span><h3>{{ t(inactive ? 'previousPlanLabel' : 'current') }}</h3></header>
           <div class="bundle-current-grid"><div>
             <div class="bundle-plan-name">
               {{ t(current.id) }}
-              <span class="bundle-plan-cycle">{{ t(subscription.cycle) }}</span>
-              <span class="billing-state" :class="{ neutral: subscription.status !== 'active' }">{{ t(subscription.status) }}</span>
+              <template v-if="subscription">
+                <span class="bundle-plan-cycle">{{ t(subscription.cycle) }}</span>
+                <span class="billing-state" :class="{ neutral: subscription.status !== 'active' }">{{ t(subscription.status) }}</span>
+              </template>
             </div>
-            <p v-if="showBlockedScheduleCard" class="bc-original-plan-expiry">{{ t('originalPlanEndedOn', { date: date(subscription.end) }) }}</p>
+            <p v-if="subscription && showBlockedScheduleCard" class="bc-original-plan-expiry">{{ t('originalPlanEndedOn', { date: date(subscription.end) }) }}</p>
             <template v-else>
-              <div class="billing-price">{{ money(planPrice(subscription)) }}<span> {{ t(subscription.cycle === 'yearly' ? 'yearRate' : 'monthRate') }}</span></div>
+              <div v-if="subscription" class="billing-price">{{ money(planPrice(subscription)) }}<span> {{ t(subscription.cycle === 'yearly' ? 'yearRate' : 'monthRate') }}</span></div>
+              <p v-else class="bc-free-plan-note">{{ t('freeNoPayment') }}</p>
               <div class="bundle-inclusions">
                 <div><HardDrive class="icon" /><span><strong>{{ size(current.storage) }}</strong> {{ t('planStorageCapacity') }}</span></div>
                 <div><Sparkles class="icon" /><span><strong>{{ number(current.tokens) }}</strong> {{ t('quotaMonthly') }}</span></div>
@@ -818,7 +839,7 @@ function confirmModal() {
                 <div><ShieldCheck class="icon" /><span>{{ t('included') }}</span></div>
               </div>
             </template>
-          </div><div class="bundle-plan-meta">
+          </div><div v-if="subscription" class="bundle-plan-meta">
             <div v-if="renewalReminder" class="bc-renewal-reminder" :class="{ 'bc-alert warning': renewalReminder.urgent }">
               <div class="bc-renewal-reminder-content">
                 <Clock :size="14" aria-hidden="true" />
@@ -827,30 +848,45 @@ function confirmModal() {
                   <p v-if="!renewalReminder.automatic">{{ t('manualRenewalNoCharge') }}</p>
                 </div>
               </div>
-              <button v-if="showManualRenewalAction" type="button" class="btn primary" @click="renew">{{ t('renewPlan') }}</button>
+              <button v-if="showRenewalActionInReminder" type="button" class="btn primary" @click="renew">{{ t('renewPlan') }}</button>
             </div>
             <dl class="billing-facts">
+              <div v-if="prepaidRenewal">
+                <dt>{{ t('nextPeriodStartDate') }}</dt>
+                <dd>{{ subscription.autoRenew ? t('prepaidRenewalDate', { date: date(prepaidRenewal.effective) }) : date(prepaidRenewal.effective) }}</dd>
+              </div>
               <template v-if="showBlockedScheduleCard && subscription.scheduled">
                 <div><dt>{{ t('scheduledPlanLabel') }}</dt><dd>{{ orderTitle(subscription.scheduled) }}</dd></div>
                 <div><dt>{{ t('scheduledPlanStatus') }}</dt><dd>{{ t('scheduledPlanRetainedInactive') }}</dd></div>
               </template>
               <template v-else-if="subscription.status === 'active' && subscription.autoRenew && renewalChoice">
                 <div><dt>{{ t(scheduledRenewalAtRisk ? 'nextScheduledPlan' : 'nextRenewalPlan') }}</dt><dd>{{ orderTitle(renewalChoice) }}</dd></div>
-                <div><dt>{{ t(scheduledRenewalAtRisk ? 'plannedRenewalDate' : 'nextRenewalDate') }}</dt><dd>{{ date(subscription.end) }}</dd></div>
+                <div>
+                  <dt>{{ t(scheduledRenewalAtRisk ? 'plannedRenewalDate' : 'nextRenewalDate') }}</dt>
+                  <dd>{{ scheduledRenewalAtRisk ? date(subscription.end) : t('automaticRenewalDate', { date: date(subscription.end) }) }}</dd>
+                </div>
                 <div v-if="scheduledRenewalAtRisk"><dt>{{ t('renewal') }}</dt><dd class="bc-renewal-risk-status">{{ t('renewalNeedsStorageCapacity') }}</dd></div>
                 <div v-else><dt>{{ t('estimatedRenewalCharge') }}</dt><dd>{{ recurringPrice(renewalChoice) }}</dd></div>
               </template>
+              <template v-else-if="subscription.status === 'active'">
+                <div><dt>{{ t('accessUntil') }}</dt><dd>{{ date(subscription.end) }}</dd></div>
+                <div><dt>{{ t('renewal') }}</dt><dd>{{ t(prepaidRenewal ? 'nextPeriodPaid' : renewalReminder?.automatic === false ? 'manualRenewalShort' : 'manualRenewalRequired') }}</dd></div>
+              </template>
               <template v-else>
-                <div><dt>{{ t(subscription.status === 'active' ? 'accessUntil' : 'ended') }}</dt><dd>{{ date(subscription.end) }}</dd></div>
-                <div><dt>{{ t('renewal') }}</dt><dd>{{ t(subscription.status === 'active' ? 'noAutomaticCharge' : renewalBlocked ? 'renewalPaused' : subscription.status === 'pastDue' ? 'pastDue' : 'noAutomaticCharge') }}</dd></div>
+                <div><dt>{{ t('ended') }}</dt><dd>{{ date(subscription.end) }}</dd></div>
+                <div><dt>{{ t('renewal') }}</dt><dd>{{ t(renewalBlocked ? 'renewalNotCharged' : subscription.status === 'pastDue' ? 'pastDue' : 'noAutomaticCharge') }}</dd></div>
               </template>
             </dl>
             <div v-if="subscription.status === 'active'" class="billing-card-actions">
+              <button v-if="showManualRenewalAction && !showRenewalActionInReminder" type="button" class="btn primary" @click="renew">{{ t('renewPlan') }}</button>
               <button type="button" class="btn" :class="{ primary: !showManualRenewalAction }" @click="changePlan">{{ t('change') }}</button>
-              <button type="button" class="btn" @click="openModal('manage')">{{ t('manageAutoRenewal') }}</button>
+              <button type="button" class="btn" @click="openModal('manage')">{{ t('renewalSettings') }}</button>
             </div>
+          </div>
+          <div v-else class="bc-free-plan-actions">
+            <button type="button" class="btn primary" @click="changePlan">{{ t('comparePlans') }}</button>
           </div></div>
-          <section v-if="subscription.scheduled" class="bc-scheduled-notice" aria-labelledby="scheduled-comparison-title">
+          <section v-if="subscription?.scheduled" class="bc-scheduled-notice" aria-labelledby="scheduled-comparison-title">
             <div class="bc-scheduled-heading">
               <h4 id="scheduled-comparison-title">{{ t('scheduledComparisonTitle') }}</h4>
               <button type="button" class="btn bc-schedule-cancel" @click="openModal('unschedule')">
@@ -912,7 +948,7 @@ function confirmModal() {
         <i18n-t v-if="view === 'usage' && inactive" keypath="inactive" tag="p" class="bc-usage-access-note" role="status" scope="global">
           <template #restore><strong>{{ t('existingBackupsRestorable') }}</strong></template>
         </i18n-t>
-        <section v-if="view === 'usage' || (showHomeShell && subscription && !inactive)" class="billing-card bundle-included" :class="{ 'bundle-usage-overview': view === 'usage', 'bc-usage-compact': inactive }" :aria-label="view === 'usage' ? t(inactive ? 'usage' : 'usageForPlan', { plan: t(current.id) }) : undefined">
+        <section v-if="view === 'usage' || (showHomeShell && !inactive)" class="billing-card bundle-included" :class="{ 'bundle-usage-overview': view === 'usage', 'bc-usage-compact': inactive }" :aria-label="view === 'usage' ? t(inactive ? 'usage' : 'usageForPlan', { plan: t(current.id) }) : undefined">
           <header v-if="view !== 'usage'">
             <h3>{{ t('usageForPlan', { plan: t(current.id) }) }}</h3>
             <button type="button" class="btn link" @click="go('usage')">{{ t('viewUsage') }}</button>
@@ -922,7 +958,10 @@ function confirmModal() {
             <div v-if="meter.percent !== null" class="bundle-track" :class="{ 'is-full': meter.full }" role="progressbar" :aria-label="meter.label" :aria-valuenow="meter.percent" aria-valuemin="0" aria-valuemax="100"><span :style="{ width: `${meter.percent}%` }" /></div>
             <p v-if="meter.note">{{ meter.note }}</p>
             <p v-if="view === 'usage' && meter.key === 'storage' && usageRenewalStorageNote">{{ usageRenewalStorageNote }}</p>
-            <div v-if="meter.notice" :class="meter.full ? 'billing-notice' : 'bc-usage-near-limit'">{{ t(meter.notice) }}</div>
+            <div v-if="meter.notice" :class="[meter.full ? 'billing-notice' : 'bc-usage-near-limit', { 'bc-quota-notice-with-action': meter.upgradeAction }]">
+              <span>{{ t(meter.notice) }}</span>
+              <a v-if="meter.upgradeAction" class="bc-dialog-link" :href="routeHash('plans')">{{ t(meter.upgradeAction) }}<ChevronRight class="icon" aria-hidden="true" /></a>
+            </div>
             <div v-if="view === 'usage' && meter.breakdown" class="bundle-token-detail">
               <span>{{ t('input') }} <strong>{{ meter.breakdown.input }}</strong></span>
               <span>{{ t('output') }} <strong>{{ meter.breakdown.output }}</strong></span>
@@ -948,7 +987,7 @@ function confirmModal() {
           </div>
         </section>
 
-        <section v-if="showHomeShell" class="billing-history" :class="{ 'billing-history-empty': !account.orders.length }" aria-labelledby="billing-history-title">
+        <section v-if="showHomeShell && (subscription || account.orders.length)" class="billing-history" :class="{ 'billing-history-empty': !account.orders.length }" aria-labelledby="billing-history-title">
           <h3 v-if="!account.orders.length" id="billing-history-title" tabindex="-1">{{ t('history') }}</h3>
           <div v-if="!account.orders.length"><ReceiptText class="icon" aria-hidden="true" /><p>{{ t('noBills') }}</p></div>
           <template v-else>
@@ -1053,9 +1092,10 @@ function confirmModal() {
               <dl class="billing-summary">
                 <div class="bc-checkout-total"><dt>{{ t('total') }}</dt><dd><strong>{{ billingMoney(currentOrder.amount) }}</strong></dd></div>
               </dl>
-              <i18n-t v-if="currentOrder.action === 'upgrade'" keypath="checkoutProrationNote" tag="p" class="bc-checkout-note" scope="global">
+              <i18n-t v-if="currentOrder.action === 'upgrade'" :keypath="prepaidRenewal ? 'checkoutPrepaidProrationNote' : 'checkoutProrationNote'" tag="p" class="bc-checkout-note" scope="global">
                 <template #difference><strong>{{ t('checkoutUpgradeDifference') }}</strong></template>
               </i18n-t>
+              <p v-if="currentOrder.action === 'renewal' && currentOrder.effective > account.today" class="bc-checkout-note">{{ t('checkoutEarlyRenewalNote', { date: date(currentOrder.effective) }) }}</p>
               <div class="bc-checkout-summary-renewal" aria-live="polite">
                 <h4>{{ t(standardAutoRenew ? 'checkoutAutoRenewal' : 'manualRenewal') }}</h4>
                 <p id="checkout-renewal-summary">{{ standardAutoRenew ? renewalSchedule(currentOrder) : t('oneTimePayment') }}</p>
@@ -1157,10 +1197,6 @@ function confirmModal() {
         <p class="scenario-profile-note">{{ t(profile === 'personalA' ? 'personalANote' : profile === 'personalB' ? 'personalBNote' : 'organizationMemberNote') }}</p>
         <template v-if="personal">
         <p>{{ t('demoHint') }}</p><div class="scenario-grid"><button v-for="scene in scenarios" :key="scene" type="button" class="btn" @click="loadScenario(scene)">{{ t(scene) }}</button></div>
-        <fieldset class="scenario-yearly"><legend>{{ t('yearlyDemo') }}</legend>
-          <p>{{ t('yearlyDemoHint') }}</p>
-          <div class="scenario-grid"><button v-for="scene in yearlyScenarios" :key="scene" type="button" class="btn" @click="loadScenario(scene)">{{ t(scene) }}</button></div>
-        </fieldset>
         <label class="scenario-outcome">{{ t('nextResult') }}<select v-model="outcome" class="control"><option v-for="result in outcomes" :key="result" :value="result">{{ t(result) }}</option></select></label>
         <label class="scenario-outcome">{{ t('demoRenewalVerification') }}<select v-model="demoRenewalVerification" class="control"><option value="verified">{{ t('renewalVerificationSuccess') }}</option><option value="failed">{{ t('failed') }}</option></select></label>
         <label class="scenario-outcome">
