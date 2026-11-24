@@ -1,0 +1,377 @@
+import { describe, expect, it } from 'vitest'
+import { billingRecordFor, changeRenewalPaymentMethod, createOrder, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, periodEnd, planFor, planPrice, plans, refreshDemoPayment, renewalPaymentMethodFor, settle, submitDemoPayment, willAutoRenew, renewalReminderFor, yearlyDemoSavings } from './model'
+
+describe('personal subscription preview', () => {
+  it('matches a failed renewal only to its overdue subscription and scheduled term', () => {
+    const account = newAccount()
+    settle(account, createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'purchase'), 'paid')
+    const subscription = account.subscription!
+    subscription.scheduled = { plan: 'plus', cycle: 'yearly' }
+    nextRenewal(account, 'failed')
+
+    const failed = account.orders[0]
+    expect(isFailedRenewalForSubscription(subscription, failed)).toBe(true)
+    expect(isFailedRenewalForSubscription(subscription, { ...failed, action: 'purchase' })).toBe(false)
+    expect(isFailedRenewalForSubscription(subscription, { ...failed, effective: subscription.start })).toBe(false)
+    expect(isFailedRenewalForSubscription(subscription, { ...failed, plan: 'pro' })).toBe(false)
+    expect(isFailedRenewalForSubscription(subscription, { ...failed, status: 'processing' })).toBe(false)
+    expect(isFailedRenewalForSubscription({ ...subscription, status: 'active' }, failed)).toBe(false)
+  })
+
+  it('uses the updated method for future renewals without modifying or charging an existing order', () => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'plus', cycle: 'yearly' }, 'purchase')
+    order.paymentMethod = 'card'
+    settle(account, order, 'paid')
+
+    expect(changeRenewalPaymentMethod(account.subscription!, 'applePay')).toBe(false)
+    expect(changeRenewalPaymentMethod(account.subscription!, 'applePay', 'failed')).toBe(false)
+    expect(renewalPaymentMethodFor(account.subscription)).toBe('card')
+    expect(changeRenewalPaymentMethod(account.subscription!, 'applePay', 'verified')).toBe(true)
+    expect(account.orders).toHaveLength(1)
+    expect(order.paymentMethod).toBe('card')
+    expect(renewalPaymentMethodFor(account.subscription)).toBe('applePay')
+
+    nextRenewal(account, 'paid')
+    expect(account.orders[0]).toMatchObject({ action: 'renewal', status: 'paid', paymentMethod: 'applePay' })
+    expect(order.paymentMethod).toBe('card')
+  })
+
+  it('preserves manual renewal and ignores invalid replacement methods', () => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'plus', cycle: 'monthly' }, 'purchase')
+    order.paymentMethod = 'alipay'
+    settle(account, order, 'paid')
+
+    expect(renewalPaymentMethodFor(account.subscription)).toBeNull()
+    expect(changeRenewalPaymentMethod(account.subscription!, 'card', 'verified')).toBe(true)
+    expect(changeRenewalPaymentMethod(account.subscription!, 'wechatPay')).toBe(false)
+    expect(account.subscription).toMatchObject({ autoRenew: false, renewalPaymentMethod: 'card' })
+
+    nextRenewal(account, 'paid')
+    expect(account.orders).toHaveLength(1)
+  })
+
+  it('can switch back to a previously authorized method without verifying again', () => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'plus', cycle: 'yearly' }, 'purchase')
+    order.paymentMethod = 'card'
+    settle(account, order, 'paid')
+
+    expect(changeRenewalPaymentMethod(account.subscription!, 'googlePay', 'verified')).toBe(true)
+    expect(changeRenewalPaymentMethod(account.subscription!, 'card')).toBe(true)
+    expect(renewalPaymentMethodFor(account.subscription)).toBe('card')
+  })
+
+  it.each([
+    ['2027-10-11', true, null],
+    ['2027-10-12', true, { days: 30, automatic: true, urgent: false }],
+    ['2027-10-12', false, { days: 30, automatic: false, urgent: false }],
+    ['2027-11-03', false, { days: 8, automatic: false, urgent: false }],
+    ['2027-11-04', false, { days: 7, automatic: false, urgent: true }],
+    ['2027-11-10', true, { days: 1, automatic: true, urgent: false }],
+    ['2027-11-11', false, null],
+  ])('shows the yearly renewal reminder on %s with auto-renewal set to %s', (today, autoRenew, expected) => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'plus', cycle: 'yearly' }, 'purchase')
+    settle(account, order, 'paid')
+    account.today = today
+    account.subscription!.autoRenew = autoRenew
+    expect(renewalReminderFor(account)).toEqual(expected)
+  })
+
+  it('hides the yearly reminder when subscription status needs attention', () => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'plus', cycle: 'yearly' }, 'purchase')
+    settle(account, order, 'paid')
+    account.today = '2027-11-04'
+    account.subscription!.status = 'pastDue'
+    expect(renewalReminderFor(account)).toBeNull()
+    account.subscription!.status = 'active'
+    account.subscription!.renewalBlocked = 'storage'
+    expect(renewalReminderFor(account)).toBeNull()
+  })
+
+  it('shows the monthly reminder only in the final seven days with automatic renewal off', () => {
+    const account = newAccount()
+    settle(account, createOrder(account, { plan: 'plus', cycle: 'monthly' }, 'purchase'), 'paid')
+    account.today = '2026-12-04'
+    expect(renewalReminderFor(account)).toBeNull()
+    account.subscription!.autoRenew = false
+    expect(renewalReminderFor(account)).toEqual({ days: 7, automatic: false, urgent: true })
+    account.today = '2026-12-03'
+    expect(renewalReminderFor(account)).toBeNull()
+  })
+
+  it('retains a scheduled plan without charging when automatic renewal is off', () => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'purchase')
+    settle(account, order, 'paid')
+    const subscription = account.subscription!
+    subscription.scheduled = { plan: 'plus', cycle: 'yearly' }
+    subscription.autoRenew = false
+
+    nextRenewal(account, 'paid')
+
+    expect(subscription.status).toBe('expired')
+    expect(subscription.scheduled).toEqual({ plan: 'plus', cycle: 'yearly' })
+    expect(account.orders).toHaveLength(1)
+  })
+
+  it('pauses renewal without charging a fallback plan when a scheduled downgrade no longer fits', () => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'purchase')
+    settle(account, order, 'paid')
+    const subscription = account.subscription!
+    subscription.scheduled = { plan: 'plus', cycle: 'monthly' }
+    account.storage = 105
+
+    nextRenewal(account, 'paid')
+    nextRenewal(account, 'paid')
+
+    expect(subscription).toMatchObject({ plan: 'pro', status: 'expired', renewalBlocked: 'storage', scheduled: { plan: 'plus', cycle: 'monthly' } })
+    expect(account.orders).toHaveLength(1)
+    expect(account.storage).toBe(105)
+  })
+
+  it('charges the scheduled renewal price when the plan still fits', () => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'purchase')
+    settle(account, order, 'paid')
+    account.subscription!.scheduled = { plan: 'plus', cycle: 'yearly' }
+    account.storage = planFor('plus').storage
+
+    nextRenewal(account, 'paid')
+
+    expect(account.orders[0]).toMatchObject({ action: 'renewal', status: 'paid', plan: 'plus', amount: planPrice({ plan: 'plus', cycle: 'yearly' }) })
+    expect(account.subscription).toMatchObject({ plan: 'plus', cycle: 'yearly', status: 'active' })
+  })
+
+  it.each(['card', 'applePay', 'googlePay'] as const)('confirms a successful %s demo payment only after refreshing its status', method => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'pro', cycle: 'yearly' }, 'purchase')
+    order.paymentMethod = method
+    submitDemoPayment(account, order, 'paid')
+    expect(order.status).toBe('processing')
+    expect(order.paidAt).toBeUndefined()
+    expect(account.subscription).toBeNull()
+
+    const restored = JSON.parse(JSON.stringify(account)) as typeof account
+    const restoredOrder = restored.orders[0]!
+    refreshDemoPayment(restored, restoredOrder)
+    expect(restoredOrder.status).toBe('paid')
+    expect(restoredOrder.paidAt).toBeDefined()
+    expect(restoredOrder.demoConfirmOnRefresh).toBeUndefined()
+    expect(restored.subscription).toMatchObject({ plan: 'pro', status: 'active', paymentMethod: method })
+  })
+
+  it('preserves a separate activation step for explicitly processing payments', () => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'purchase')
+    submitDemoPayment(account, order, 'processing')
+    refreshDemoPayment(account, order)
+    expect(order.status).toBe('activating')
+    expect(account.subscription).toBeNull()
+
+    refreshDemoPayment(account, order)
+    expect(order.status).toBe('paid')
+  })
+
+  it('resets free AI on the first of the next calendar month without changing storage', () => {
+    const account = newAccount()
+    account.totalTokens = planFor('free').tokens
+    account.input = account.totalTokens
+    account.storage = 0.5
+
+    expect(nextTokenResetDate(account)).toBe('2026-12-01')
+    nextTokenPeriod(account)
+    expect(account).toMatchObject({ today: '2026-12-01', totalTokens: 0, input: 0, storage: 0.5 })
+    expect(nextTokenResetDate(account)).toBe('2027-01-01')
+  })
+
+  it.each([
+    ['pending', 'billAmountDue', 'continue', 'warning'],
+    ['processing', 'billPaymentUnconfirmed', 'billViewProgress', 'info'],
+    ['activating', 'billAmountPaid', 'billViewProgress', 'info'],
+    ['activationIssue', 'billAmountPaid', 'billViewProgress', 'warning'],
+    ['paid', 'billAmountPaid', 'billViewDetails', 'success'],
+    ['failed', 'billNotCharged', 'retry', 'danger'],
+    ['cancelled', 'billNotCharged', 'billViewDetails', 'neutral'],
+    ['superseded', 'billNotCharged', 'billViewDetails', 'neutral'],
+  ] as const)('shows the appropriate amount, action and tone for %s', (status, amount, action, tone) => {
+    expect(billingRecordFor(status)).toEqual({ amount, action, tone })
+  })
+
+  it.each(['alipay', 'wechatPay', 'unionPay'] as const)('keeps %s payments one-time', method => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'purchase')
+    expect(willAutoRenew(order, account.subscription)).toBe(true)
+    order.paymentMethod = method
+    expect(willAutoRenew(order, account.subscription)).toBe(false)
+    settle(account, order, 'paid')
+    expect(account.subscription).toMatchObject({ autoRenew: false, paymentMethod: method })
+    nextRenewal(account, 'paid')
+    expect(account.subscription?.status).toBe('expired')
+    expect(account.orders).toHaveLength(1)
+  })
+
+  it('keeps the monthly proposal separate from yearly demo prices', () => {
+    expect(plans.map(({ id, storage, tokens, monthly }) => [id, storage, tokens, monthly])).toEqual([
+      ['free', 1, 100_000, 0], ['plus', 50, 2_000_000, 39], ['pro', 200, 10_000_000, 129], ['max', 500, 30_000_000, 299],
+    ])
+    expect(plans.map(({ id }) => planPrice({ plan: id, cycle: 'yearly' }))).toEqual([0, 390, 1290, 2990])
+    expect(plans.map(({ id }) => yearlyDemoSavings(id))).toEqual([0, 78, 258, 598])
+  })
+
+  it('warns from 90% up to but not including a full quota', () => {
+    expect([89, 90, 99, 100, 105].map(usage => nearingQuota(usage, 100))).toEqual([false, true, true, false, false])
+  })
+
+  it('prorates a monthly upgrade and retains usage and the billing date', () => {
+    const account = newAccount()
+    settle(account, createOrder(account, { plan: 'plus', cycle: 'monthly' }, 'purchase'), 'paid')
+    account.totalTokens = account.input = 1_900_000
+    account.today = '2026-11-26'
+    const upgrade = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'upgrade')
+    expect(upgrade).toMatchObject({ amount: 45, price: 129, end: '2026-12-11' })
+    settle(account, upgrade, 'paid')
+    expect(account.totalTokens).toBe(1_900_000)
+    expect(account.subscription).toMatchObject({ plan: 'pro', start: '2026-11-11', end: '2026-12-11' })
+  })
+
+  it('keeps the original monthly renewal day after a short month', () => {
+    const account = newAccount()
+    account.today = '2028-01-31'
+    settle(account, createOrder(account, { plan: 'plus', cycle: 'monthly' }, 'purchase'), 'paid')
+    expect(account.subscription?.end).toBe('2028-02-29')
+    nextRenewal(account, 'paid')
+    expect(account.subscription?.end).toBe('2028-03-31')
+  })
+
+  it.each(['applePay', 'googlePay'] as const)('simulates automatic renewals through %s when enabled', method => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'plus', cycle: 'yearly' }, 'purchase')
+    order.paymentMethod = 'alipay'
+    expect(willAutoRenew(order, null)).toBe(false)
+    expect(willAutoRenew(order, null, method)).toBe(true)
+    order.paymentMethod = method
+    settle(account, order, 'paid')
+    expect(account.subscription).toMatchObject({ autoRenew: true, paymentMethod: method })
+    nextRenewal(account, 'paid')
+    expect(account.orders[0]).toMatchObject({ action: 'renewal', status: 'paid', paymentMethod: method })
+    expect(willAutoRenew(account.orders[0], { ...account.subscription!, autoRenew: false })).toBe(false)
+  })
+
+  it('leaves access unchanged until the order is activated', () => {
+    const account = newAccount()
+    const other = newAccount()
+    const order = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'purchase')
+    for (const stage of ['failed', 'processing', 'activating'] as const) {
+      settle(account, order, stage)
+      expect(account.subscription).toBeNull()
+    }
+    settle(account, order, 'paid')
+    expect(account.subscription?.plan).toBe('pro')
+    expect(other.subscription).toBeNull()
+    account.input = 10
+    settle(account, order, 'paid')
+    expect(account.input).toBe(10)
+  })
+
+  it('records payment when confirmed and preserves it through activation', () => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'purchase')
+    for (const stage of ['failed', 'processing'] as const) {
+      settle(account, order, stage)
+      expect(order.paidAt).toBeUndefined()
+    }
+    settle(account, order, 'activating')
+    expect(order.paidAt).toBe('2026-11-11T10:00:35.000Z')
+    account.today = '2026-11-12'
+    settle(account, order, 'activationIssue')
+    settle(account, order, 'paid')
+    expect(order.status).toBe('paid')
+    expect(order.paidAt).toBe('2026-11-11T10:00:35.000Z')
+  })
+
+  it('retains the payment time when storage blocks activation', () => {
+    const account = newAccount()
+    account.storage = 105
+    const order = createOrder(account, { plan: 'plus', cycle: 'monthly' }, 'purchase')
+    settle(account, order, 'paid')
+    expect(order).toMatchObject({ status: 'activationIssue', paidAt: '2026-11-11T10:00:35.000Z' })
+    expect(account.subscription).toBeNull()
+  })
+
+  it('places payment after checkout creation for multiple orders on the same day', () => {
+    const account = newAccount()
+    settle(account, createOrder(account, { plan: 'plus', cycle: 'monthly' }, 'purchase'), 'paid')
+    const upgrade = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'upgrade')
+    settle(account, upgrade, 'paid')
+    expect(Date.parse(upgrade.paidAt!)).toBeGreaterThan(Date.parse(upgrade.createdAt!))
+  })
+
+  it('resets yearly AI usage monthly without changing the storage or billing period', () => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'plus', cycle: 'yearly' }, 'purchase')
+    settle(account, order, 'paid')
+    account.input = 2500
+    account.storage = 7
+    nextTokenPeriod(account)
+    expect(account.input).toBe(0)
+    expect(account.tokenReset).toBe('2027-01-11')
+    expect(account.storage).toBe(7)
+    expect(account.subscription?.end).toBe('2027-11-11')
+  })
+
+  it('preserves storage on failed renewal and retries the same order', () => {
+    const account = newAccount()
+    const choice = { plan: 'plus', cycle: 'monthly' } as const
+    settle(account, createOrder(account, choice, 'purchase'), 'paid')
+    account.storage = 28.6
+    nextRenewal(account, 'failed')
+    expect(account.subscription?.status).toBe('pastDue')
+    const renewal = createOrder(account, choice, 'renewal')
+    expect(renewal.status).toBe('failed')
+    settle(account, renewal, 'paid')
+    expect(account.storage).toBe(28.6)
+    expect(account.subscription?.status).toBe('active')
+    expect(account.orders).toHaveLength(2)
+  })
+
+  it('clamps end-of-month billing dates', () => {
+    expect(periodEnd('2028-01-31', 'monthly')).toBe('2028-02-29')
+  })
+
+  it('prorates a late yearly upgrade and keeps the original renewal date', () => {
+    const account = newAccount()
+    settle(account, createOrder(account, { plan: 'plus', cycle: 'yearly' }, 'purchase'), 'paid')
+    for (let month = 0; month < 11; month++) nextTokenPeriod(account)
+    const upgrade = createOrder(account, { plan: 'pro', cycle: 'yearly' }, 'upgrade')
+    expect(upgrade).toMatchObject({ effective: '2027-10-11', end: '2027-11-11', amount: 76.44, price: 1290 })
+    settle(account, upgrade, 'paid')
+    expect(account.subscription).toMatchObject({ plan: 'pro', start: '2026-11-11', end: '2027-11-11' })
+  })
+
+  it('does not overwrite a newer paid plan when an older order arrives', () => {
+    const account = newAccount()
+    const old = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'purchase')
+    const current = createOrder(account, { plan: 'max', cycle: 'monthly' }, 'purchase')
+    settle(account, current, 'paid')
+    settle(account, old, 'paid')
+    expect(old.status).toBe('superseded')
+    expect(account.subscription?.plan).toBe('max')
+  })
+
+  it('blocks new payments during activation recovery and never retries a charge', () => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'purchase')
+    settle(account, order, 'activationIssue')
+    expect(createOrder(account, { plan: 'max', cycle: 'monthly' }, 'purchase')).toBe(order)
+    settle(account, order, 'failed')
+    expect(order.status).toBe('activationIssue')
+    expect(account.subscription).toBeNull()
+    settle(account, order, 'paid')
+    expect(account.subscription?.plan).toBe('pro')
+  })
+})

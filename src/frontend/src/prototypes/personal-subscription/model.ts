@@ -1,0 +1,221 @@
+export const plans = [
+  { id: 'free', storage: 1, tokens: 100_000, monthly: 0 },
+  { id: 'plus', storage: 50, tokens: 2_000_000, monthly: 39 },
+  { id: 'pro', storage: 200, tokens: 10_000_000, monthly: 129 },
+  { id: 'max', storage: 500, tokens: 30_000_000, monthly: 299 },
+] as const
+
+export const yearlyDemoMonthsSaved = 2
+const monthsPerYear = 12
+export const publicGatewayCapacityMb = 100
+
+export type PlanId = typeof plans[number]['id']
+export type Cycle = 'monthly' | 'yearly'
+export type OrderStatus = 'pending' | 'processing' | 'activating' | 'activationIssue' | 'paid' | 'failed' | 'cancelled' | 'superseded'
+export type Outcome = 'paid' | 'processing' | 'activating' | 'activationIssue' | 'failed'
+export const paymentMethods = ['card', 'alipay', 'wechatPay', 'unionPay'] as const
+export const walletMethods = ['applePay', 'googlePay'] as const
+export type WalletMethod = typeof walletMethods[number]
+export type PaymentMethod = typeof paymentMethods[number] | WalletMethod
+export type RenewalPaymentMethod = 'card' | WalletMethod
+export type UsageStatus = 'complete' | 'syncing' | 'partial' | 'unknown'
+export interface Choice { plan: PlanId; cycle: Cycle }
+export interface Order extends Choice { id: string; date: string; status: OrderStatus; amount: number; action: 'purchase' | 'upgrade' | 'renewal'; effective: string; end: string; price: number; createdAt?: string; paidAt?: string; settledOn?: string; paymentMethod?: PaymentMethod; demoConfirmOnRefresh?: boolean }
+export interface Subscription extends Choice { status: 'active' | 'pastDue' | 'expired'; start: string; end: string; billingDay?: number; autoRenew: boolean; scheduled?: Choice; paymentMethod?: PaymentMethod; renewalPaymentMethod?: RenewalPaymentMethod | null; authorizedRenewalMethods?: RenewalPaymentMethod[]; renewalBlocked?: 'storage' }
+export interface Account { today: string; tokenReset: string | null; storage: number; input: number; output: number; totalTokens: number | null; usageStatus: UsageStatus; subscription: Subscription | null; orders: Order[] }
+
+const billingRecordDisplay = {
+  pending: { amount: 'billAmountDue', action: 'continue', tone: 'warning' },
+  processing: { amount: 'billPaymentUnconfirmed', action: 'billViewProgress', tone: 'info' },
+  activating: { amount: 'billAmountPaid', action: 'billViewProgress', tone: 'info' },
+  activationIssue: { amount: 'billAmountPaid', action: 'billViewProgress', tone: 'warning' },
+  paid: { amount: 'billAmountPaid', action: 'billViewDetails', tone: 'success' },
+  failed: { amount: 'billNotCharged', action: 'retry', tone: 'danger' },
+  cancelled: { amount: 'billNotCharged', action: 'billViewDetails', tone: 'neutral' },
+  superseded: { amount: 'billNotCharged', action: 'billViewDetails', tone: 'neutral' },
+} as const satisfies Record<OrderStatus, { amount: string; action: string; tone: 'warning' | 'info' | 'success' | 'danger' | 'neutral' }>
+
+export const billingRecordFor = (status: OrderStatus) => billingRecordDisplay[status]
+export function isFailedRenewalForSubscription(subscription: Subscription | null, order?: Order): boolean {
+  if (subscription?.status !== 'pastDue' || order?.status !== 'failed' || order.action !== 'renewal') return false
+  const target = subscription.scheduled ?? subscription
+  return order.effective === subscription.end && order.plan === target.plan && order.cycle === target.cycle
+}
+
+export const planFor = (id: PlanId) => plans.find(plan => plan.id === id) ?? plans[0]
+export const planPrice = ({ plan, cycle }: Choice) => planFor(plan).monthly * (cycle === 'yearly' ? monthsPerYear - yearlyDemoMonthsSaved : 1)
+export const yearlyDemoSavings = (plan: PlanId) => planPrice({ plan, cycle: 'monthly' }) * monthsPerYear - planPrice({ plan, cycle: 'yearly' })
+export const nearingQuota = (used: number, limit: number) => used >= limit * 0.9 && used < limit
+export const isRenewalPaymentMethod = (method?: PaymentMethod): method is RenewalPaymentMethod => method === 'card' || method === 'applePay' || method === 'googlePay'
+export const supportsAutoRenewal = (method?: PaymentMethod) => !method || isRenewalPaymentMethod(method)
+export function renewalPaymentMethodFor(subscription?: Subscription | null): RenewalPaymentMethod | null {
+  if (!subscription) return null
+  if (subscription.renewalPaymentMethod !== undefined) return subscription.renewalPaymentMethod
+  return isRenewalPaymentMethod(subscription.paymentMethod) ? subscription.paymentMethod : null
+}
+
+export function isRenewalMethodAuthorized(subscription: Subscription, method: RenewalPaymentMethod): boolean {
+  return renewalPaymentMethodFor(subscription) === method || (subscription.authorizedRenewalMethods?.includes(method) ?? false)
+}
+
+export function changeRenewalPaymentMethod(subscription: Subscription, method?: PaymentMethod, verification?: 'verified' | 'failed'): boolean {
+  if (subscription.status !== 'active' || !isRenewalPaymentMethod(method)) return false
+  if (verification === 'failed' || (!isRenewalMethodAuthorized(subscription, method) && verification !== 'verified')) return false
+  const previous = renewalPaymentMethodFor(subscription)
+  subscription.authorizedRenewalMethods = [...new Set([...(subscription.authorizedRenewalMethods ?? []), ...(previous ? [previous] : []), method])]
+  subscription.renewalPaymentMethod = method
+  return true
+}
+
+export function willAutoRenew(order: Order, previous: Subscription | null, method = order.paymentMethod) {
+  if (!supportsAutoRenewal(method)) return false
+  return order.action === 'purchase' || (previous?.autoRenew ?? true)
+}
+const dayOfMonth = (date: string) => Number(date.slice(8, 10))
+export const periodEnd = (date: string, cycle: Cycle, day = dayOfMonth(date)) => {
+  const value = new Date(`${date}T00:00:00Z`)
+  value.setUTCDate(1)
+  value.setUTCMonth(value.getUTCMonth() + (cycle === 'monthly' ? 1 : 12))
+  const last = new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth() + 1, 0)).getUTCDate()
+  value.setUTCDate(Math.min(day, last))
+  return value.toISOString().slice(0, 10)
+}
+
+export function newAccount(): Account {
+  const today = '2026-11-11'
+  return { today, tokenReset: periodEnd(today, 'monthly', 1), storage: 0, input: 0, output: 0, totalTokens: 0, usageStatus: 'complete', subscription: null, orders: [] }
+}
+
+export const renewalReminderDays = 30
+export const urgentRenewalReminderDays = 7
+const dayMilliseconds = 86_400_000
+
+export function renewalReminderFor(account: Account) {
+  const { subscription, today } = account
+  if (subscription?.status !== 'active' || subscription.renewalBlocked) return null
+  if (subscription.cycle === 'monthly' && subscription.autoRenew) return null
+  const days = (Date.parse(subscription.end) - Date.parse(today)) / dayMilliseconds
+  const threshold = subscription.cycle === 'yearly' ? renewalReminderDays : urgentRenewalReminderDays
+  if (!Number.isInteger(days) || days <= 0 || days > threshold) return null
+  return { days, automatic: subscription.autoRenew, urgent: !subscription.autoRenew && days <= urgentRenewalReminderDays }
+}
+
+export const isAwaitingCompletion = (order: Order) => ['processing', 'activating', 'activationIssue'].includes(order.status)
+
+function resetTokens(account: Account, start: string) {
+  account.tokenReset = periodEnd(start, 'monthly', account.subscription?.billingDay ?? (account.subscription ? dayOfMonth(account.subscription.start) : 1))
+  account.input = 0
+  account.output = 0
+  account.totalTokens = 0
+  account.usageStatus = 'complete'
+}
+
+export function createOrder(account: Account, choice: Choice, action: Order['action']): Order {
+  const inFlight = account.orders.find(isAwaitingCompletion)
+  if (inFlight) return inFlight
+  const existing = account.orders.find(order => order.plan === choice.plan && order.cycle === choice.cycle && order.action === action && ['pending', 'failed'].includes(order.status) && (order.action !== 'upgrade' || order.date === account.today))
+  if (existing) return existing
+  const subscription = account.subscription
+  const price = planPrice(choice)
+  const upgrade = action === 'upgrade' && subscription
+  const effective = action === 'renewal' && subscription && subscription.end > account.today ? subscription.end : account.today
+  const billingDay = action === 'renewal' && subscription && effective === subscription.end ? subscription.billingDay ?? dayOfMonth(subscription.start) : dayOfMonth(effective)
+  const end = upgrade ? subscription.end : periodEnd(effective, choice.cycle, billingDay)
+  const duration = upgrade ? Math.max(1, Date.parse(subscription.end) - Date.parse(subscription.start)) : 1
+  const remaining = upgrade ? Math.max(0, Math.min(1, (Date.parse(end) - Date.parse(effective)) / duration)) : 1
+  const amount = upgrade ? Math.round(Math.max(0, price - planPrice(subscription)) * remaining * 100) / 100 : price
+  const order: Order = { plan: choice.plan, cycle: choice.cycle, id: `HFL-${String(account.orders.length + 1).padStart(4, '0')}`, date: account.today, action, status: 'pending', amount, effective, end, price, createdAt: `${account.today}T10:${String(Math.min(59, account.orders.length)).padStart(2, '0')}:00Z` }
+  account.orders.unshift(order)
+  return order
+}
+
+export function settle(account: Account, order: Order, outcome: Outcome): void {
+  const position = account.orders.indexOf(order)
+  if (position < 0 || ['cancelled', 'paid', 'superseded'].includes(order.status)) return
+  if (account.orders.slice(0, position).some(entry => entry.status === 'paid')) {
+    order.status = 'superseded'
+    return
+  }
+  if (account.orders.some(entry => entry.id !== order.id && isAwaitingCompletion(entry))) return
+  if (['activating', 'activationIssue'].includes(order.status) && !['paid', 'activationIssue'].includes(outcome)) return
+  if (order.action === 'upgrade' && ['pending', 'failed'].includes(order.status) && order.date !== account.today) {
+    order.status = 'superseded'
+    return
+  }
+  if (['paid', 'activating', 'activationIssue'].includes(outcome) && !order.paidAt && !order.settledOn) {
+    const createdAt = Date.parse(order.createdAt ?? `${order.date}T10:00:00Z`)
+    const simulatedTime = Date.parse(`${account.today}T10:00:35Z`)
+    order.paidAt = new Date(Math.max(createdAt + 35_000, simulatedTime)).toISOString()
+  }
+  order.status = outcome === 'paid' && account.storage > planFor(order.plan).storage ? 'activationIssue' : outcome
+  if (order.status !== 'paid') return
+  const previous = account.subscription
+  const start = order.action === 'upgrade' && previous ? previous.start : order.effective
+  const billingDay = previous && (order.action === 'upgrade' || (order.action === 'renewal' && start === previous.end)) ? previous.billingDay ?? dayOfMonth(previous.start) : dayOfMonth(start)
+  const paymentMethod = order.paymentMethod ?? 'card'
+  const autoRenew = willAutoRenew(order, previous)
+  const previousRenewalMethod = renewalPaymentMethodFor(previous)
+  const renewalPaymentMethod = autoRenew && isRenewalPaymentMethod(paymentMethod) ? paymentMethod : previousRenewalMethod
+  const authorizedRenewalMethods = [...new Set([...(previous?.authorizedRenewalMethods ?? []), ...(previousRenewalMethod ? [previousRenewalMethod] : []), ...(renewalPaymentMethod ? [renewalPaymentMethod] : [])])]
+  account.subscription = {
+    plan: order.plan, cycle: order.cycle, status: 'active', start, end: order.end, billingDay,
+    autoRenew, paymentMethod, renewalPaymentMethod, authorizedRenewalMethods,
+  }
+  if (order.action !== 'upgrade' && start <= account.today) resetTokens(account, start)
+  for (const other of account.orders) {
+    if (other.id !== order.id && ['pending', 'failed'].includes(other.status)) other.status = 'superseded'
+  }
+}
+
+export function submitDemoPayment(account: Account, order: Order, outcome: Outcome) {
+  if (order.status !== 'pending' && order.status !== 'failed') return
+  settle(account, order, outcome === 'paid' ? 'processing' : outcome)
+  if (outcome === 'paid' && isAwaitingCompletion(order)) order.demoConfirmOnRefresh = true
+}
+
+export function refreshDemoPayment(account: Account, order: Order) {
+  if (order.status === 'processing') {
+    settle(account, order, order.demoConfirmOnRefresh ? 'paid' : 'activating')
+    if (!isAwaitingCompletion(order) || order.paidAt || order.settledOn) delete order.demoConfirmOnRefresh
+  } else if (order.status === 'activating' || order.status === 'activationIssue') {
+    settle(account, order, 'paid')
+  }
+}
+
+export function nextRenewal(account: Account, result: 'paid' | 'failed') {
+  const subscription = account.subscription
+  if (!subscription || subscription.status !== 'active' || account.orders.some(isAwaitingCompletion)) return
+  account.today = subscription.end
+  if (!subscription.autoRenew) {
+    subscription.status = 'expired'
+    return
+  }
+  const choice = subscription.scheduled ?? subscription
+  if (account.storage > planFor(choice.plan).storage) {
+    subscription.status = 'expired'
+    subscription.renewalBlocked = 'storage'
+    return
+  }
+  const method = renewalPaymentMethodFor(subscription)
+  if (!method) {
+    subscription.status = 'pastDue'
+    return
+  }
+  const order = createOrder(account, choice, 'renewal')
+  order.paymentMethod = method
+  settle(account, order, result)
+  if (result === 'failed') subscription.status = 'pastDue'
+}
+
+export function nextTokenResetDate(account: Account) {
+  const { subscription, tokenReset } = account
+  if (!subscription) return periodEnd(account.today, 'monthly', 1)
+  return subscription?.status === 'active' && tokenReset && tokenReset < subscription.end ? tokenReset : null
+}
+
+export function nextTokenPeriod(account: Account) {
+  const resetDate = nextTokenResetDate(account)
+  if (!resetDate || account.orders.some(isAwaitingCompletion)) return
+  account.today = resetDate
+  resetTokens(account, account.today)
+}

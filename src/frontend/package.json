@@ -9,7 +9,9 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:ci": "vitest run --testTimeout=15000",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "subscription:dev": "vite --config vite.subscription.config.ts --host 0.0.0.0 --port 5187",
+    "subscription:build": "vite build --config vite.subscription.config.ts"
   },
   "dependencies": {
     "@codemirror/lang-json": "^6.0.2",
