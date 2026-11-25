@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitepress'
 import { zhThemeConfig } from './navigation/zh'
 import { isPublishedDocRoute, unpublishedManagedStorageSources } from './theme/languages'
@@ -151,7 +152,22 @@ const enHelp = [
   },
 ]
 
+const showSubscriptionPreview = process.env.VITE_HFL_SUBSCRIPTION_PREVIEW === '1'
+const modelDirectory = new URL('../../src/frontend/src/prototypes/personal-subscription/', import.meta.url)
+
 export default defineConfig({
+  vite: {
+    resolve: {
+      alias: {
+        '@hfl/subscription-preview-model': fileURLToPath(showSubscriptionPreview
+          ? new URL('model.ts', modelDirectory)
+          : new URL('./theme/emptySubscriptionPreviewCatalog.ts', import.meta.url)),
+      },
+    },
+    server: showSubscriptionPreview ? {
+      fs: { allow: [fileURLToPath(new URL('../', import.meta.url)), fileURLToPath(modelDirectory)] },
+    } : undefined,
+  },
   lang: 'en-US',
   title: 'HyperFileLens',
   description: 'Open source backup with agentic AI insight — protect your files without touching production, then ask deep questions, no pre-built index required.',

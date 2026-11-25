@@ -1,9 +1,13 @@
+<script setup lang="ts">
+withDefaults(defineProps<{ imageSrc?: string }>(), { imageSrc: '/assets/bg.png' })
+</script>
+
 <template>
   <div
     class="auth-backdrop"
     aria-hidden="true"
   >
-    <div class="auth-backdrop__image" />
+    <div class="auth-backdrop__image" :style="{ backgroundImage: `url(${imageSrc})` }" />
     <div class="auth-backdrop__ambient" />
 
     <div class="auth-backdrop__optics">
@@ -46,7 +50,6 @@
 
 .auth-backdrop__image {
   inset: -2%;
-  background-image: url('/assets/bg.png');
   background-position: center;
   background-size: cover;
   filter: saturate(0.6) contrast(1.05) brightness(0.76);

@@ -5,6 +5,16 @@ import vue from '@vitejs/plugin-vue'
 export default defineConfig({
   plugins: [vue(), {
     name: 'personal-subscription-entry',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      if (!importer?.split('?')[0]?.endsWith('/pages/Dashboard.vue')) return
+      if (source === '../lib/dashboardApi') return '\0subscription-dashboard-api'
+      if (source === '../composables/useAuth') return '\0subscription-dashboard-auth'
+    },
+    load(id) {
+      if (id === '\0subscription-dashboard-api') return 'export function loadDashboardOverview() { throw new Error("Dashboard preview requires a local snapshot") }'
+      if (id === '\0subscription-dashboard-auth') return 'export const currentUser = { value: null }; export const getEffectiveOrgKey = () => null'
+    },
     configureServer(server) {
       server.middlewares.use((request, response, next) => {
         if (request.url?.split('?')[0] !== '/') return next()
@@ -13,6 +23,7 @@ export default defineConfig({
       })
     },
   }],
+  define: { __HFL_EXTENSIONS_FRONTEND__: false },
   base: './',
   publicDir: false,
   server: { strictPort: true },

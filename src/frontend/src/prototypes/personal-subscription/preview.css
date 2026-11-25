@@ -1182,8 +1182,38 @@ button:disabled {
   border-top: 1px solid var(--border);
 }
 
-.bc-checkout-grid .bc-checkout-summary h3 {
+.bc-checkout-summary-heading {
   margin-bottom: 16px;
+}
+
+.billing-summary > .bc-checkout-plan-row {
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.bc-checkout-plan-row dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.btn.bc-checkout-change-plan {
+  border-color: color-mix(in srgb, var(--purple) 42%, white);
+  color: #4d3ac6;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.btn.bc-checkout-change-plan:is(:hover, :focus-visible):not(:disabled) {
+  border-color: var(--purple);
+  background: color-mix(in srgb, var(--purple) 7%, white);
+}
+
+.btn.bc-checkout-change-plan:disabled {
+  opacity: 0.55;
 }
 
 .bc-checkout-grid .billing-summary {

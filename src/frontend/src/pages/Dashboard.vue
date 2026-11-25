@@ -34,6 +34,7 @@ import type { UserUsageItem } from '../lib/userUsageApi'
 import { PERSONAL_USER_QUOTA_METERS } from '../lib/personalUserQuota'
 import { quotaMeterLabelKey } from '../lib/licenseQuotaDisplay'
 
+const props = defineProps<{ overviewSnapshot?: DashboardOverview }>()
 const { t, te, locale } = useI18n()
 const router = useRouter()
 const isPersonal = computed(() => __HFL_EXTENSIONS_FRONTEND__
@@ -570,6 +571,11 @@ function applySection(snapshot: DashboardOverview, section: DashboardSection, pa
 function refresh() {
   requestScope?.abort()
   retryingSections.clear()
+  if (props.overviewSnapshot) {
+    requestScope = undefined
+    overview.value = props.overviewSnapshot
+    return
+  }
   requestScope = new AbortController()
   overview.value = null
   void loadDashboardOverview(t, applySection, { signal: requestScope.signal })
@@ -586,7 +592,7 @@ async function retrySection(section: DashboardSection) {
   }
 }
 
-watch(dashboardContext, refresh, { immediate: true, flush: 'sync' })
+watch([dashboardContext, () => props.overviewSnapshot], refresh, { immediate: true, flush: 'sync' })
 onMounted(() => window.addEventListener('resize', onAttentionResize))
 onUpdated(measureAttentionTextOverflow)
 onBeforeUnmount(() => {
@@ -733,7 +739,7 @@ onBeforeUnmount(() => {
               {{ t(sectionState('sources') === 'forbidden' ? 'errors.codes.authForbidden' : 'errors.generic.loadFailed') }}
             </div>
             <div v-else class="ribbon-card__value-row">
-              <span class="ribbon-card__value">{{ sourceAvailabilityPct }}%</span>
+              <span class="ribbon-card__value">{{ overviewSnapshot && !overview?.productionSources.total ? '—' : `${sourceAvailabilityPct}%` }}</span>
             </div>
           </div>
           <div v-if="sectionState('sources') === 'ready'" class="ribbon-card__progress-block">
@@ -794,7 +800,7 @@ onBeforeUnmount(() => {
               {{ t(sectionState('storage') === 'forbidden' ? 'errors.codes.authForbidden' : 'errors.generic.loadFailed') }}
             </div>
             <div v-else class="ribbon-card__value-row">
-              <span class="ribbon-card__value">{{ displayedStoragePct != null ? `${displayedStoragePct}%` : isPersonal ? '—' : '0%' }}</span>
+              <span class="ribbon-card__value">{{ displayedStoragePct != null ? `${displayedStoragePct}%` : isPersonal || overviewSnapshot ? '—' : '0%' }}</span>
               <span
                 v-if="storageRibbonBadgeVisible"
                 class="ribbon-card__badge"

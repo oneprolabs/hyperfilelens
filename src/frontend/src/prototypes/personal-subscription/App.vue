@@ -2,6 +2,8 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import LanguageMenu from './LanguageMenu.vue'
+import WebsiteLogin from './WebsiteLogin.vue'
+import WebsiteOverview from './WebsiteOverview.vue'
 import CheckoutConfirmation from './CheckoutConfirmation.vue'
 import HflToastViewport from '../../components/feedback/HflToastViewport.vue'
 import { notifyError, notifySuccess } from '../../lib/notify'
@@ -9,12 +11,32 @@ import { ArrowDown, ArrowLeft, ArrowUp, Bell, CalendarX, ChevronDown, ChevronLef
 import logo from '../../../public/brand/images/hyperfilelens-lockup-on-dark.png'
 import { billingRecordFor, canManuallyRenew, changeRenewalPaymentMethod, createOrder, isAwaitingCompletion, isFailedRenewalForSubscription, isRenewalMethodAuthorized, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, paymentMethods, planFor, planPrice, plans, prepaidRenewalFor, publicGatewayCapacityMb, refreshDemoPayment, renewalPaymentMethodFor, renewalReminderDays, renewalReminderFor, settle, submitDemoPayment, supportsAutoRenewal, urgentRenewalReminderDays, walletMethods, willAutoRenew, yearlyMonthsSaved, yearlySavings } from './model'
 import type { Account, Choice, Cycle, Order, Outcome, PaymentMethod, PlanId, RenewalPaymentMethod, WalletMethod } from './model'
+import { websiteSelectionFrom, type WebsiteSelection } from './websiteEntry'
 
 const { t, locale } = useI18n()
+const websiteHome = computed(() => {
+  const url = new URL(import.meta.env.DEV ? window.location.origin : 'https://hyperfilelens.com')
+  if (import.meta.env.DEV) url.port = '5188'
+  url.pathname = locale.value === 'zh' ? '/zh/' : '/'
+  return url.href
+})
 const storageKey = 'hfl-personal-subscription-preview-v5'
+const websiteAccountKey = 'hfl-personal-subscription-website-account'
 const profiles = ['personalA', 'personalB', 'organizationMember'] as const
-const profile = ref<typeof profiles[number]>('personalA')
+type WebsiteAccount = { profile: 'personalA' | 'personalB'; account: Account }
+function restoreWebsiteAccount(): WebsiteAccount | null {
+  try {
+    const stored = sessionStorage.getItem(websiteAccountKey)
+    const saved = stored ? JSON.parse(stored) as WebsiteAccount : null
+    if ((saved?.profile === 'personalA' || saved?.profile === 'personalB') && Array.isArray(saved.account?.orders)) return saved
+  } catch { }
+  return null
+}
+const websiteAccount = ref(restoreWebsiteAccount())
+const profile = ref<typeof profiles[number]>(websiteAccount.value?.profile ?? 'personalA')
 const personal = computed(() => profile.value !== 'organizationMember')
+const websiteSignIn = ref<WebsiteSelection | null>(null)
+const websitePricing = computed(() => `${websiteHome.value}#personal-plans`)
 type PreviewAccounts = Record<typeof profiles[number], Account>
 function demoAccounts(): PreviewAccounts {
   const personalA = newAccount()
@@ -39,7 +61,19 @@ function load(): PreviewAccounts {
   return demoAccounts()
 }
 const accounts = ref(load())
-const account = computed({ get: () => accounts.value[profile.value], set: value => { accounts.value[profile.value] = value } })
+const account = computed({
+  get: () => websiteAccount.value?.account ?? accounts.value[profile.value],
+  set: value => {
+    if (websiteAccount.value) websiteAccount.value.account = value
+    else accounts.value[profile.value] = value
+  },
+})
+watch(websiteAccount, value => {
+  try {
+    if (value) sessionStorage.setItem(websiteAccountKey, JSON.stringify(value))
+    else sessionStorage.removeItem(websiteAccountKey)
+  } catch { }
+}, { deep: true })
 watch(accounts, value => {
   try { localStorage.setItem(storageKey, JSON.stringify(value)) } catch { /* Local persistence is optional. */ }
 }, { deep: true })
@@ -73,7 +107,7 @@ const renewalScenarios: Partial<Record<typeof scenarios[number], { cycle: Cycle;
 }
 const outcomes = ['paid', 'failed', 'processing', 'activating', 'activationIssue'] as const
 const orderStatuses = ['pending', ...outcomes, 'cancelled', 'superseded'] as const
-type View = 'home' | 'usage' | 'plans' | 'checkout' | 'payment' | 'order' | 'unavailable'
+type View = 'overview' | 'home' | 'usage' | 'plans' | 'checkout' | 'payment' | 'order' | 'unavailable'
 type ProgressSource = 'bill' | 'banner'
 type ProgressReturn = {
   source: ProgressSource
@@ -83,18 +117,30 @@ type ProgressReturn = {
   typeFilter: string
   statusFilter: string
 }
-const route = ref<{ view: View; id: string; renewalOnly?: boolean }>({ view: 'home', id: '' })
+const route = ref<{ view: View; id: string; renewalOnly?: boolean; selectedPlan?: PlanId; fromOrder?: string }>({ view: 'home', id: '' })
 const billingPanel = ref<HTMLElement>()
 const progressReturn = ref<ProgressReturn>()
 const paymentBackLabel = computed(() => progressReturn.value?.source === 'bill' ? 'backToBills' : 'back')
 function syncRoute() {
+  const [path, query] = location.hash.slice(1).split('?')
+  const params = new URLSearchParams(query)
+  const websiteSelection = websiteSelectionFrom(params)
+  if (websiteSelection) {
+    if (websiteSelection.session === 'guest') websiteSignIn.value = websiteSelection
+    else completeWebsiteSelection(websiteSelection)
+    return
+  }
+  websiteSignIn.value = null
+  if (path === '/overview') {
+    route.value = { view: 'overview', id: '' }
+    progressReturn.value = undefined
+    return
+  }
   if (!personal.value) {
     route.value = { view: 'unavailable', id: '' }
     progressReturn.value = undefined
     return
   }
-  const [path, query] = location.hash.slice(1).split('?')
-  const params = new URLSearchParams(query)
   const view = path?.endsWith('/resource-usage') ? 'usage' : params.get('view')
   const id = params.get('order') ?? ''
   const validOrder = account.value.orders.some(order => order.id === id)
@@ -103,9 +149,15 @@ function syncRoute() {
   const snapshot = (history.state as { progressReturn?: ProgressReturn } | null)?.progressReturn
   const fromCurrentProfile = snapshot?.profile === profile.value ? snapshot : undefined
   const renewalOnly = nextView === 'plans' && params.get('eligible') === 'renewal' && showBlockedScheduleCard.value
+  const requestedCycle = params.get('cycle')
+  const selectedPlan = nextView === 'plans' && !renewalOnly
+    ? plans.find(plan => plan.id !== 'free' && plan.id === params.get('plan'))?.id
+    : undefined
   const enteringPlans = nextView === 'plans' && (previous.view !== 'plans' || !!previous.renewalOnly !== renewalOnly)
-  if (enteringPlans) cycle.value = (renewalOnly ? subscription.value?.scheduled?.cycle : subscription.value?.cycle) ?? 'yearly'
-  route.value = { view: nextView, id, renewalOnly }
+  if (selectedPlan && (requestedCycle === 'monthly' || requestedCycle === 'yearly')) cycle.value = requestedCycle
+  else if (enteringPlans) cycle.value = (renewalOnly ? subscription.value?.scheduled?.cycle : subscription.value?.cycle) ?? 'yearly'
+  const fromOrder = selectedPlan ? params.get('fromOrder') ?? undefined : undefined
+  route.value = { view: nextView, id, renewalOnly, selectedPlan, fromOrder }
   progressReturn.value = nextView === 'payment' && fromCurrentProfile?.orderId === id ? fromCurrentProfile : undefined
   if (previous.view === 'payment' && nextView === 'home' && fromCurrentProfile && fromCurrentProfile.orderId === previous.id) {
     void restoreProgressSource(fromCurrentProfile)
@@ -116,6 +168,7 @@ function syncRoute() {
   }
 }
 function routeHash(view: View, id = '', renewalOnly = false) {
+  if (view === 'overview') return '#/overview'
   const base = '#/configuration/account/'
   const params = new URLSearchParams()
   if (view !== 'home' && view !== 'usage') params.set('view', view)
@@ -126,6 +179,31 @@ function routeHash(view: View, id = '', renewalOnly = false) {
 function go(view: View, id = '', renewalOnly = false) {
   location.hash = routeHash(view, id, renewalOnly)
   syncRoute()
+}
+function plansHash(choice: Choice, fromOrder?: string) {
+  const params = new URLSearchParams({ view: 'plans', plan: choice.plan, cycle: choice.cycle })
+  if (fromOrder) params.set('fromOrder', fromOrder)
+  return `${routeHash('home')}?${params}`
+}
+function completeWebsiteSelection(selection: WebsiteSelection) {
+  const websiteProfile = selection.session === 'paid' ? 'personalB' : 'personalA'
+  websiteAccount.value = { profile: websiteProfile, account: demoAccounts()[websiteProfile] }
+  profile.value = websiteProfile
+  websiteSignIn.value = null
+  const startsFree = selection.plan === 'free' && selection.session !== 'paid'
+  history.replaceState(null, '', routeHash(startsFree ? 'overview' : 'home'))
+  syncRoute()
+  if (selection.plan === 'free') return
+
+  const choice = { plan: selection.plan, cycle: selection.cycle }
+  cycle.value = choice.cycle
+  if (planAction(choice.plan) === 'current') return
+
+  history.replaceState(null, '', plansHash(choice))
+  syncRoute()
+  void nextTick(() => {
+    if (route.value.view === 'plans' && route.value.selectedPlan === choice.plan) pick(choice.plan)
+  })
 }
 onMounted(() => {
   if (!location.hash) go('home')
@@ -243,6 +321,17 @@ const checkoutOrder = computed(() => {
   const order = currentOrder.value
   return view.value === 'checkout' && order && ['pending', 'failed'].includes(order.status) ? order : undefined
 })
+const canChangeCheckoutPlan = computed(() => checkoutOrder.value?.status === 'pending' && checkoutOrder.value.action !== 'renewal')
+function changeCheckoutPlan() {
+  const order = checkoutOrder.value
+  if (!order || !canChangeCheckoutPlan.value || submittingPayment.value) return
+  location.hash = plansHash(order, order.id)
+  syncRoute()
+}
+function replacePendingCheckout(replacement?: Order) {
+  const previous = account.value.orders.find(order => order.id === route.value.fromOrder)
+  if (previous?.status === 'pending' && previous.action !== 'renewal' && previous.id !== replacement?.id) previous.status = 'superseded'
+}
 const standardMethod = computed(() => paymentMethods.find(method => method === currentOrder.value?.paymentMethod) ?? 'card')
 const standardAutoRenew = computed(() => !!currentOrder.value && willAutoRenew(currentOrder.value, subscription.value, standardMethod.value))
 const paymentRequiresConsent = computed(() => standardAutoRenew.value && !cardRenewalAccepted.value)
@@ -481,7 +570,9 @@ function pick(plan: PlanId) {
     openModal('schedule')
     return
   }
-  openOrder(createOrder(account.value, { plan, cycle: cycle.value }, action === 'upgradeNow' ? 'upgrade' : subscription.value ? 'renewal' : 'purchase'))
+  const order = createOrder(account.value, { plan, cycle: cycle.value }, action === 'upgradeNow' ? 'upgrade' : subscription.value ? 'renewal' : 'purchase')
+  replacePendingCheckout(order)
+  openOrder(order)
 }
 function renew() {
   if (!subscription.value) return
@@ -544,6 +635,7 @@ async function payWithWallet(order: Order) {
 function switchProfile(value: typeof profiles[number]) {
   subscriptionFeedback.value = ''
   cancelledBillId.value = ''
+  websiteAccount.value = null
   profile.value = value
   cycle.value = 'yearly'
   outcome.value = 'paid'
@@ -616,6 +708,7 @@ function confirmModal() {
     if (account.value.storage > planFor(choice.plan).storage) return
     subscriptionFeedback.value = activeSubscription.scheduled ? 'scheduleReplaced' : 'scheduleSaved'
     activeSubscription.scheduled = choice
+    replacePendingCheckout()
   } else if (modal.value === 'manage' && confirmingRenewal.value && activeSubscription?.status === 'active') {
     if (!activeSubscription.autoRenew && (!renewalChoiceFits.value || !renewalMethod.value)) return
     activeSubscription.autoRenew = !activeSubscription.autoRenew
@@ -639,10 +732,12 @@ function confirmModal() {
 </script>
 
 <template>
+  <WebsiteLogin v-if="websiteSignIn" :pricing-url="websitePricing" @continue="completeWebsiteSelection(websiteSignIn)" />
+  <template v-else>
   <header class="topbar">
-    <a class="brand" href="#/configuration/account/subscription"><img :src="logo" alt="HyperFileLens"></a>
+    <a class="brand" :href="websiteHome"><img :src="logo" alt="HyperFileLens"></a>
     <nav class="topnav" :aria-label="t('configuration')">
-      <button v-for="item in navItems" :key="item" type="button" :class="{ active: item === 'configuration' }" :aria-current="item === 'configuration' ? 'page' : undefined" @click="item === 'configuration' ? go('home') : openModal('scope')">{{ t(item) }}</button>
+      <button v-for="item in navItems" :key="item" type="button" :class="{ active: item === (view === 'overview' ? 'overview' : 'configuration') }" :aria-current="item === (view === 'overview' ? 'overview' : 'configuration') ? 'page' : undefined" @click="item === 'overview' ? go('overview') : item === 'configuration' ? go('home') : openModal('scope')">{{ t(item) }}</button>
     </nav>
     <div class="toptools">
       <button
@@ -668,7 +763,7 @@ function confirmModal() {
     </div>
   </header>
   <div class="app">
-    <aside class="sidebar" :class="{ collapsed }">
+    <aside v-if="view !== 'overview'" class="sidebar" :class="{ collapsed }">
       <nav :aria-label="t('account')">
         <h2><button type="button" :aria-expanded="accountNavigation || collapsed" aria-controls="account-links" @click="accountNavigation = !accountNavigation">{{ t('account') }} <ChevronDown /></button></h2>
         <div v-show="accountNavigation || collapsed" id="account-links">
@@ -680,7 +775,8 @@ function confirmModal() {
       </nav>
       <button type="button" class="sidebar-footer" :aria-label="t(collapsed ? 'expandSidebar' : 'collapseSidebar')" :title="t(collapsed ? 'expandSidebar' : 'collapseSidebar')" @click="collapsed = !collapsed"><ChevronRight v-if="collapsed" /><ChevronLeft v-else /></button>
     </aside>
-    <main class="main">
+    <WebsiteOverview v-if="view === 'overview'" :plan="current" @subscription="go('home')" @scope="openModal('scope')" />
+    <main v-else class="main">
       <div v-if="view === 'usage'" class="bc-usage-page-heading">
         <h1 class="page-title">{{ t('usage') }}</h1>
         <button type="button" class="btn" :class="{ link: !subscription }" @click="go(subscription ? 'home' : 'plans')">{{ t(subscription ? 'manage' : 'comparePlans') }}</button>
@@ -776,8 +872,8 @@ function confirmModal() {
           </div>
           <p v-if="route.renewalOnly && !visiblePlans.length" class="billing-notice">{{ t('noEligibleRenewalPlans', { used: size(account.storage) }) }}</p>
           <div v-else class="billing-shop-grid" :class="{ 'paid-plans': subscription && !route.renewalOnly, 'bc-eligible-plans': route.renewalOnly }">
-            <article v-for="plan in visiblePlans" :key="plan.id" class="billing-card billing-shop-plan" :class="{ 'is-free': plan.id === 'free', 'is-recommended': plan.id === 'pro' }">
-              <div class="billing-shop-plan-heading"><h3>{{ t(plan.id) }}</h3><span v-if="plan.id === current.id && (route.renewalOnly || !subscription || cycle === subscription.cycle)" class="billing-state neutral">{{ t(route.renewalOnly ? 'previousPlanLabel' : 'current') }}</span><span v-else-if="plan.id === 'pro'" class="bundle-popular">{{ t('recommended') }}</span></div>
+            <article v-for="plan in visiblePlans" :key="plan.id" class="billing-card billing-shop-plan" :class="{ 'is-free': plan.id === 'free', 'is-recommended': plan.id === (route.selectedPlan ?? 'pro') }">
+              <div class="billing-shop-plan-heading"><h3>{{ t(plan.id) }}</h3><span v-if="plan.id === current.id && (route.renewalOnly || !subscription || cycle === subscription.cycle)" class="billing-state neutral">{{ t(route.renewalOnly ? 'previousPlanLabel' : 'current') }}</span><span v-else-if="plan.id === route.selectedPlan" class="bundle-popular">{{ t('selectedPlan') }}</span><span v-else-if="!route.selectedPlan && plan.id === 'pro'" class="bundle-popular">{{ t('recommended') }}</span></div>
               <p class="billing-shop-description">{{ t(`${plan.id}Copy`) }}</p>
               <div class="billing-shop-price">{{ plan.id !== 'free' && cycle === 'yearly' ? billingMoney(planPrice({ plan: plan.id, cycle }) / 12) : money(plan.monthly) }}<span v-if="plan.id !== 'free'">&nbsp;{{ t('monthRate') }}</span></div>
               <div class="billing-shop-interval">
@@ -797,7 +893,7 @@ function confirmModal() {
                 </li>
                 <li><strong>{{ publicGatewayCapacityMb }} MB</strong> {{ t('publicGatewayCapacity') }}</li>
               </ul>
-              <button type="button" class="btn" :class="{ primary: plan.id === 'pro' && !['current', 'insufficientStorage'].includes(planAction(plan.id)), 'billing-free-current': plan.id === 'free' }" :disabled="['current', 'insufficientStorage'].includes(planAction(plan.id))" :aria-label="t('planButtonLabel', { action: t(planAction(plan.id)), plan: t(plan.id) })" :aria-describedby="account.storage > 0 ? `storage-${plan.id}` : undefined" @click="pick(plan.id)">{{ t(planAction(plan.id)) }}</button>
+              <button type="button" class="btn" :class="{ primary: plan.id === (route.selectedPlan ?? 'pro') && !['current', 'insufficientStorage'].includes(planAction(plan.id)), 'billing-free-current': plan.id === 'free' }" :disabled="['current', 'insufficientStorage'].includes(planAction(plan.id))" :aria-label="t('planButtonLabel', { action: t(planAction(plan.id)), plan: t(plan.id) })" :aria-describedby="account.storage > 0 ? `storage-${plan.id}` : undefined" @click="pick(plan.id)">{{ t(planAction(plan.id)) }}</button>
               <p v-if="plan.id === 'free'" class="billing-shop-credit"><button type="button" class="btn link" @click="go('usage')">{{ t('viewUsage') }}</button></p>
             </article>
           </div>
@@ -1059,9 +1155,15 @@ function confirmModal() {
               <CheckoutConfirmation ref="checkoutConfirmation" v-model="cardRenewalAccepted" :auto-renew="standardAutoRenew" renewal-summary-id="checkout-renewal-summary" />
             </section>
             <section class="billing-card bc-checkout-summary" aria-labelledby="checkout-summary-title">
-              <h3 id="checkout-summary-title">{{ t('summary') }}</h3>
+              <h3 id="checkout-summary-title" class="bc-checkout-summary-heading">{{ t('summary') }}</h3>
               <dl class="billing-summary">
-                <div><dt>{{ t('plan') }}</dt><dd>{{ t(currentOrder.plan) }} · {{ t(currentOrder.cycle) }}</dd></div>
+                <div class="bc-checkout-plan-row">
+                  <dt>{{ t('plan') }}</dt>
+                  <dd>
+                    <span>{{ t(currentOrder.plan) }} · {{ t(currentOrder.cycle) }}</span>
+                    <button v-if="canChangeCheckoutPlan" type="button" class="btn bc-checkout-change-plan" :disabled="submittingPayment" @click="changeCheckoutPlan">{{ t('checkoutChangePlan') }}</button>
+                  </dd>
+                </div>
                 <div><dt>{{ t('orderType') }}</dt><dd>{{ t(currentOrder.action) }}</dd></div>
                 <div><dt>{{ t('orderNumber') }}</dt><dd>{{ currentOrder.id }}</dd></div>
                 <div><dt>{{ t('expectedEffectiveDate') }}</dt><dd>{{ date(currentOrder.effective) }}</dd></div>
@@ -1349,4 +1451,5 @@ function confirmModal() {
     </div>
   </dialog>
   <HflToastViewport />
+  </template>
 </template>

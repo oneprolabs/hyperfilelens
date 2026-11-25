@@ -1,15 +1,16 @@
 <script setup lang="ts">
-defineProps<{
+withDefaults(defineProps<{
   description: string
   slogan: string
-}>()
+  logoSrc?: string
+}>(), { logoSrc: '/brand/images/hyperfilelens-lockup-on-dark.png' })
 </script>
 
 <template>
   <div class="auth-brand-panel">
     <img
       class="auth-logo-lockup"
-      src="/brand/images/hyperfilelens-lockup-on-dark.png"
+      :src="logoSrc"
       alt="HyperFileLens"
     >
 

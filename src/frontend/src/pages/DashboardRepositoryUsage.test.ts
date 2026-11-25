@@ -62,7 +62,7 @@ function overview(repos: Repository[], state: DashboardSectionState): DashboardO
 }
 
 const wrappers: ReturnType<typeof shallowMount>[] = []
-async function render(repos: Repository[], state: DashboardSectionState = 'ready') {
+async function render(repos: Repository[], state: DashboardSectionState = 'ready', overviewSnapshot?: DashboardOverview) {
   const data = overview(repos, state)
   mocks.load.mockImplementation(async (_t, onProgress) => {
     onProgress(data, 'repositories')
@@ -74,6 +74,7 @@ async function render(repos: Repository[], state: DashboardSectionState = 'ready
   })
   await router.push('/')
   const wrapper = shallowMount(Dashboard, {
+    props: { overviewSnapshot },
     global: {
       plugins: [router, createI18n({ legacy: false, locale: 'en', messages: { en } })],
       stubs: { HflPopover: true, ElEmpty: true },
@@ -87,6 +88,25 @@ async function render(repos: Repository[], state: DashboardSectionState = 'ready
 
 beforeEach(() => { mocks.load.mockReset() })
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()) })
+
+describe('Dashboard preview isolation', () => {
+  it('renders local snapshots without loading or retrying dashboard requests', async () => {
+    const wrapper = await render([], 'ready', overview([], 'unavailable'))
+
+    expect(wrapper.get('.ribbon-card--indigo .ribbon-card__value').text()).toBe('—')
+    expect(wrapper.get('.ribbon-card--emerald .ribbon-card__value').text()).toBe('—')
+    wrapper.getComponent('.cockpit-storage dashboard-section-status-stub').vm.$emit('retry')
+    expect(mocks.load).not.toHaveBeenCalled()
+
+    await wrapper.setProps({ overviewSnapshot: overview([managed()], 'ready') })
+    expect(wrapper.get('.storage-item__used').text()).toBe('14 KB')
+    expect(mocks.load).not.toHaveBeenCalled()
+
+    await wrapper.setProps({ overviewSnapshot: undefined })
+    expect(mocks.load).toHaveBeenCalledOnce()
+    expect(wrapper.get('.ribbon-card--emerald .ribbon-card__value').text()).toBe('0%')
+  })
+})
 
 describe('Dashboard managed repository usage guidance', () => {
   it('explains initialization overhead once without changing displayed usage or Target Storage', async () => {
