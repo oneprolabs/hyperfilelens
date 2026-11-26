@@ -68,6 +68,14 @@ export const planFor = (id: PlanId) => plans.find(plan => plan.id === id) ?? pla
 const monthlyCents = (plan: PlanId) => Math.round(planFor(plan).monthly * 100)
 export const planPrice = ({ plan, cycle }: Choice) => monthlyCents(plan) * (cycle === 'yearly' ? monthsPerYear - yearlyMonthsSaved : 1) / 100
 export const yearlySavings = (plan: PlanId) => monthlyCents(plan) * yearlyMonthsSaved / 100
+const demoCheckoutTaxPercent = 10
+
+export function demoCheckoutTaxBreakdown(total: number) {
+  const totalCents = Math.round(total * 100)
+  const taxCents = Math.round(totalCents * demoCheckoutTaxPercent / (100 + demoCheckoutTaxPercent))
+  return { subtotal: (totalCents - taxCents) / 100, tax: taxCents / 100 }
+}
+
 export const nearingQuota = (used: number, limit: number) => used >= limit * 0.9 && used < limit
 export const isRenewalPaymentMethod = (method?: PaymentMethod): method is RenewalPaymentMethod => method === 'card' || method === 'applePay' || method === 'googlePay'
 export const supportsAutoRenewal = (method?: PaymentMethod) => !method || isRenewalPaymentMethod(method)

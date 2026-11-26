@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { addDays, billingRecordFor, canManuallyRenew, changeRenewalPaymentMethod, createOrder, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, periodEnd, planFor, planPrice, plans, recoveryFor, refreshDemoPayment, renewalPaymentMethodFor, settle, submitDemoPayment, switchToFree, willAutoRenew, renewalReminderFor, yearlySavings } from './model'
+import { addDays, billingRecordFor, canManuallyRenew, changeRenewalPaymentMethod, createOrder, demoCheckoutTaxBreakdown, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, periodEnd, planFor, planPrice, plans, recoveryFor, refreshDemoPayment, renewalPaymentMethodFor, settle, submitDemoPayment, switchToFree, willAutoRenew, renewalReminderFor, yearlySavings } from './model'
 
 describe('personal subscription preview', () => {
+  it.each([
+    [192.30, 174.82, 17.48],
+    [5.81, 5.28, 0.53],
+    [0.06, 0.05, 0.01],
+    [0, 0, 0],
+  ])('splits the tax-inclusive demo total %s without increasing it', (total, subtotal, tax) => {
+    const breakdown = demoCheckoutTaxBreakdown(total)
+    expect(breakdown).toEqual({ subtotal, tax })
+    expect(breakdown.subtotal + breakdown.tax).toBeCloseTo(total, 2)
+  })
+
   it.each(['monthly', 'yearly'] as const)('allows manual %s renewal only after expiry', cycle => {
     const account = newAccount()
     const choice = { plan: 'plus', cycle } as const

@@ -12,7 +12,7 @@ import { ArrowDown, ArrowLeft, ArrowUp, Bell, CalendarX, ChevronDown, ChevronLef
 import logo from '../../../public/brand/images/hyperfilelens-lockup-on-dark.png'
 import { billingRecordFor, changeRenewalPaymentMethod, createOrder, isAwaitingCompletion, isFailedRenewalForSubscription, isRenewalMethodAuthorized, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, planFor, planPrice, plans, publicGatewayCapacityMb, refreshDemoPayment, renewalPaymentMethodFor, renewalReminderDays, renewalReminderFor, settle, submitDemoPayment, urgentRenewalReminderDays, walletMethods, willAutoRenew, yearlyMonthsSaved, yearlySavings } from './model'
 import type { Account, Choice, Cycle, Order, Outcome, PaymentMethod, PlanId, RenewalPaymentMethod, WalletMethod } from './model'
-import { addDays, demoRecoveryDays, recoveryFor, switchToFree } from './model'
+import { addDays, demoCheckoutTaxBreakdown, demoRecoveryDays, recoveryFor, switchToFree } from './model'
 import { formatRecoveryDeadline } from './recoveryTime'
 import { websiteSelectionFrom, type WebsiteSelection } from './websiteEntry'
 
@@ -340,6 +340,7 @@ const modalTitle = computed(() => {
   return modal.value || 'scenarios'
 })
 const currentOrder = computed(() => account.value.orders.find(order => order.id === route.value.id))
+const checkoutTax = computed(() => demoCheckoutTaxBreakdown(currentOrder.value?.amount ?? 0))
 const configuredSupportEmail = String(import.meta.env.VITE_BILLING_SUPPORT_EMAIL ?? '').trim()
 const hasConfiguredSupportEmail = /^[^\s@?&:]+@[^\s@?&:]+\.[^\s@?&:]+$/.test(configuredSupportEmail)
 const billingSupportEmail = hasConfiguredSupportEmail ? configuredSupportEmail : 'billing@example.invalid'
@@ -1322,9 +1323,11 @@ function confirmModal() {
                 </dl>
               </div>
               <dl class="billing-summary">
-                <div class="bc-checkout-total"><dt>{{ t('total') }}</dt><dd><strong>{{ billingMoney(currentOrder.amount) }}</strong></dd></div>
+                <div><dt>{{ t('checkoutSubtotalBeforeTax') }}</dt><dd>{{ billingMoney(checkoutTax.subtotal) }}</dd></div>
+                <div><dt>{{ t('checkoutTax') }}</dt><dd>{{ billingMoney(checkoutTax.tax) }}</dd></div>
+                <div class="bc-checkout-total"><dt>{{ t('checkoutTotalWithTax') }}</dt><dd><strong>{{ billingMoney(currentOrder.amount) }}</strong></dd></div>
               </dl>
-              <p class="bc-checkout-note bc-checkout-tax">{{ t('usdTaxInclusive') }}</p>
+              <p class="bc-checkout-note bc-checkout-tax">{{ t('checkoutDemoTaxNote') }}</p>
               <i18n-t v-if="currentOrder.action === 'upgrade'" keypath="checkoutProrationNote" tag="p" class="bc-checkout-note" scope="global">
                 <template #difference><strong>{{ t('checkoutUpgradeDifference') }}</strong></template>
               </i18n-t>
