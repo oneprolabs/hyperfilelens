@@ -1,15 +1,23 @@
 import { fileURLToPath } from 'node:url'
-import { defineConfig } from 'vite'
+import { dirname, resolve } from 'node:path'
+import { defineConfig, normalizePath } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import tailwindcss from '@tailwindcss/vite'
+
+const productRouterDirectory = normalizePath(fileURLToPath(new URL('./src/router', import.meta.url)))
+const previewRouter = fileURLToPath(new URL('./src/prototypes/personal-subscription/previewRouter.ts', import.meta.url))
 
 export default defineConfig({
-  plugins: [vue(), {
+  plugins: [vue(), tailwindcss(), {
     name: 'personal-subscription-entry',
     enforce: 'pre',
     resolveId(source, importer) {
-      if (!importer?.split('?')[0]?.endsWith('/pages/Dashboard.vue')) return
-      if (source === '../lib/dashboardApi') return '\0subscription-dashboard-api'
-      if (source === '../composables/useAuth') return '\0subscription-dashboard-auth'
+      if (importer?.split('?')[0]?.endsWith('/pages/Dashboard.vue')) {
+        if (source === '../lib/dashboardApi') return '\0subscription-dashboard-api'
+        if (source === '../composables/useAuth') return '\0subscription-dashboard-auth'
+      }
+      if (importer && source.startsWith('.') && source.endsWith('/router')
+        && normalizePath(resolve(dirname(importer), source)) === productRouterDirectory) return previewRouter
     },
     load(id) {
       if (id === '\0subscription-dashboard-api') return 'export function loadDashboardOverview() { throw new Error("Dashboard preview requires a local snapshot") }'
@@ -23,14 +31,29 @@ export default defineConfig({
       })
     },
   }],
-  define: { __HFL_EXTENSIONS_FRONTEND__: false },
   base: './',
+  define: { __HFL_EXTENSIONS_FRONTEND__: 'false' },
+  resolve: {
+    alias: [
+      { find: '/brand', replacement: fileURLToPath(new URL('./public/brand', import.meta.url)) },
+      ...['platform-ops', 'ops', 'governance'].map(name => ({
+        find: `@ext/platform/${name}`,
+        replacement: fileURLToPath(new URL(`./src/${name}/ext-empty`, import.meta.url)),
+      })),
+    ],
+  },
   publicDir: false,
-  server: { strictPort: true },
+  server: {
+    strictPort: true,
+    warmup: { clientFiles: ['./src/pages/protection/DataProtection.vue'] },
+  },
   optimizeDeps: { esbuildOptions: { target: 'es2022' } },
   build: {
     target: 'es2022',
     outDir: 'dist/personal-subscription',
-    rollupOptions: { input: fileURLToPath(new URL('./personal-subscription.html', import.meta.url)) },
+    rollupOptions: { input: {
+      subscription: fileURLToPath(new URL('./personal-subscription.html', import.meta.url)),
+      recovery: fileURLToPath(new URL('./personal-subscription-recovery.html', import.meta.url)),
+    } },
   },
 })

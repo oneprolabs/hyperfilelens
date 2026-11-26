@@ -7,10 +7,13 @@ import WebsiteOverview from './WebsiteOverview.vue'
 import CheckoutConfirmation from './CheckoutConfirmation.vue'
 import HflToastViewport from '../../components/feedback/HflToastViewport.vue'
 import { notifyError, notifySuccess } from '../../lib/notify'
+import { copyTextToClipboard } from '../../lib/clipboard'
 import { ArrowDown, ArrowLeft, ArrowUp, Bell, CalendarX, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Clock, CreditCard, FlaskConical, Gauge, HardDrive, Network, ReceiptText, RefreshCw, ShieldCheck, Sparkles, UserRound, Wallet, XCircle } from 'lucide-vue-next'
 import logo from '../../../public/brand/images/hyperfilelens-lockup-on-dark.png'
-import { billingRecordFor, canManuallyRenew, changeRenewalPaymentMethod, createOrder, isAwaitingCompletion, isFailedRenewalForSubscription, isRenewalMethodAuthorized, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, paymentMethods, planFor, planPrice, plans, prepaidRenewalFor, publicGatewayCapacityMb, refreshDemoPayment, renewalPaymentMethodFor, renewalReminderDays, renewalReminderFor, settle, submitDemoPayment, supportsAutoRenewal, urgentRenewalReminderDays, walletMethods, willAutoRenew, yearlyMonthsSaved, yearlySavings } from './model'
+import { billingRecordFor, changeRenewalPaymentMethod, createOrder, isAwaitingCompletion, isFailedRenewalForSubscription, isRenewalMethodAuthorized, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, planFor, planPrice, plans, publicGatewayCapacityMb, refreshDemoPayment, renewalPaymentMethodFor, renewalReminderDays, renewalReminderFor, settle, submitDemoPayment, urgentRenewalReminderDays, walletMethods, willAutoRenew, yearlyMonthsSaved, yearlySavings } from './model'
 import type { Account, Choice, Cycle, Order, Outcome, PaymentMethod, PlanId, RenewalPaymentMethod, WalletMethod } from './model'
+import { addDays, demoRecoveryDays, recoveryFor, switchToFree } from './model'
+import { formatRecoveryDeadline } from './recoveryTime'
 import { websiteSelectionFrom, type WebsiteSelection } from './websiteEntry'
 
 const { t, locale } = useI18n()
@@ -20,10 +23,11 @@ const websiteHome = computed(() => {
   url.pathname = locale.value === 'zh' ? '/zh/' : '/'
   return url.href
 })
-const storageKey = 'hfl-personal-subscription-preview-v5'
-const websiteAccountKey = 'hfl-personal-subscription-website-account'
+const storageKey = 'hfl-personal-subscription-preview-v6'
+const websiteAccountKey = 'hfl-personal-subscription-website-account-v6'
 const profiles = ['personalA', 'personalB', 'organizationMember'] as const
-type WebsiteAccount = { profile: 'personalA' | 'personalB'; account: Account }
+type PreviewAccount = Account & { loadedScenario?: typeof scenarios[number] }
+type WebsiteAccount = { profile: 'personalA' | 'personalB'; account: PreviewAccount }
 function restoreWebsiteAccount(): WebsiteAccount | null {
   try {
     const stored = sessionStorage.getItem(websiteAccountKey)
@@ -37,7 +41,7 @@ const profile = ref<typeof profiles[number]>(websiteAccount.value?.profile ?? 'p
 const personal = computed(() => profile.value !== 'organizationMember')
 const websiteSignIn = ref<WebsiteSelection | null>(null)
 const websitePricing = computed(() => `${websiteHome.value}#personal-plans`)
-type PreviewAccounts = Record<typeof profiles[number], Account>
+type PreviewAccounts = Record<typeof profiles[number], PreviewAccount>
 function demoAccounts(): PreviewAccounts {
   const personalA = newAccount()
   const personalB = newAccount()
@@ -91,23 +95,23 @@ const collapsed = ref(false)
 const accountNavigation = ref(true)
 const accountMenu = ref<HTMLDetailsElement>()
 const scenarios = [
-  'resetDemo', 'demoMonthly', 'demoMonthlyEarlyRenewal', 'demoMonthlyManualRenewal',
-  'demoYearlyAutoRenewalNotNearExpiry', 'demoYearlyAutoRenewal', 'demoYearlyEarlyRenewal', 'demoYearlyManualRenewal', 'demoYearlyManualRenewalUrgent',
+  'resetDemo', 'demoMonthly', 'demoMonthlyManualRenewal',
+  'demoYearlyAutoRenewalNotNearExpiry', 'demoYearlyAutoRenewal', 'demoYearlyManualRenewal', 'demoYearlyManualRenewalUrgent',
+  'demoRecoveryOpen', 'demoRecoverySoon', 'demoRecoveryLastDay', 'demoRecoveryEnded', 'demoRecoveryProtected', 'demoRecoveryFreeEligible',
   'demoTokens', 'demoStorage', 'demoUsageNearLimits', 'demoOverdue', 'demoScheduled', 'demoScheduledStorageWarning', 'demoScheduledStorageBlocked',
   'demoPending', 'demoActivating', 'demoActivationIssue', 'demoUsageSyncing', 'demoUsagePartial', 'demoUsageUnknown', 'demoUsageFreeExhausted', 'demoUsageFreeStorageFull',
 ] as const
+const loadedScenario = computed(() => account.value.loadedScenario)
 const renewalScenarios: Partial<Record<typeof scenarios[number], { cycle: Cycle; days?: number; autoRenew: boolean }>> = {
-  demoMonthlyEarlyRenewal: { cycle: 'monthly', autoRenew: false },
   demoMonthlyManualRenewal: { cycle: 'monthly', days: urgentRenewalReminderDays, autoRenew: false },
   demoYearlyAutoRenewalNotNearExpiry: { cycle: 'yearly', autoRenew: true },
   demoYearlyAutoRenewal: { cycle: 'yearly', days: renewalReminderDays, autoRenew: true },
-  demoYearlyEarlyRenewal: { cycle: 'yearly', autoRenew: false },
   demoYearlyManualRenewal: { cycle: 'yearly', days: renewalReminderDays, autoRenew: false },
   demoYearlyManualRenewalUrgent: { cycle: 'yearly', days: urgentRenewalReminderDays, autoRenew: false },
 }
 const outcomes = ['paid', 'failed', 'processing', 'activating', 'activationIssue'] as const
 const orderStatuses = ['pending', ...outcomes, 'cancelled', 'superseded'] as const
-type View = 'overview' | 'home' | 'usage' | 'plans' | 'checkout' | 'payment' | 'order' | 'unavailable'
+type View = 'overview' | 'home' | 'usage' | 'restore' | 'plans' | 'checkout' | 'payment' | 'order' | 'unavailable'
 type ProgressSource = 'bill' | 'banner'
 type ProgressReturn = {
   source: ProgressSource
@@ -141,11 +145,11 @@ function syncRoute() {
     progressReturn.value = undefined
     return
   }
-  const view = path?.endsWith('/resource-usage') ? 'usage' : params.get('view')
+  const view = path === '/protection/backups' ? 'restore' : path?.endsWith('/resource-usage') ? 'usage' : params.get('view')
   const id = params.get('order') ?? ''
   const validOrder = account.value.orders.some(order => order.id === id)
   const previous = route.value
-  const nextView = view === 'usage' || view === 'plans' || (validOrder && (view === 'checkout' || view === 'payment' || view === 'order')) ? view : 'home'
+  const nextView = view === 'usage' || view === 'restore' || view === 'plans' || (validOrder && (view === 'checkout' || view === 'payment' || view === 'order')) ? view : 'home'
   const snapshot = (history.state as { progressReturn?: ProgressReturn } | null)?.progressReturn
   const fromCurrentProfile = snapshot?.profile === profile.value ? snapshot : undefined
   const renewalOnly = nextView === 'plans' && params.get('eligible') === 'renewal' && showBlockedScheduleCard.value
@@ -169,6 +173,7 @@ function syncRoute() {
 }
 function routeHash(view: View, id = '', renewalOnly = false) {
   if (view === 'overview') return '#/overview'
+  if (view === 'restore' && personal.value) return '#/protection/backups?step=start-backup'
   const base = '#/configuration/account/'
   const params = new URLSearchParams()
   if (view !== 'home' && view !== 'usage') params.set('view', view)
@@ -212,6 +217,24 @@ onMounted(() => {
 })
 onUnmounted(() => window.removeEventListener('hashchange', syncRoute))
 const view = computed(() => route.value.view)
+const activeNavItem = computed(() => view.value === 'restore' ? 'protection' : view.value === 'overview' ? 'overview' : 'configuration')
+const recovery = computed(() => personal.value ? recoveryFor(account.value) : null)
+const recoveryBanner = computed(() => ['soon', 'lastDay'].includes(recovery.value?.stage ?? '') && !['checkout', 'payment'].includes(view.value))
+const showRecoveryPanel = computed(() => !!recovery.value && (view.value === 'usage' || (view.value === 'home' && !showBlockedScheduleCard.value)))
+const recoveryTitle = computed(() => recovery.value?.stage === 'ended' ? 'recoveryEndedTitle' : recovery.value?.stage === 'protected' ? 'recoveryProtectedTitle' : view.value === 'home' ? 'recoveryTitle' : 'recoveryExpiredTitle')
+const recoveryDate = computed(() => recovery.value ? formatRecoveryDeadline(recovery.value.deadline, locale.value) : '')
+const recoveryNoteKey = computed(() => recovery.value?.stage === 'ended' ? 'recoveryEndedNote' : recovery.value?.stage === 'protected' ? 'recoveryProtectedNote' : 'recoveryUntil')
+const recoveryNote = computed(() => t(recoveryNoteKey.value, { deadline: recoveryDate.value }))
+const recoveryEmailDeadline = computed(() => recovery.value ? formatRecoveryDeadline(recovery.value.deadline, locale.value, 'UTC') : '')
+const recoveryPolicy = computed(() => t('recoveryDuration', { days: demoRecoveryDays }))
+const canStartRestore = computed(() => recovery.value !== null && ['open', 'soon', 'lastDay'].includes(recovery.value.stage))
+const canSwitchToFree = computed(() => !!recovery.value && recovery.value.stage !== 'protected' && account.value.storage <= planFor('free').storage)
+const recoveryMailKey = computed(() => !recovery.value || recovery.value.stage === 'protected' ? '' : ({ open: 'recoveryMailOpen', soon: 'recoveryMailSoon', lastDay: 'recoveryMailLastDay', ended: 'recoveryEndedTitle' } as const)[recovery.value.stage])
+const recoveryPreviewUrl = computed(() => {
+  const params = new URLSearchParams({ lang: locale.value, stage: recovery.value?.stage ?? 'none' })
+  if (account.value.storage > 0) params.set('backups', '1')
+  return `./personal-subscription-recovery.html?${params}`
+})
 const showHomeShell = computed(() => view.value === 'home' || view.value === 'order')
 const outcome = ref<Outcome>('paid')
 const statusFilter = ref('')
@@ -317,6 +340,31 @@ const modalTitle = computed(() => {
   return modal.value || 'scenarios'
 })
 const currentOrder = computed(() => account.value.orders.find(order => order.id === route.value.id))
+const configuredSupportEmail = String(import.meta.env.VITE_BILLING_SUPPORT_EMAIL ?? '').trim()
+const hasConfiguredSupportEmail = /^[^\s@?&:]+@[^\s@?&:]+\.[^\s@?&:]+$/.test(configuredSupportEmail)
+const billingSupportEmail = hasConfiguredSupportEmail ? configuredSupportEmail : 'billing@example.invalid'
+const billingSupportSubject = computed(() => t('billingSupportSubject', { order: currentOrder.value?.id ?? '—' }))
+const billingSupportBody = computed(() => t('billingSupportBody', { order: currentOrder.value?.id ?? '—', plan: currentOrder.value ? orderTitle(currentOrder.value) : '—' }))
+const billingSupportFields = computed(() => [
+  { label: 'billingSupportEmail', value: billingSupportEmail, action: 'copyBillingSupportEmail' },
+  { label: 'billingSupportSubjectLabel', value: billingSupportSubject.value, action: 'copyBillingSupportSubject' },
+  { label: 'billingSupportBodyLabel', value: billingSupportBody.value, action: 'copyBillingSupportBody' },
+] as const)
+type BillingSupportField = (typeof billingSupportFields.value)[number]
+const billingSupportFeedback = ref<{ label: BillingSupportField['label']; failed: boolean }>()
+async function copyBillingSupport(field: BillingSupportField) {
+  try {
+    await copyTextToClipboard(field.value, dialog.value ?? undefined)
+    billingSupportFeedback.value = { label: field.label, failed: false }
+  } catch {
+    billingSupportFeedback.value = { label: field.label, failed: true }
+  }
+}
+watch([view, currentOrder, () => currentOrder.value?.demoConfirmOnRefresh], ([currentView, order, autoConfirm], _previous, onCleanup) => {
+  if (currentView !== 'payment' || !order || !autoConfirm) return
+  const timer = window.setTimeout(() => refreshDemoPayment(account.value, order), 2500)
+  onCleanup(() => window.clearTimeout(timer))
+})
 const checkoutOrder = computed(() => {
   const order = currentOrder.value
   return view.value === 'checkout' && order && ['pending', 'failed'].includes(order.status) ? order : undefined
@@ -332,11 +380,11 @@ function replacePendingCheckout(replacement?: Order) {
   const previous = account.value.orders.find(order => order.id === route.value.fromOrder)
   if (previous?.status === 'pending' && previous.action !== 'renewal' && previous.id !== replacement?.id) previous.status = 'superseded'
 }
-const standardMethod = computed(() => paymentMethods.find(method => method === currentOrder.value?.paymentMethod) ?? 'card')
-const standardAutoRenew = computed(() => !!currentOrder.value && willAutoRenew(currentOrder.value, subscription.value, standardMethod.value))
+const standardMethod: PaymentMethod = 'card'
+const standardAutoRenew = computed(() => !!currentOrder.value && willAutoRenew(currentOrder.value, subscription.value, standardMethod))
 const paymentRequiresConsent = computed(() => standardAutoRenew.value && !cardRenewalAccepted.value)
 const walletAutoRenew = computed(() => !!currentOrder.value && willAutoRenew(currentOrder.value, subscription.value, checkoutWallet.value))
-watch([view, currentOrder, standardMethod, standardAutoRenew], () => { cardRenewalAccepted.value = false })
+watch([view, currentOrder, standardAutoRenew], () => { cardRenewalAccepted.value = false })
 const orderPayment = computed(() => {
   if (!currentOrder.value) return null
   const { status } = currentOrder.value
@@ -378,9 +426,6 @@ const orderBannerCopy: Partial<Record<Order['status'], { title: string; action: 
 }
 const pendingBanner = computed(() => pending.value && orderBannerCopy[pending.value.status])
 const renewalReminder = computed(() => scheduledRenewalAtRisk.value || inFlight.value || pending.value?.action === 'renewal' ? null : renewalReminderFor(account.value))
-const showManualRenewalAction = computed(() => canManuallyRenew(account.value))
-const showRenewalActionInReminder = computed(() => showManualRenewalAction.value && renewalReminder.value?.automatic === false)
-const prepaidRenewal = computed(() => prepaidRenewalFor(account.value))
 const renewalReminderText = computed(() => {
   const reminder = renewalReminder.value
   if (!reminder) return ''
@@ -438,8 +483,9 @@ watch([view, createUsageSnapshot], ([currentView, snapshot]) => {
 const tokenResetDate = computed(() => nextTokenResetDate(account.value))
 const inactive = computed(() => subscription.value !== null && subscription.value.status !== 'active')
 const number = (value: number) => new Intl.NumberFormat(locale.value).format(value)
-const money = (value: number) => `¥${new Intl.NumberFormat(locale.value, { maximumFractionDigits: 2 }).format(value)}`
-const billingMoney = (value: number) => `¥${new Intl.NumberFormat(locale.value, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)}`
+const usd = computed(() => new Intl.NumberFormat(locale.value, { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol' }))
+const money = (value: number) => usd.value.format(value)
+const billingMoney = money
 const size = (value: number) => value === 0 ? '0 B' : value === 1000 ? '1 TB' : `${number(value)} GB`
 const date = (value: string) => new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${value}T00:00Z`))
 const dateTime = (value: string) => new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium', timeStyle: 'medium', hour12: false, timeZone: 'UTC' }).format(new Date(value))
@@ -490,18 +536,25 @@ const meters = computed(() => {
   const canUpgradeTokens = plans.some(plan => plan.tokens > current.value.tokens && plan.storage >= storage)
   const percent = (used: number, limit: number) => used >= limit ? 100 : Math.floor(used / limit * 100)
   const storageNotice = storageFull ? 'storageLimit' : nearingQuota(storage, current.value.storage) ? 'storageNearLimit' : null
+  const storageUpgradeAction = !inactive.value && canUpgradeStorage && storageNotice
+    ? storageFull ? upgradeAction : 'viewLargerStoragePlans'
+    : null
   const tokenNotice = !complete ? null : tokensFull
     ? !subscription.value ? 'freeTokenLimit' : !resetDate ? 'tokenLimitBeforeExpiry' : canUpgradeTokens ? 'tokenLimit' : 'maxTokenLimit'
     : nearingQuota(tokens, current.value.tokens) ? 'tokenNearLimit' : null
+  const tokenUpgradeAction = canUpgradeTokens && tokenNotice
+    ? tokensFull ? upgradeAction : 'viewHigherAITokenPlans'
+    : null
   return [
-    { key: 'storage', label: t(subscription.value ? 'usedStorage' : 'freeStorage'), used: size(storage), limit: inactive.value ? null : size(current.value.storage), percent: inactive.value ? null : percent(storage, current.value.storage), full: storageFull, notice: inactive.value ? null : storageNotice, upgradeAction: !inactive.value && storageFull && canUpgradeStorage ? upgradeAction : null, note: inactive.value ? null : t(subscription.value ? 'capacity' : 'freeCapacity', { remaining: storageRemaining }) },
+    { key: 'storage', label: t(subscription.value ? 'usedStorage' : 'freeStorage'), used: size(storage), limit: inactive.value ? null : size(current.value.storage), percent: inactive.value ? null : percent(storage, current.value.storage), full: storageFull, notice: inactive.value ? null : storageNotice, upgradeAction: storageUpgradeAction, note: inactive.value ? null : t(subscription.value ? 'capacity' : 'freeCapacity', { remaining: storageRemaining }) },
     inactive.value
       ? { key: 'token', label: t('aiAccess'), used: t('aiAccessPaused'), limit: null, percent: null, full: false, note: null }
-      : { key: 'token', label: t('tokenUsage'), used: tokens === null ? '—' : number(tokens), limit: number(current.value.tokens), percent: complete ? percent(tokens, current.value.tokens) : null, full: tokensFull, notice: tokenNotice, upgradeAction: tokensFull && canUpgradeTokens ? upgradeAction : null, note: tokenNote, breakdown: { input: tokens === null ? '—' : number(input), output: tokens === null ? '—' : number(output) } },
+      : { key: 'token', label: t('tokenUsage'), used: tokens === null ? '—' : number(tokens), limit: number(current.value.tokens), percent: complete ? percent(tokens, current.value.tokens) : null, full: tokensFull, notice: tokenNotice, upgradeAction: tokenUpgradeAction, note: tokenNote, breakdown: { input: tokens === null ? '—' : number(input), output: tokens === null ? '—' : number(output) } },
   ]
 })
 function openModal(key: string) {
   if (accountMenu.value) accountMenu.value.open = false
+  if (key === 'billingSupport') billingSupportFeedback.value = undefined
   subscriptionFeedback.value = ''
   confirmingRenewal.value = false
   editingRenewalMethod.value = false
@@ -575,7 +628,7 @@ function pick(plan: PlanId) {
   openOrder(order)
 }
 function renew() {
-  if (!subscription.value) return
+  if (!subscription.value || subscription.value.status === 'active') return
   if (inFlight.value) return openOrder(inFlight.value)
   if (!renewalChoiceFits.value || (renewalBlocked.value && !canResumeScheduledRenewal.value)) return go('plans')
   const choice = subscription.value.scheduled ?? subscription.value
@@ -608,7 +661,7 @@ function handleCheckoutAction(order: Order) {
     checkoutConfirmation.value?.focusRenewalConsent()
     return
   }
-  pay(order, standardMethod.value, cardRenewalAccepted.value)
+  pay(order, standardMethod, cardRenewalAccepted.value)
 }
 async function pay(order: Order, method: PaymentMethod, renewalAccepted: boolean) {
   if (submittingPayment.value || !['pending', 'failed'].includes(order.status)) return false
@@ -646,6 +699,12 @@ function switchProfile(value: typeof profiles[number]) {
 }
 function changePlan() {
   go('plans')
+}
+function selectScenario(scene: typeof scenarios[number]) {
+  if (scene !== loadedScenario.value) loadScenario(scene)
+}
+function reloadScenario() {
+  if (loadedScenario.value) loadScenario(loadedScenario.value)
 }
 function loadScenario(scene: typeof scenarios[number]) {
   subscriptionFeedback.value = ''
@@ -693,9 +752,18 @@ function loadScenario(scene: typeof scenarios[number]) {
       if (next.subscription && scheduled) next.subscription.scheduled = { plan: 'plus', cycle: 'monthly' }
       if (scene === 'demoScheduledStorageBlocked') nextRenewal(next, 'paid')
       if (scene === 'demoOverdue') nextRenewal(next, 'failed')
+      const recoveryOffset: Partial<Record<typeof scenarios[number], number>> = { demoRecoveryOpen: 0, demoRecoverySoon: 23, demoRecoveryLastDay: 29, demoRecoveryEnded: 30, demoRecoveryProtected: 23, demoRecoveryFreeEligible: 0 }
+      const offset = recoveryOffset[scene]
+      if (offset !== undefined && next.subscription) {
+        next.subscription.autoRenew = false
+        nextRenewal(next, 'paid')
+        next.today = addDays(next.today, offset)
+        if (scene === 'demoRecoveryProtected') settle(next, createOrder(next, next.subscription, 'renewal'), 'activationIssue')
+        if (scene === 'demoRecoveryFreeEligible') next.storage = 0.8
+      }
     }
   }
-  account.value = next
+  account.value = { ...next, loadedScenario: scene }
   cycle.value = 'yearly'
   outcome.value = 'paid'
   dialog.value?.close()
@@ -723,6 +791,8 @@ function confirmModal() {
     dialog.value?.close()
     void returnToCancelledBill(order)
     return
+  } else if (modal.value === 'switchFree' && canSwitchToFree.value) {
+    if (!switchToFree(account.value)) return
   } else {
     return
   }
@@ -734,10 +804,10 @@ function confirmModal() {
 <template>
   <WebsiteLogin v-if="websiteSignIn" :pricing-url="websitePricing" @continue="completeWebsiteSelection(websiteSignIn)" />
   <template v-else>
-  <header class="topbar">
+  <header class="topbar" :class="{ 'topbar--checkout': checkoutOrder }">
     <a class="brand" :href="websiteHome"><img :src="logo" alt="HyperFileLens"></a>
     <nav class="topnav" :aria-label="t('configuration')">
-      <button v-for="item in navItems" :key="item" type="button" :class="{ active: item === (view === 'overview' ? 'overview' : 'configuration') }" :aria-current="item === (view === 'overview' ? 'overview' : 'configuration') ? 'page' : undefined" @click="item === 'overview' ? go('overview') : item === 'configuration' ? go('home') : openModal('scope')">{{ t(item) }}</button>
+      <button v-for="item in navItems" :key="item" type="button" :class="{ active: item === activeNavItem }" :aria-current="item === activeNavItem ? 'page' : undefined" @click="item === 'overview' ? go('overview') : item === 'configuration' ? go('home') : item === 'protection' && recovery ? go('restore') : openModal('scope')">{{ t(item) }}</button>
     </nav>
     <div class="toptools">
       <button
@@ -755,14 +825,42 @@ function confirmModal() {
       <LanguageMenu />
       <button type="button" class="notification-trigger" :title="t('notifications')" :aria-label="t('notifications')" @click="openModal('notifications')"><Bell /></button>
       <details ref="accountMenu" class="account-menu" @keydown.esc="accountMenu?.removeAttribute('open')">
-        <summary class="user-chip"><span>{{ t(profile) }}</span><ChevronDown /></summary>
+        <summary class="user-chip" :aria-label="t(profile)"><UserRound v-if="checkoutOrder" class="checkout-account-icon" aria-hidden="true" /><span>{{ t(profile) }}</span><ChevronDown aria-hidden="true" /></summary>
         <div class="account-menu-items">
           <button type="button" @click="openModal('personalSettings')"><UserRound />{{ t('personalSettings') }}</button>
         </div>
       </details>
     </div>
   </header>
-  <div class="app">
+  <div class="bc-console">
+  <div v-if="recoveryBanner && recovery" class="bc-recovery-strip" :data-urgent="recovery.stage === 'lastDay'" role="status">
+    <Clock class="icon" aria-hidden="true" />
+    <div class="bc-recovery-strip-content">
+      <div class="bc-recovery-strip-action">
+        <i18n-t keypath="recoveryCountdown" :plural="recovery.days" tag="span" scope="global">
+          <template #days><strong>{{ recovery.days }}</strong></template>
+          <template #deadline><strong>{{ recoveryDate }}</strong></template>
+        </i18n-t>
+        <a v-if="view !== 'restore'" :href="routeHash('restore')">{{ t('restoreBackups') }}</a>
+        <span v-else-if="account.storage > 0">{{ t('recoverySelectSourceHint') }}</span>
+      </div>
+    </div>
+  </div>
+  <div v-else-if="(view === 'overview' || view === 'restore') && recovery?.stage === 'open'" class="bc-recovery-strip bc-recovery-strip--quiet" role="status">
+    <ShieldCheck class="icon" aria-hidden="true" />
+    <div class="bc-recovery-strip-content">
+      <strong>{{ t('recoveryTitle') }}</strong>
+      <div class="bc-recovery-strip-action">
+        <span>{{ t('recoveryDeadlineAction', { deadline: recoveryDate }) }}</span>
+        <a v-if="view !== 'restore'" :href="routeHash('restore')">{{ t('restoreBackups') }}</a>
+        <span v-else-if="account.storage > 0">{{ t('recoverySelectSourceHint') }}</span>
+      </div>
+    </div>
+  </div>
+  <main v-if="view === 'restore'" class="bc-recovery-product-content">
+    <iframe class="bc-recovery-product-preview" :src="recoveryPreviewUrl" :title="t('protection')" />
+  </main>
+  <div v-else class="app">
     <aside v-if="view !== 'overview'" class="sidebar" :class="{ collapsed }">
       <nav :aria-label="t('account')">
         <h2><button type="button" :aria-expanded="accountNavigation || collapsed" aria-controls="account-links" @click="accountNavigation = !accountNavigation">{{ t('account') }} <ChevronDown /></button></h2>
@@ -784,6 +882,19 @@ function confirmModal() {
       <h1 v-else class="page-title">{{ t(view === 'unavailable' ? 'account' : 'subscription') }}</h1>
       <div ref="billingPanel" class="panel billing-panel" :class="{ 'usage-panel': view === 'usage', 'checkout-panel': checkoutOrder }"><div class="billing-page" :class="{ 'usage-page': view === 'usage' }">
         <section v-if="view === 'unavailable'" class="billing-card"><h3>{{ t('personalOnly') }}</h3><p>{{ t('personalOnlyNote') }}</p></section>
+        <section v-if="showRecoveryPanel && recovery" class="billing-card bc-recovery-card" aria-labelledby="recovery-heading">
+          <span class="billing-icon"><ShieldCheck class="icon" aria-hidden="true" /></span>
+          <div class="bc-recovery-content">
+            <h3 id="recovery-heading">{{ t(recoveryTitle) }}</h3>
+            <i18n-t v-if="canStartRestore" keypath="recoveryUntil" tag="p" scope="global"><template #deadline><strong>{{ recoveryDate }}</strong></template></i18n-t>
+            <p v-else>{{ recoveryNote }}</p>
+            <p v-if="recovery.stage === 'ended'">{{ t('recoveryNoDataPromise') }}</p>
+            <div v-if="recovery.stage !== 'protected'" class="bc-recovery-actions">
+              <button v-if="canStartRestore" type="button" class="btn primary" @click="go('restore')">{{ t('restoreBackups') }}</button>
+              <button type="button" class="btn" @click="go('plans')">{{ t('renewPlan') }}</button>
+            </div>
+          </div>
+        </section>
         <div v-if="showHomeShell && subscriptionFeedback" class="bc-order-banner" role="status">
           <span><CircleCheck class="icon" aria-hidden="true" />{{ t(subscriptionFeedback) }}</span>
           <button type="button" class="btn icon-only" :aria-label="t('close')" @click="subscriptionFeedback = ''">×</button>
@@ -796,7 +907,10 @@ function confirmModal() {
               <template #limit><strong>{{ size(planFor(renewalChoice.plan).storage) }}</strong></template>
             </i18n-t>
             <p v-else>{{ t('scheduledRenewalReadyNote') }}</p>
-            <p>{{ t('scheduledRenewalAccessPaused') }}</p>
+            <i18n-t v-if="canStartRestore" keypath="recoveryUntil" tag="p" scope="global"><template #deadline><strong>{{ recoveryDate }}</strong></template></i18n-t>
+            <p v-else-if="recovery">{{ recoveryNote }}</p>
+            <p v-else>{{ t('scheduledRenewalAccessPaused') }}</p>
+            <p v-if="canStartRestore" class="bc-recovery-policy"><a :href="routeHash('restore')">{{ t('restoreBackups') }}</a></p>
           </div>
           <div v-if="!renewalChoiceFits" class="bc-renewal-options">
             <div class="bc-renewal-option">
@@ -822,7 +936,7 @@ function confirmModal() {
             <strong>{{ t('renewalPausedTitle') }}</strong>
             <p v-if="!renewalChoiceFits">{{ t('renewalStorageBlockedNote', { plan: t(renewalChoice.plan), used: size(account.storage), limit: size(planFor(renewalChoice.plan).storage), excess: size(account.storage - planFor(renewalChoice.plan).storage) }) }}</p>
             <p v-else>{{ t('renewalPausedNote') }}</p>
-            <p v-if="inactive">{{ t('inactive', { restore: t('existingBackupsRestorable') }) }}</p>
+            <p v-if="recovery && !showRecoveryPanel">{{ recoveryNote }} <a v-if="canStartRestore" :href="routeHash('restore')">{{ t('restoreBackups') }}</a></p>
             <p v-if="inactive" class="bc-renewal-usage">
               <span v-if="renewalChoiceFits">{{ t('usedStorageSummary', { used: size(account.storage) }) }}</span>
               <a :href="routeHash('usage')">{{ t('viewUsage') }}</a>
@@ -830,10 +944,10 @@ function confirmModal() {
           </div>
           <button type="button" class="btn primary" @click="go('plans')">{{ t(!renewalChoiceFits ? 'viewLargerPlans' : 'reviewRenewalPlans') }}</button>
         </div>
-        <div v-else-if="showHomeShell && subscription && subscription.status !== 'active'" class="bc-alert" :class="subscription.status === 'pastDue' ? 'danger' : 'warning'" role="status">
+        <div v-else-if="showHomeShell && subscription?.status === 'pastDue'" class="bc-alert danger" role="status">
           <div>
             <strong>{{ t(mergedRenewalFailure ? 'renewalPaymentFailedTitle' : subscription.status === 'pastDue' ? 'overdueTitle' : 'expiredTitle') }}</strong>
-            <p>{{ t('inactive', { restore: t('existingBackupsRestorable') }) }}</p>
+            <p v-if="!recovery">{{ t('renewalRetryAccess') }}</p>
             <p class="bc-renewal-usage">
               <span>{{ t('usedStorageSummary', { used: size(account.storage) }) }}</span>
               <a :href="routeHash('usage')">{{ t('viewUsage') }}</a>
@@ -858,6 +972,7 @@ function confirmModal() {
             <div class="billing-shop-intro">
               <h2 id="plans-title">{{ t(route.renewalOnly ? 'eligibleRenewalPlans' : 'plans') }}</h2>
               <p>{{ route.renewalOnly ? t('eligibleRenewalPlansNote', { used: size(account.storage) }) : t('planSharedCapabilities') }}</p>
+              <p>{{ t('usdTaxInclusive') }} · {{ t('turnOffRenewalAnytime') }}</p>
             </div>
             <fieldset class="billing-cycle-picker">
               <legend class="billing-sr">{{ t('interval') }}</legend>
@@ -921,7 +1036,7 @@ function confirmModal() {
               {{ t(current.id) }}
               <template v-if="subscription">
                 <span class="bundle-plan-cycle">{{ t(subscription.cycle) }}</span>
-                <span class="billing-state" :class="{ neutral: subscription.status !== 'active' }">{{ t(subscription.status) }}</span>
+                <span class="billing-state" :class="{ neutral: subscription.status !== 'active', 'bc-plan-expired': subscription.status === 'expired' }">{{ t(subscription.status) }}</span>
               </template>
             </div>
             <p v-if="subscription && showBlockedScheduleCard" class="bc-original-plan-expiry">{{ t('originalPlanEndedOn', { date: date(subscription.end) }) }}</p>
@@ -941,16 +1056,12 @@ function confirmModal() {
                 <Clock :size="14" aria-hidden="true" />
                 <div>
                   <strong>{{ renewalReminderText }}</strong>
-                  <p v-if="!renewalReminder.automatic">{{ t('manualRenewalNoCharge') }}</p>
+                  <p v-if="!renewalReminder.automatic">{{ t('manualRenewalNextSteps') }}</p>
                 </div>
               </div>
-              <button v-if="showRenewalActionInReminder" type="button" class="btn primary" @click="renew">{{ t('renewPlan') }}</button>
+              <button v-if="!renewalReminder.automatic" type="button" class="btn" @click="openModal('manage')">{{ t('renewalSettings') }}</button>
             </div>
             <dl class="billing-facts">
-              <div v-if="prepaidRenewal">
-                <dt>{{ t('nextPeriodStartDate') }}</dt>
-                <dd>{{ subscription.autoRenew ? t('prepaidRenewalDate', { date: date(prepaidRenewal.effective) }) : date(prepaidRenewal.effective) }}</dd>
-              </div>
               <template v-if="showBlockedScheduleCard && subscription.scheduled">
                 <div><dt>{{ t('scheduledPlanLabel') }}</dt><dd>{{ orderTitle(subscription.scheduled) }}</dd></div>
                 <div><dt>{{ t('scheduledPlanStatus') }}</dt><dd>{{ t('scheduledPlanRetainedInactive') }}</dd></div>
@@ -966,7 +1077,7 @@ function confirmModal() {
               </template>
               <template v-else-if="subscription.status === 'active'">
                 <div><dt>{{ t('accessUntil') }}</dt><dd>{{ date(subscription.end) }}</dd></div>
-                <div><dt>{{ t('renewal') }}</dt><dd>{{ t(prepaidRenewal ? 'nextPeriodPaid' : renewalReminder?.automatic === false ? 'manualRenewalShort' : 'manualRenewalRequired') }}</dd></div>
+                <div><dt>{{ t('renewal') }}</dt><dd>{{ t(renewalReminder?.automatic === false ? 'manualRenewalShort' : 'manualRenewalRequired') }}</dd></div>
               </template>
               <template v-else>
                 <div><dt>{{ t('ended') }}</dt><dd>{{ date(subscription.end) }}</dd></div>
@@ -974,14 +1085,30 @@ function confirmModal() {
               </template>
             </dl>
             <div v-if="subscription.status === 'active'" class="billing-card-actions">
-              <button v-if="showManualRenewalAction && !showRenewalActionInReminder" type="button" class="btn primary" @click="renew">{{ t('renewPlan') }}</button>
-              <button type="button" class="btn" :class="{ primary: !showManualRenewalAction }" @click="changePlan">{{ t('change') }}</button>
-              <button type="button" class="btn" @click="openModal('manage')">{{ t('renewalSettings') }}</button>
+              <button type="button" class="btn primary" @click="changePlan">{{ t('change') }}</button>
+              <button v-if="renewalReminder?.automatic !== false" type="button" class="btn" @click="openModal('manage')">{{ t('renewalSettings') }}</button>
             </div>
           </div>
           <div v-else class="bc-free-plan-actions">
             <button type="button" class="btn primary" @click="changePlan">{{ t('comparePlans') }}</button>
           </div></div>
+          <section v-if="view === 'home' && showRecoveryPanel && (canStartRestore || canSwitchToFree)" class="bc-plan-next-options" aria-labelledby="plan-next-options-heading">
+            <h4 id="plan-next-options-heading">{{ t('planNextOptions') }}</h4>
+            <p>{{ canSwitchToFree ? t('freePlanAlternative') : t('switchFreeOverCapacity', { capacity: size(planFor('free').storage) }) }}</p>
+            <p v-if="canSwitchToFree" class="bc-free-plan-allowance">
+              {{ t('freePlanAllowanceLabel') }}
+              <i18n-t keypath="freePlanStorageAllowance" tag="span" scope="global">
+                <template #capacity><strong>{{ size(planFor('free').storage) }}</strong></template>
+              </i18n-t>
+              <span class="bc-free-plan-token-allowance"><span aria-hidden="true">· </span><i18n-t keypath="freePlanTokenAllowance" tag="span" scope="global">
+                <template #tokens><strong>{{ number(planFor('free').tokens) }}</strong></template>
+              </i18n-t></span>
+            </p>
+            <div>
+              <button v-if="canSwitchToFree" type="button" class="btn" @click="openModal('switchFree')">{{ t('switchFree') }}</button>
+              <a v-else class="checkout-text-link" :href="routeHash('usage')">{{ t('viewBackupStorageUsage') }}</a>
+            </div>
+          </section>
           <section v-if="subscription?.scheduled" class="bc-scheduled-notice" aria-labelledby="scheduled-comparison-title">
             <div class="bc-scheduled-heading">
               <h4 id="scheduled-comparison-title">{{ t('scheduledComparisonTitle') }}</h4>
@@ -1041,9 +1168,7 @@ function confirmModal() {
           </section>
         </section>
 
-        <i18n-t v-if="view === 'usage' && inactive" keypath="inactive" tag="p" class="bc-usage-access-note" role="status" scope="global">
-          <template #restore><strong>{{ t('existingBackupsRestorable') }}</strong></template>
-        </i18n-t>
+        <p v-if="view === 'usage' && inactive && !recovery" class="bc-usage-access-note">{{ t('renewalRetryAccess') }}</p>
         <section v-if="view === 'usage' || (showHomeShell && !inactive)" class="billing-card bundle-included" :class="{ 'bundle-usage-overview': view === 'usage', 'bc-usage-compact': inactive }" :aria-label="view === 'usage' ? t(inactive ? 'usage' : 'usageForPlan', { plan: t(current.id) }) : undefined">
           <header v-if="view !== 'usage'">
             <h3>{{ t('usageForPlan', { plan: t(current.id) }) }}</h3>
@@ -1141,18 +1266,23 @@ function confirmModal() {
                   </button>
                 </div>
               </section>
-              <fieldset class="bc-payment-methods">
-                <legend>{{ t('paymentMethod') }}</legend>
-                <label v-for="method in paymentMethods" :key="method" class="bc-payment-method">
-                  <input type="radio" name="payment-method" :value="method" :checked="standardMethod === method" @change="currentOrder.paymentMethod = method">
-                  <span class="billing-icon" aria-hidden="true"><component :is="method === 'card' || method === 'unionPay' ? CreditCard : Wallet" class="icon" /></span>
+              <section class="bc-checkout-card-method" aria-labelledby="checkout-method-title">
+                <h4 id="checkout-method-title">{{ t('paymentMethod') }}</h4>
+                <div class="bc-payment-method bc-payment-method--static">
+                  <span class="billing-icon" aria-hidden="true"><CreditCard class="icon" /></span>
                   <span class="bc-payment-method-copy">
-                    <strong>{{ t(method) }}</strong>
-                    <small>{{ t(supportsAutoRenewal(method) ? 'cardPaymentHint' : 'oneTimePaymentHint') }}</small>
+                    <strong>{{ t('card') }}</strong>
+                    <small>{{ t('cardPaymentHint') }}</small>
                   </span>
-                </label>
+                </div>
+              </section>
+              <fieldset v-if="currentOrder.action !== 'upgrade'" class="bc-checkout-renewal-choice">
+                <legend>{{ t('renewalSettings') }}</legend>
+                <label><input type="radio" name="checkout-renewal" :checked="!standardAutoRenew" @change="currentOrder.autoRenewRequested = false"><span>{{ t('manualRenewalShort') }}</span></label>
+                <label><input type="radio" name="checkout-renewal" :checked="standardAutoRenew" @change="currentOrder.autoRenewRequested = true"><span>{{ t('checkoutAutoRenewal') }}</span></label>
               </fieldset>
               <CheckoutConfirmation ref="checkoutConfirmation" v-model="cardRenewalAccepted" :auto-renew="standardAutoRenew" renewal-summary-id="checkout-renewal-summary" />
+              <button type="button" class="bc-dialog-link bc-checkout-support" @click="openModal('billingSupport')">{{ t('billingSupport') }}</button>
             </section>
             <section class="billing-card bc-checkout-summary" aria-labelledby="checkout-summary-title">
               <h3 id="checkout-summary-title" class="bc-checkout-summary-heading">{{ t('summary') }}</h3>
@@ -1194,10 +1324,12 @@ function confirmModal() {
               <dl class="billing-summary">
                 <div class="bc-checkout-total"><dt>{{ t('total') }}</dt><dd><strong>{{ billingMoney(currentOrder.amount) }}</strong></dd></div>
               </dl>
-              <i18n-t v-if="currentOrder.action === 'upgrade'" :keypath="prepaidRenewal ? 'checkoutPrepaidProrationNote' : 'checkoutProrationNote'" tag="p" class="bc-checkout-note" scope="global">
+              <p class="bc-checkout-note bc-checkout-tax">{{ t('usdTaxInclusive') }}</p>
+              <i18n-t v-if="currentOrder.action === 'upgrade'" keypath="checkoutProrationNote" tag="p" class="bc-checkout-note" scope="global">
                 <template #difference><strong>{{ t('checkoutUpgradeDifference') }}</strong></template>
               </i18n-t>
-              <p v-if="currentOrder.action === 'renewal' && currentOrder.effective > account.today" class="bc-checkout-note">{{ t('checkoutEarlyRenewalNote', { date: date(currentOrder.effective) }) }}</p>
+              <p v-if="currentOrder.action === 'upgrade' && subscription?.scheduled" class="bc-checkout-note">{{ t('upgradeClearsSchedule') }}</p>
+              <p v-if="recovery?.stage === 'ended'" class="bc-checkout-note">{{ t('recoveryNoDataPromise') }}</p>
               <div class="bc-checkout-summary-renewal" aria-live="polite">
                 <h4>{{ t(standardAutoRenew ? 'checkoutAutoRenewal' : 'manualRenewal') }}</h4>
                 <p id="checkout-renewal-summary">{{ standardAutoRenew ? renewalSchedule(currentOrder) : t('oneTimePayment') }}</p>
@@ -1291,6 +1423,7 @@ function confirmModal() {
       </div>
     </main>
   </div>
+  </div>
   <dialog id="preview-dialog" ref="dialog" class="preview-dialog" aria-labelledby="modal-title">
     <div class="dialog-title"><h2 id="modal-title" ref="dialogHeading" tabindex="-1">{{ t(modalTitle) }}</h2><button type="button" class="btn icon-only" :aria-label="t('close')" @click="dialog?.close()">×</button></div>
     <div class="dialog-content">
@@ -1298,7 +1431,17 @@ function confirmModal() {
         <fieldset class="scenario-profiles"><legend>{{ t('demoProfile') }}</legend><button v-for="item in profiles" :key="item" type="button" class="btn" :aria-pressed="profile === item" @click="switchProfile(item)">{{ t(item) }}</button></fieldset>
         <p class="scenario-profile-note">{{ t(profile === 'personalA' ? 'personalANote' : profile === 'personalB' ? 'personalBNote' : 'organizationMemberNote') }}</p>
         <template v-if="personal">
-        <p>{{ t('demoHint') }}</p><div class="scenario-grid"><button v-for="scene in scenarios" :key="scene" type="button" class="btn" @click="loadScenario(scene)">{{ t(scene) }}</button></div>
+        <p>{{ t('demoHint') }}</p>
+        <div v-if="loadedScenario" class="scenario-reload">
+          <span>{{ t('demoLoadedScenario', { scenario: t(loadedScenario) }) }}</span>
+          <button type="button" class="btn" :aria-description="t('demoReloadScenarioNote')" @click="reloadScenario">{{ t('demoReloadScenario') }}</button>
+        </div>
+        <div class="scenario-grid">
+          <button v-for="scene in scenarios" :key="scene" type="button" class="btn scenario-option" :aria-current="scene === loadedScenario ? 'true' : undefined" :aria-disabled="scene === loadedScenario || undefined" @click="selectScenario(scene)">
+            {{ t(scene) }}<CircleCheck v-if="scene === loadedScenario" class="icon" aria-hidden="true" />
+          </button>
+        </div>
+        <div v-if="recoveryMailKey" class="bc-page-actions"><button type="button" class="btn" @click="openModal('recoveryEmail')">{{ t('recoveryEmail') }}</button></div>
         <label class="scenario-outcome">{{ t('nextResult') }}<select v-model="outcome" class="control"><option v-for="result in outcomes" :key="result" :value="result">{{ t(result) }}</option></select></label>
         <label class="scenario-outcome">{{ t('demoRenewalVerification') }}<select v-model="demoRenewalVerification" class="control"><option value="verified">{{ t('renewalVerificationSuccess') }}</option><option value="failed">{{ t('failed') }}</option></select></label>
         <label class="scenario-outcome">
@@ -1328,12 +1471,14 @@ function confirmModal() {
       </template>
       <template v-else-if="modal === 'cancelOrder' && checkoutOrder">
         <p class="bc-dialog-note">{{ t('cancelOrderEffect') }}</p>
+        <p v-if="subscription" class="bc-dialog-note">{{ t(subscription.scheduled ? 'cancelOrderKeepsSchedule' : 'cancelOrderKeepsSubscription') }}</p>
         <dl class="billing-summary bc-dialog-summary">
           <div><dt>{{ t('plan') }}</dt><dd>{{ orderTitle(checkoutOrder) }}</dd></div>
           <div><dt>{{ t('orderNumber') }}</dt><dd>{{ checkoutOrder.id }}</dd></div>
+          <div><dt>{{ t('billAmountDue') }}</dt><dd>{{ billingMoney(checkoutOrder.amount) }}</dd></div>
         </dl>
         <div class="bc-page-actions">
-          <button type="button" class="btn" @click="dialog?.close()">{{ t('keepOrder') }}</button>
+          <button type="button" class="btn" @click="dialog?.close()">{{ t('returnToCheckout') }}</button>
           <button type="button" class="btn primary" @click="confirmModal">{{ t('confirmCancelOrder') }}</button>
         </div>
       </template>
@@ -1368,7 +1513,7 @@ function confirmModal() {
         </template>
         <template v-else-if="subscription.autoRenew">
           <p class="bc-dialog-note"><strong>{{ t('disableRenewalNoCharge') }}</strong> {{ t('disableRenewalEffect', { date: date(subscription.end) }) }}</p>
-          <p class="bc-dialog-note">{{ t('disableRenewalExpiryNote') }}</p>
+          <p class="bc-dialog-note">{{ t('disableRenewalExpiryNote', { days: demoRecoveryDays }) }}</p>
           <p v-if="subscription.scheduled" class="bc-dialog-note">{{ t('scheduleRetained', { plan: orderTitle(subscription.scheduled) }) }}</p>
         </template>
         <p v-else class="bc-dialog-note"><strong>{{ t('enableRenewalEffect') }}</strong></p>
@@ -1447,6 +1592,62 @@ function confirmModal() {
         </div>
       </template>
       <p v-else-if="modal === 'scope'">{{ t('previewScope') }}</p>
+      <template v-else-if="modal === 'switchFree'">
+        <p class="bc-dialog-note">{{ t('switchFreeNote') }}</p>
+        <dl class="billing-summary bc-dialog-summary">
+          <div><dt>{{ t('usedStorage') }}</dt><dd>{{ size(account.storage) }} / {{ size(planFor('free').storage) }}</dd></div>
+          <div><dt>{{ t('checkoutTokenQuota') }}</dt><dd>{{ number(planFor('free').tokens) }}</dd></div>
+        </dl>
+        <p class="bc-dialog-note">{{ t('switchFreeEffect') }}</p>
+        <p v-if="subscription?.scheduled" class="bc-dialog-note">{{ t('switchFreeClearsSchedule') }}</p>
+        <div class="bc-page-actions"><button type="button" class="btn" @click="dialog?.close()">{{ t('stayOnCurrentPlan') }}</button><button type="button" class="btn primary" :disabled="!canSwitchToFree" @click="confirmModal">{{ t('confirmSwitchFree') }}</button></div>
+      </template>
+      <template v-else-if="(modal === 'recoveryEmail' || modal === 'notifications') && recoveryMailKey">
+        <div v-if="modal === 'recoveryEmail'" class="bc-recovery-mail">
+          <h3>{{ t(recoveryMailKey) }}</h3>
+          <template v-if="canStartRestore">
+            <p v-if="recovery?.stage === 'open'">{{ t('recoveryMailOpenNote', { days: demoRecoveryDays }) }}</p>
+            <div class="bc-recovery-mail-callout" :class="{ 'is-urgent': recovery?.stage === 'lastDay' }">
+              <Clock class="icon" aria-hidden="true" />
+              <i18n-t keypath="recoveryDeadlineAction" tag="p" scope="global">
+                <template #deadline><strong>{{ recoveryEmailDeadline }}</strong></template>
+              </i18n-t>
+            </div>
+            <p>{{ t('recoveryDeadlineEffect') }}</p>
+            <p>{{ t('recoveryUnavailableFeatures') }}</p>
+          </template>
+          <template v-else>
+            <div class="bc-recovery-mail-callout is-ended">
+              <CalendarX class="icon" aria-hidden="true" />
+              <p>{{ t('recoveryEndedNote') }}</p>
+            </div>
+            <p>{{ t('recoveryNoDataPromise') }}</p>
+          </template>
+        </div>
+        <template v-else>
+          <h3>{{ t(recoveryMailKey) }}</h3>
+          <p>{{ recoveryNote }}</p>
+          <p v-if="recovery?.stage === 'open'">{{ recoveryPolicy }}</p>
+          <p v-if="recovery?.stage === 'ended'">{{ t('recoveryNoDataPromise') }}</p>
+        </template>
+        <div class="bc-page-actions" :class="{ 'bc-recovery-mail-actions': modal === 'recoveryEmail' }">
+          <button v-if="canStartRestore" type="button" class="btn primary" @click="dialog?.close(); go('restore')">{{ t('recoveryMailRestore') }}</button>
+          <button type="button" class="btn" :class="{ primary: !canStartRestore }" @click="dialog?.close(); go('plans')">{{ t('recoveryMailRenewal') }}</button>
+        </div>
+      </template>
+      <template v-else-if="modal === 'billingSupport'">
+        <div class="bc-billing-support-fields">
+          <div v-for="field in billingSupportFields" :key="field.label" class="bc-billing-support-field">
+            <div class="bc-billing-support-field-heading">
+              <h3>{{ t(field.label) }}</h3>
+              <button type="button" class="btn" @click="copyBillingSupport(field)">{{ t(field.action) }}</button>
+            </div>
+            <p class="bc-billing-support-value" :class="{ 'is-template': field.label === 'billingSupportBodyLabel' }">{{ field.value }}</p>
+            <p role="status" class="bc-billing-support-feedback" :class="{ 'is-error': billingSupportFeedback?.failed }">{{ billingSupportFeedback?.label === field.label ? t(billingSupportFeedback.failed ? 'billingSupportCopyFailed' : 'billingSupportCopied', { field: t(field.label) }) : '' }}</p>
+          </div>
+        </div>
+        <p class="bc-dialog-note bc-billing-support-note">{{ t(hasConfiguredSupportEmail ? 'billingSupportNote' : 'billingSupportSafety') }}</p>
+      </template>
       <p v-else-if="modal === 'personalSettings' || modal === 'notifications'">{{ t('previewAccountScope') }}</p>
     </div>
   </dialog>

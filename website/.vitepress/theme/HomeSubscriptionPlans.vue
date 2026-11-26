@@ -11,7 +11,7 @@ const session = ref<'guest' | 'free' | 'paid'>('guest')
 const copy = computed(() => subscriptionPreviewCopy[props.locale])
 const number = computed(() => new Intl.NumberFormat(props.locale))
 const money = computed(() => new Intl.NumberFormat(props.locale, {
-  style: 'currency', currency: 'CNY', currencyDisplay: 'narrowSymbol',
+  style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol',
 }))
 const origin = ref('')
 if (typeof window !== 'undefined') {

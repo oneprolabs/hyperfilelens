@@ -1,35 +1,57 @@
 import { describe, expect, it } from 'vitest'
-import { billingRecordFor, canManuallyRenew, changeRenewalPaymentMethod, createOrder, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, periodEnd, planFor, planPrice, plans, prepaidRenewalFor, refreshDemoPayment, renewalPaymentMethodFor, settle, submitDemoPayment, willAutoRenew, renewalReminderFor, yearlySavings } from './model'
+import { addDays, billingRecordFor, canManuallyRenew, changeRenewalPaymentMethod, createOrder, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, periodEnd, planFor, planPrice, plans, recoveryFor, refreshDemoPayment, renewalPaymentMethodFor, settle, submitDemoPayment, switchToFree, willAutoRenew, renewalReminderFor, yearlySavings } from './model'
 
 describe('personal subscription preview', () => {
-  it.each(['monthly', 'yearly'] as const)('allows early %s renewal without changing the current term or usage', cycle => {
+  it.each(['monthly', 'yearly'] as const)('allows manual %s renewal only after expiry', cycle => {
     const account = newAccount()
     const choice = { plan: 'plus', cycle } as const
     settle(account, createOrder(account, choice, 'purchase'), 'paid')
-    const { start, end } = account.subscription!
-    const tokenReset = account.tokenReset
-    account.totalTokens = 116_000
-    expect(canManuallyRenew(account)).toBe(false)
+    const { end } = account.subscription!
     account.subscription!.autoRenew = false
-    expect(renewalReminderFor(account)).toBeNull()
+    expect(canManuallyRenew(account)).toBe(false)
+    const early = createOrder(account, choice, 'renewal')
+    submitDemoPayment(account, early, 'paid')
+    expect(early.status).toBe('pending')
+    nextRenewal(account, 'paid')
+    expect(recoveryFor(account)?.stage).toBe('open')
     expect(canManuallyRenew(account)).toBe(true)
 
     const renewal = createOrder(account, choice, 'renewal')
     expect(renewal).toMatchObject({ effective: end, end: periodEnd(end, cycle), amount: planPrice(choice) })
-    expect(createOrder(account, choice, 'renewal')).toBe(renewal)
     submitDemoPayment(account, renewal, 'paid')
     expect(canManuallyRenew(account)).toBe(false)
     refreshDemoPayment(account, renewal)
-    expect(account.subscription).toMatchObject({ start, end: renewal.end, autoRenew: false })
-    expect(account).toMatchObject({ totalTokens: 116_000, tokenReset })
-    expect(prepaidRenewalFor(account)).toBe(renewal)
-    expect(canManuallyRenew(account)).toBe(false)
+    expect(account.subscription).toMatchObject({ start: end, end: renewal.end, autoRenew: false })
+    expect(recoveryFor(account)).toBeNull()
+  })
 
-    const upgrade = createOrder(account, { plan: 'pro', cycle }, 'upgrade')
-    expect(upgrade.amount).toBe(2 * (planPrice(upgrade) - planPrice(choice)))
-    account.today = end
-    expect(prepaidRenewalFor(account)).toBeUndefined()
-    expect(canManuallyRenew(account)).toBe(true)
+  it('escalates recovery reminders at seven and one days, but protects unresolved payments', () => {
+    const account = newAccount()
+    const choice = { plan: 'plus', cycle: 'monthly' } as const
+    settle(account, createOrder(account, choice, 'purchase'), 'paid')
+    account.subscription!.autoRenew = false
+    nextRenewal(account, 'paid')
+    const deadline = addDays(account.today, 30)
+    for (const [offset, stage] of [[-8, 'open'], [-7, 'soon'], [-1, 'lastDay'], [0, 'ended']] as const) {
+      account.today = addDays(deadline, offset)
+      expect(recoveryFor(account)).toMatchObject({ deadline, stage })
+    }
+    settle(account, createOrder(account, choice, 'renewal'), 'activationIssue')
+    expect(recoveryFor(account)?.stage).toBe('protected')
+    expect(switchToFree(account)).toBe(false)
+  })
+
+  it('requires a deliberate switch to free within its storage limit without granting fresh tokens', () => {
+    const account = newAccount()
+    settle(account, createOrder(account, { plan: 'plus', cycle: 'monthly' }, 'purchase'), 'paid')
+    account.subscription!.autoRenew = false
+    account.totalTokens = 85_000
+    account.storage = 2
+    nextRenewal(account, 'paid')
+    expect(switchToFree(account)).toBe(false)
+    account.storage = 1
+    expect(switchToFree(account)).toBe(true)
+    expect(account).toMatchObject({ subscription: null, totalTokens: 85_000, storage: 1 })
   })
 
   it('matches a failed renewal only to its overdue subscription and scheduled term', () => {
@@ -247,10 +269,10 @@ describe('personal subscription preview', () => {
 
   it('keeps monthly prices and allowances while applying yearly savings', () => {
     expect(plans.map(({ id, storage, tokens, monthly }) => [id, storage, tokens, monthly])).toEqual([
-      ['free', 1, 100_000, 0], ['plus', 50, 2_000_000, 39], ['pro', 200, 10_000_000, 129], ['max', 500, 30_000_000, 299],
+      ['free', 1, 100_000, 0], ['plus', 50, 2_000_000, 5.81], ['pro', 200, 10_000_000, 19.23], ['max', 500, 30_000_000, 44.57],
     ])
-    expect(plans.map(({ id }) => planPrice({ plan: id, cycle: 'yearly' }))).toEqual([0, 390, 1290, 2990])
-    expect(plans.map(({ id }) => yearlySavings(id))).toEqual([0, 78, 258, 598])
+    expect(plans.map(({ id }) => planPrice({ plan: id, cycle: 'yearly' }))).toEqual([0, 58.10, 192.30, 445.70])
+    expect(plans.map(({ id }) => yearlySavings(id))).toEqual([0, 11.62, 38.46, 89.14])
   })
 
   it('warns from 90% up to but not including a full quota', () => {
@@ -263,7 +285,7 @@ describe('personal subscription preview', () => {
     account.totalTokens = account.input = 1_900_000
     account.today = '2026-11-26'
     const upgrade = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'upgrade')
-    expect(upgrade).toMatchObject({ amount: 45, price: 129, end: '2026-12-11' })
+    expect(upgrade).toMatchObject({ amount: 6.71, price: 19.23, end: '2026-12-11' })
     settle(account, upgrade, 'paid')
     expect(account.totalTokens).toBe(1_900_000)
     expect(account.subscription).toMatchObject({ plan: 'pro', start: '2026-11-11', end: '2026-12-11' })
@@ -378,7 +400,7 @@ describe('personal subscription preview', () => {
     settle(account, createOrder(account, { plan: 'plus', cycle: 'yearly' }, 'purchase'), 'paid')
     for (let month = 0; month < 11; month++) nextTokenPeriod(account)
     const upgrade = createOrder(account, { plan: 'pro', cycle: 'yearly' }, 'upgrade')
-    expect(upgrade).toMatchObject({ effective: '2027-10-11', end: '2027-11-11', amount: 76.44, price: 1290 })
+    expect(upgrade).toMatchObject({ effective: '2027-10-11', end: '2027-11-11', amount: 11.40, price: 192.30 })
     settle(account, upgrade, 'paid')
     expect(account.subscription).toMatchObject({ plan: 'pro', start: '2026-11-11', end: '2027-11-11' })
   })

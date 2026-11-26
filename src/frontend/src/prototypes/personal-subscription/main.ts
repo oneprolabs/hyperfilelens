@@ -1,6 +1,5 @@
 import { createApp, watch } from 'vue'
 import { createI18n } from 'vue-i18n'
-import { createMemoryHistory, createRouter } from 'vue-router'
 import { ElButton, ElEmpty, ElLoading } from 'element-plus'
 import 'element-plus/es/components/button/style/css'
 import 'element-plus/es/components/empty/style/css'
@@ -9,6 +8,7 @@ import { en } from '../../locales/en'
 import zhHans from '../../../../../language-packs/packs/zh-hans/frontend/messages.json'
 import App from './App.vue'
 import { messages } from './messages'
+import { router } from './previewRouter'
 import './preview.css'
 
 const previewMessages: Record<string, Record<string, string | object>> = {
@@ -41,10 +41,5 @@ watch(i18n.global.locale, language => {
     return
   }
 }, { immediate: true })
-
-const router = createRouter({
-  history: createMemoryHistory(),
-  routes: [{ path: '/:pathMatch(.*)*', component: { render: () => null } }],
-})
 
 createApp(App).use(i18n).use(router).use(ElLoading).component('ElButton', ElButton).component('ElEmpty', ElEmpty).mount('#app')

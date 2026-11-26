@@ -9,7 +9,7 @@ describe('action dropdown presentation', () => {
   const popper = source('src/styles/element-plus-popper.css')
   const table = source('src/styles/element-plus-table.css')
   const index = source('src/index.css')
-  const appShell = source('src/app/layout/AppShell.vue')
+  const appShell = source('src/app/layout/applyConsoleThemeVars.ts')
   const platformTheme = source('src/platform-ops/composables/applyThemeVars.ts')
 
   it('scopes action item hover and danger states', () => {
