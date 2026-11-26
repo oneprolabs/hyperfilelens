@@ -1,13 +1,14 @@
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
-import { defineConfig, normalizePath } from 'vite'
+import { defineConfig, loadEnv, normalizePath } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
+import { stripeSandboxMiddleware } from './src/prototypes/personal-subscription/stripeSandbox.server'
 
 const productRouterDirectory = normalizePath(fileURLToPath(new URL('./src/router', import.meta.url)))
 const previewRouter = fileURLToPath(new URL('./src/prototypes/personal-subscription/previewRouter.ts', import.meta.url))
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [vue(), tailwindcss(), {
     name: 'personal-subscription-entry',
     enforce: 'pre',
@@ -24,6 +25,9 @@ export default defineConfig({
       if (id === '\0subscription-dashboard-auth') return 'export const currentUser = { value: null }; export const getEffectiveOrgKey = () => null'
     },
     configureServer(server) {
+      if (server.config.server.port === 5189) {
+        server.middlewares.use(stripeSandboxMiddleware(loadEnv(mode, server.config.root, 'HFL_STRIPE_PREVIEW_')))
+      }
       server.middlewares.use((request, response, next) => {
         if (request.url?.split('?')[0] !== '/') return next()
         response.writeHead(302, { Location: `/personal-subscription.html${request.url.slice(1)}` })
@@ -56,4 +60,4 @@ export default defineConfig({
       recovery: fileURLToPath(new URL('./personal-subscription-recovery.html', import.meta.url)),
     } },
   },
-})
+}))

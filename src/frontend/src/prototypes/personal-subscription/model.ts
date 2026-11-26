@@ -166,6 +166,15 @@ export function createOrder(account: Account, choice: Choice, action: Order['act
   return order
 }
 
+export function changePurchaseCycle(account: Account, order: Order, cycle: Cycle): Order | undefined {
+  if (order.action !== 'purchase' || order.cycle === cycle || !account.orders.includes(order) ||
+      !['pending', 'failed'].includes(order.status) || account.orders.some(isAwaitingCompletion)) return
+  const replacement = createOrder(account, { plan: order.plan, cycle }, 'purchase')
+  replacement.autoRenewRequested = order.autoRenewRequested
+  if (order.status === 'pending') order.status = 'superseded'
+  return replacement
+}
+
 export function settle(account: Account, order: Order, outcome: Outcome): void {
   if (order.action === 'renewal' && account.subscription?.status === 'active' && account.today < account.subscription.end) return
   const position = account.orders.indexOf(order)

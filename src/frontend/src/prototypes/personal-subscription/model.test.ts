@@ -1,7 +1,27 @@
 import { describe, expect, it } from 'vitest'
+import { changePurchaseCycle } from './model'
 import { addDays, billingRecordFor, canManuallyRenew, changeRenewalPaymentMethod, createOrder, demoCheckoutTaxBreakdown, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, periodEnd, planFor, planPrice, plans, recoveryFor, refreshDemoPayment, renewalPaymentMethodFor, settle, submitDemoPayment, switchToFree, willAutoRenew, renewalReminderFor, yearlySavings } from './model'
 
 describe('personal subscription preview', () => {
+  it('replaces an unpaid first-purchase quote without changing the selected renewal method', () => {
+    const account = newAccount()
+    const monthly = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'purchase')
+    monthly.autoRenewRequested = false
+    const yearly = changePurchaseCycle(account, monthly, 'yearly')!
+    expect(yearly).toMatchObject({ plan: 'pro', cycle: 'yearly', amount: 192.30, autoRenewRequested: false, status: 'pending' })
+    expect(yearly.end).not.toBe(monthly.end)
+    expect(monthly.status).toBe('superseded')
+    expect(account.orders.filter(order => order.status === 'pending')).toEqual([yearly])
+    expect(changePurchaseCycle(account, monthly, 'yearly')).toBeUndefined()
+  })
+
+  it('prevents switching the billing cycle for renewals and upgrades', () => {
+    for (const action of ['renewal', 'upgrade'] as const) {
+      const account = newAccount()
+      const order = createOrder(account, { plan: 'pro', cycle: 'monthly' }, action)
+      expect(changePurchaseCycle(account, order, 'yearly')).toBeUndefined()
+    }
+  })
   it.each([
     [192.30, 174.82, 17.48],
     [5.81, 5.28, 0.53],
