@@ -2,6 +2,7 @@ export const subscriptionPreviewEnabled = import.meta.env.DEV && import.meta.env
 
 export const subscriptionPreviewCopy = {
   en: {
+    openDemo: 'Open Subscription Demo',
     demoSession: 'Preview sign-in state', guest: 'Signed out', signedInFree: 'Signed in · Free', signedInPaid: 'Signed in · Plus Monthly',
     nav: 'Pricing', title: 'Personal Edition plans', intro: 'Compare backup storage and AI Token allowances for Personal Edition.',
     cycle: 'Billing cycle', monthly: 'Monthly', yearly: 'Yearly', discount: 'Save {months} months’ fees',
@@ -11,6 +12,7 @@ export const subscriptionPreviewCopy = {
     start: 'Start with Free', choose: 'Choose {plan}', viewCurrentPlan: 'View Current Plan', note: 'Prices are in USD and include applicable taxes. AI Token allowances reset monthly and do not roll over. Backup storage capacity applies to platform-managed repositories and does not reset monthly.',
   },
   zh: {
+    openDemo: '打开订阅演示',
     demoSession: '登录状态演示', guest: '未登录', signedInFree: '已登录 · 免费版', signedInPaid: '已登录 · 进阶版月付',
     nav: '套餐与定价', title: '个人版套餐', intro: '比较个人版各套餐的备份存储容量和 AI Token 配额。',
     cycle: '计费周期', monthly: '月付', yearly: '年付', discount: '省 {months} 个月费用',
@@ -20,6 +22,7 @@ export const subscriptionPreviewCopy = {
     start: '开始使用免费版', choose: '选择{plan}', viewCurrentPlan: '查看当前套餐', note: '美元计价，含适用税费。AI Token 配额每月重置，未用完不结转。备份存储容量用于平台托管的备份仓库，不按月重置。',
   },
   es: {
+    openDemo: 'Abrir la demo de suscripción',
     demoSession: 'Estado de inicio de sesión', guest: 'Sin iniciar sesión', signedInFree: 'Sesión iniciada · Gratuito', signedInPaid: 'Sesión iniciada · Plus mensual',
     nav: 'Precios', title: 'Planes de la edición personal', intro: 'Compara el almacenamiento de copias y las cuotas de tokens de IA.',
     cycle: 'Ciclo de facturación', monthly: 'Mensual', yearly: 'Anual', discount: 'Ahorra {months} meses',

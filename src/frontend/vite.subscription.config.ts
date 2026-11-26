@@ -30,7 +30,16 @@ export default defineConfig(({ mode }) => ({
       }
       server.middlewares.use((request, response, next) => {
         if (request.url?.split('?')[0] !== '/') return next()
-        response.writeHead(302, { Location: `/personal-subscription.html${request.url.slice(1)}` })
+        let location = `/personal-subscription.html${request.url.slice(1)}`
+        if (server.config.server.port === 5187) {
+          const home = new URL('http://localhost:5188')
+          const host = request.headers.host?.replace(/:\d+$/, '')
+          if (host) home.hostname = host
+          const preferred = request.headers['accept-language']?.split(',')[0]?.toLowerCase() ?? ''
+          home.pathname = /^zh(?:-|;|$)/.test(preferred) ? '/zh/' : /^es(?:-|;|$)/.test(preferred) ? '/es/' : '/'
+          location = home.href
+        }
+        response.writeHead(302, { Location: location, 'Cache-Control': 'no-store' })
         response.end()
       })
     },

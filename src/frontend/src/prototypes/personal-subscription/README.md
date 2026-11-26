@@ -1,8 +1,6 @@
 # Personal Subscription Preview
 
-Run `npm run subscription:dev` from `src/frontend`, then open `http://localhost:5187/`. Use `npm run subscription:build` to build the standalone entry.
-
-Run `npm run subscription:website` from `src/frontend` in a second terminal to preview the existing Website on port 5188. The top-left logo opens the English or Simplified Chinese home page in the same tab. Use the browser Back button to return to the subscription preview. The standalone build links to the published Website instead.
+Run `npm run subscription:dev` and `npm run subscription:website` from `src/frontend` in separate terminals. Open `http://localhost:5187/` to enter through the full website preview on port 5188. To review the console directly, use **Open Subscription Demo** in the website pricing section or open `http://localhost:5187/personal-subscription.html`. Use `npm run subscription:build` to build the standalone entry, which links to the published website instead.
 
 The Website preview adds a **Pricing** anchor and Personal Edition pricing cards before Open Source. Use **Preview sign-in state** above the cards to try the same plan as a visitor, a signed-in Free user, or a signed-in Plus monthly subscriber. This selector and the cards are not included in the normal Website preview or production builds.
 

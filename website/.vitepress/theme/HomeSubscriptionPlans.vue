@@ -9,6 +9,7 @@ const cycles = ['monthly', 'yearly'] as const
 const cycle = ref<typeof cycles[number]>('yearly')
 const session = ref<'guest' | 'free' | 'paid'>('guest')
 const copy = computed(() => subscriptionPreviewCopy[props.locale])
+const consoleLanguage = computed(() => props.locale === 'zh' ? 'zh' : 'en')
 const number = computed(() => new Intl.NumberFormat(props.locale))
 const money = computed(() => new Intl.NumberFormat(props.locale, {
   style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol',
@@ -20,12 +21,14 @@ if (typeof window !== 'undefined') {
   origin.value = url.origin
 }
 
-function subscriptionLink(plan: 'free' | 'plus' | 'pro' | 'max') {
+function subscriptionLink(plan?: 'free' | 'plus' | 'pro' | 'max') {
+  const base = `${origin.value}/personal-subscription.html#/configuration/account/subscription`
+  if (!plan) return `${base}?lang=${consoleLanguage.value}`
   const params = new URLSearchParams({
     view: 'website-entry', session: session.value, plan, cycle: cycle.value,
-    lang: props.locale === 'zh' ? 'zh' : 'en',
+    lang: consoleLanguage.value,
   })
-  return `${origin.value}/personal-subscription.html#/configuration/account/subscription?${params}`
+  return `${base}?${params}`
 }
 
 function planActionLabel(plan: 'free' | 'plus' | 'pro' | 'max') {
@@ -42,14 +45,17 @@ function planActionLabel(plan: 'free' | 'plus' | 'pro' | 'max') {
       <p>{{ copy.intro }}</p>
     </div>
 
-    <label class="plan-preview-session">
-      {{ copy.demoSession }}
-      <select v-model="session">
-        <option value="guest">{{ copy.guest }}</option>
-        <option value="free">{{ copy.signedInFree }}</option>
-        <option value="paid">{{ copy.signedInPaid }}</option>
-      </select>
-    </label>
+    <div class="plan-demo-tools">
+      <label class="plan-preview-session">
+        {{ copy.demoSession }}
+        <select v-model="session">
+          <option value="guest">{{ copy.guest }}</option>
+          <option value="free">{{ copy.signedInFree }}</option>
+          <option value="paid">{{ copy.signedInPaid }}</option>
+        </select>
+      </label>
+      <a class="plan-demo-link" :href="subscriptionLink()">{{ copy.openDemo }}</a>
+    </div>
 
     <fieldset class="plan-cycles" :aria-label="copy.cycle">
       <label v-for="interval in cycles" :key="interval" class="plan-cycle">
@@ -91,13 +97,36 @@ function planActionLabel(plan: 'free' | 'plus' | 'pro' | 'max') {
   margin-bottom: 28px;
 }
 
+.plan-demo-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 16px;
+  margin-block-end: 16px;
+}
+
+.plan-demo-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  color: var(--hfl-muted);
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.plan-demo-link:hover,
+.plan-demo-link:focus-visible {
+  color: var(--hfl-ink);
+}
+
 .plan-preview-session {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  margin-bottom: 16px;
   color: var(--hfl-muted);
   font-size: 13px;
 }
