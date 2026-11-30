@@ -17,14 +17,26 @@ function setup(force = false) {
   const deleteStartErrors = ref<unknown[]>([])
   const lifecycleOps = { runBatch: vi.fn(), lastStartErrors: ref<Record<string, unknown>[]>([]) }
   const clearSelection = vi.fn()
-  const confirm = new Function('pendingDelete', 'deleteLoading', 'deleteForce', 'deleteOpen', 'deleteStartErrors', 'lifecycleOps', 'clearSelection', 'sanitizeErrorDetails', 'apiErrorMessage', 't', `${script}; return confirmDelete`)(
+  const canDeleteGateway = vi.fn(() => true)
+  const confirm = new Function('pendingDelete', 'deleteLoading', 'deleteForce', 'deleteOpen', 'deleteStartErrors', 'lifecycleOps', 'clearSelection', 'sanitizeErrorDetails', 'apiErrorMessage', 't', 'canDeleteGateway', `${script}; return confirmDelete`)(
     pendingDelete, deleteLoading, deleteForce, deleteOpen, deleteStartErrors, lifecycleOps, clearSelection,
-    sanitizeErrorDetails, (error: Error) => error.message, (key: string) => key,
+    sanitizeErrorDetails, (error: Error) => error.message, (key: string) => key, canDeleteGateway,
   ) as () => Promise<void>
-  return { confirm, pendingDelete, deleteLoading, deleteForce, deleteOpen, deleteStartErrors, lifecycleOps }
+  return { confirm, pendingDelete, deleteLoading, deleteForce, deleteOpen, deleteStartErrors, lifecycleOps, canDeleteGateway }
 }
 
 describe('Gateway deletion mode recovery', () => {
+  it('does not start a partial batch when any target is no longer deletable', async () => {
+    const state = setup()
+    state.canDeleteGateway.mockReturnValueOnce(true).mockReturnValueOnce(false)
+    await state.confirm()
+    expect(state.lifecycleOps.runBatch).not.toHaveBeenCalled()
+    expect(state.deleteLoading.value).toBe(false)
+    expect(state.pendingDelete.value.map(row => row.id)).toEqual([1, 2])
+    expect(state.deleteForce.value).toBe(false)
+    expect(state.deleteOpen.value).toBe(true)
+  })
+
   it.each(['node_offline', 'agent_uninstall_failed', 'completion_callback_timeout'])(
     'offers guidance without changing mode after %s',
     async (code) => {

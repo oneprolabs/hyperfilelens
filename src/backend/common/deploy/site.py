@@ -37,6 +37,22 @@ def platform_ops_landing_path_for_user(user) -> str:
     try:
         from common.extension_spi import get_authz_provider
         from common.platform_authz import (
+            AI_ENGINE_AI_MODELS_MANAGE,
+            AI_ENGINE_AI_MODELS_VIEW,
+            AI_ENGINE_DATA_GATEWAYS_VIEW,
+            GOVERNANCE_AUDIT_LOGS_VIEW,
+            GOVERNANCE_INSTANCE_POOLS_VIEW,
+            GOVERNANCE_LICENSE_ACTIVATE,
+            GOVERNANCE_LICENSE_VIEW,
+            GOVERNANCE_ORGANIZATIONS_MANAGE,
+            GOVERNANCE_ORGANIZATIONS_VIEW,
+            GOVERNANCE_ORGANIZATION_QUOTAS_MANAGE,
+            GOVERNANCE_SUBSCRIPTION_PLANS_VIEW,
+            GOVERNANCE_USERS_VIEW,
+            MONITORING_HOST_MONITORING_VIEW,
+            MONITORING_SERVER_LOGS_VIEW,
+            MONITORING_TASKS_VIEW,
+            PLATFORM_RELEASE_PACKAGES_VIEW,
             ROLE_BILLING_OPERATOR,
             ROLE_INFRA_OPERATOR,
             get_platform_role,
@@ -48,22 +64,34 @@ def platform_ops_landing_path_for_user(user) -> str:
         role = get_platform_role(user)
         permissions = set(list_platform_permissions(user))
         quota_permissions = {
-            "platform.commerce.org.quota.manage", "platform.commerce.quota_usage.view",
+            GOVERNANCE_ORGANIZATION_QUOTAS_MANAGE,
+            GOVERNANCE_SUBSCRIPTION_PLANS_VIEW,
         }
         if role == ROLE_BILLING_OPERATOR and permissions & quota_permissions:
             return "/platform-ops/platform/quota-usage"
-        if role == ROLE_INFRA_OPERATOR and "platform.infra.ai_models.manage" in permissions:
+        if role == ROLE_INFRA_OPERATOR and AI_ENGINE_AI_MODELS_MANAGE in permissions:
             return "/platform-ops/engine/ai-settings"
+        # Stored legacy grants are normalized by list_platform_permissions.
+        # Route on canonical read dependencies so read-only and delete-only
+        # Roles can reach their page without being granted management access.
         destinations = (
-            ({"platform.infra.monitoring.view", "platform.commerce.quota_usage.view", "platform.admin.orgs.manage"}, "/platform-ops/overview"),
-            ({"platform.infra.ai_models.manage"}, "/platform-ops/engine/ai-settings"),
-            ({"platform.infra.public_gateway.manage", "platform.infra.public_gateway.capacity.manage"}, "/platform-ops/engine/gateways"),
-            ({"platform.admin.users.manage"}, "/platform-ops/users"),
-            ({"platform.admin.orgs.view"}, "/platform-ops/orgs"),
+            ({
+                MONITORING_HOST_MONITORING_VIEW, GOVERNANCE_SUBSCRIPTION_PLANS_VIEW,
+                GOVERNANCE_ORGANIZATIONS_MANAGE,
+            }, "/platform-ops/overview"),
+            ({MONITORING_SERVER_LOGS_VIEW}, "/platform-ops/monitoring/logs"),
+            ({MONITORING_TASKS_VIEW}, "/platform-ops/monitoring/tasks"),
+            ({AI_ENGINE_AI_MODELS_VIEW}, "/platform-ops/engine/ai-settings"),
+            ({AI_ENGINE_DATA_GATEWAYS_VIEW}, "/platform-ops/engine/gateways"),
+            ({GOVERNANCE_USERS_VIEW}, "/platform-ops/users"),
+            ({GOVERNANCE_ORGANIZATIONS_VIEW}, "/platform-ops/orgs"),
             (quota_permissions, "/platform-ops/platform/quota-usage"),
-            ({"platform.infra.instance_license.view", "platform.commerce.instance_pool.view", "platform.admin.instance_license.activate"}, "/platform-ops/platform/instance-license"),
-            ({"platform.admin.audit.view"}, "/platform-ops/audit-center/audit-logs"),
-            ({"platform.infra.release_packages.view"}, "/platform-ops/platform/release-packages"),
+            ({
+                GOVERNANCE_LICENSE_VIEW, GOVERNANCE_INSTANCE_POOLS_VIEW,
+                GOVERNANCE_LICENSE_ACTIVATE,
+            }, "/platform-ops/platform/instance-license"),
+            ({GOVERNANCE_AUDIT_LOGS_VIEW}, "/platform-ops/audit-center/audit-logs"),
+            ({PLATFORM_RELEASE_PACKAGES_VIEW}, "/platform-ops/platform/release-packages"),
         )
         for required, path in destinations:
             if permissions & required:
