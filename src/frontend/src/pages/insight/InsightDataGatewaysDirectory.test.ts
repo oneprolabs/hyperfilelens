@@ -13,6 +13,10 @@ const mocks = vi.hoisted(() => ({
   capacities: vi.fn(),
   patchCapacity: vi.fn(),
   profile: vi.fn(),
+  lifecycleRun: vi.fn(),
+  lifecycleRestore: vi.fn(),
+  lifecycleCanUpgrade: vi.fn(),
+  tenantPermitted: vi.fn(),
   permissions: [] as string[],
   error: vi.fn(),
   route: { path: '/insight/data-gateways', query: {} },
@@ -22,7 +26,7 @@ const tenantCanCreate = ref(false)
 vi.mock('../../composables/useResourceCapabilities', () => ({
   useResourceCapabilities: () => ({
     canCreate: (kind: string) => kind === 'node:gateway' && tenantCanCreate.value,
-    permitted: () => false,
+    permitted: (...args: unknown[]) => mocks.tenantPermitted(...args),
   }),
 }))
 vi.mock('../../composables/useDeployProfile', () => ({
@@ -61,6 +65,9 @@ vi.mock('../../composables/useListTableLayout', () => ({
     tableMaxHeight: 400, layoutTable: vi.fn(), handleTableScroll: vi.fn(),
   }),
 }))
+vi.mock('../../lib/uiDefer', () => ({
+  afterOverlayDismiss: () => Promise.resolve(),
+}))
 vi.mock('../../composables/useNodeLifecycleOps', () => ({
   useNodeLifecycleOps: (options: { onLifecyclePatch: (rows: unknown[]) => void }) => {
     mocks.lifecyclePatch = options.onLifecyclePatch
@@ -70,9 +77,10 @@ vi.mock('../../composables/useNodeLifecycleOps', () => ({
       upgradeConfirmPreview: ref(null),
       lastStartErrors: ref([]),
       snapshot: {},
-      restorePersisted: vi.fn(),
+      restorePersisted: mocks.lifecycleRestore,
+      runBatch: mocks.lifecycleRun,
       mergeNodeListDuringLifecycleBatch: (rows: unknown[]) => rows,
-      canUpgradeNode: () => false,
+      canUpgradeNode: mocks.lifecycleCanUpgrade,
     }
   },
 }))
@@ -86,6 +94,21 @@ import InsightDataGateways from './InsightDataGateways.vue'
 import { applyGatewayDirectoryStatus } from '../../lib/gatewayDirectory'
 import { isGatewayConnectivityOnline } from '../../lib/gatewayDisplayStatus'
 import type { LensGatewayDirectoryStatus, LensGatewayInsight } from '../../lib/lensApi'
+import type { AgentReleaseStatus } from '../../types/node'
+
+const platformPermission = {
+  view: 'platform.ai_engine.data_gateways.view',
+  manage: 'platform.ai_engine.data_gateways.manage',
+  remove: 'platform.ai_engine.data_gateways.delete',
+  capacity: 'platform.ai_engine.data_gateway_capacity.manage',
+}
+
+const availableUpgrade: AgentReleaseStatus = {
+  current_version: '0.1.0',
+  target_version: '0.2.0',
+  update_available: true,
+  upgrade_version_allowed: true,
+}
 
 function gateway(id = 295): LensGatewayInsight {
   return {
@@ -95,6 +118,10 @@ function gateway(id = 295): LensGatewayInsight {
     knowledge_source_count: 0, workspace_root: '/workspace',
     sidecar_status: 'online', hfl_agent_online: true, managed_by_hfl: true,
   }
+}
+
+function platformGateway(id = 295): LensGatewayInsight {
+  return { ...gateway(id), scope: 'platform', origin: 'platform' }
 }
 
 function deferred<T>() {
@@ -113,11 +140,23 @@ type DirectoryTestState = {
   search: string
   appliedSearch: string
   bridgeReady: boolean
+  canAddGateway: boolean
+  batchDisabled: boolean
+  batchUpgradeDisabled: boolean
+  showPlatformMoreActions: boolean
+  platformPermissions: string[]
+  selectedRows: LensGatewayInsight[]
+  pendingDelete: LensGatewayInsight[]
+  deleteOpen: boolean
+  handleMoreAction: (action: 'remove' | 'upgrade' | 'maintenance') => Promise<void>
+  confirmDelete: () => Promise<void>
   load: (options?: { forceStatus?: boolean }) => Promise<void>
   onPaginationPageChange: () => void
   onPaginationSizeChange: () => void
   refreshCurrentPageStatus: (force?: boolean) => void
   canManageGateway: (row: LensGatewayInsight) => boolean
+  canSelectGateway: (row: LensGatewayInsight) => boolean
+  canDeleteGateway: (row: LensGatewayInsight) => boolean
   canManageCapacity: (row: LensGatewayInsight) => boolean
   canUpgrade: (row: LensGatewayInsight) => boolean
   aiPhase: (row: LensGatewayInsight) => string
@@ -139,13 +178,24 @@ function mountPage() {
         RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
         'el-table': {
           props: ['data'],
-          template: '<div class="test-table"><span v-for="row in data" :key="row.id">{{ row.id }}</span></div>',
+          methods: { clearSelection() {} },
+          template: '<div class="test-table"><span v-for="row in data" :key="row.id">{{ row.id }}</span><slot /></div>',
         },
         HflPagination: { props: ['total', 'currentPage', 'pageSize'], template: '<div />' },
         ElButton: { template: '<button><slot /></button>' },
         ElInput: true, ElTag: true, ElForm: true, ElFormItem: true,
-        ElDropdown: true, ElDropdownMenu: true, ElDropdownItem: true,
-        'el-table-column': true, 'el-empty': true, 'el-dialog': true,
+        ElDropdown: { template: '<div class="test-more-actions"><slot /><slot name="dropdown" /></div>' },
+        ElDropdownMenu: { template: '<div><slot /></div>' },
+        ElDropdownItem: {
+          props: ['command', 'disabled'],
+          template: '<button :data-gateway-action="command" :disabled="disabled"><slot /></button>',
+        },
+        'el-table-column': {
+          name: 'GatewayTableColumnStub',
+          props: ['type', 'selectable'],
+          template: '<div data-table-column :type="type" />',
+        },
+        'el-empty': true, 'el-dialog': true,
         'el-option': true, 'el-select': true,
       },
       directives: {
@@ -169,7 +219,10 @@ beforeEach(() => {
   mocks.platformList.mockResolvedValue([])
   mocks.capacities.mockResolvedValue({ results: [] })
   mocks.patchCapacity.mockResolvedValue({ gateway_id: 295, capacity_bytes: -1 })
-  mocks.permissions = ['platform.infra.public_gateway.manage', 'platform.infra.public_gateway.capacity.manage']
+  mocks.lifecycleRun.mockResolvedValue(true)
+  mocks.lifecycleCanUpgrade.mockReturnValue(false)
+  mocks.tenantPermitted.mockReturnValue(false)
+  mocks.permissions = Object.values(platformPermission)
   mocks.profile.mockImplementation(async () => ({ platform_permissions: mocks.permissions }))
 })
 afterEach(() => {
@@ -510,6 +563,151 @@ describe('private Data Gateway server pagination', () => {
 })
 
 describe('granular platform gateway permissions', () => {
+  it.each([
+    { name: 'private organization', scope: 'organization', organization: 42, owner_organization_id: 42 },
+    { name: 'legacy private user', scope: 'user', organization: 42, owner_organization_id: 42 },
+    { name: 'conflicting node owner', scope: 'platform', organization: 42 },
+    { name: 'conflicting link owner', scope: 'platform', owner_organization_id: 42 },
+    { name: 'unknown scope', scope: '' },
+    { name: 'unlinked external node', scope: 'platform', id: -1, managed_by_hfl: false },
+    { name: 'unmanaged node', scope: 'platform', managed_by_hfl: false },
+  ])('keeps $name rows visible without platform lifecycle actions', async ({ name, ...fields }) => {
+    mocks.route.path = '/platform-ops/engine/gateways'
+    const row = { ...platformGateway(), ...fields, name, agent_release: availableUpgrade }
+    mocks.platformList.mockResolvedValue([row])
+    const wrapper = mountPage()
+    await flushPromises()
+    const state = stateOf(wrapper)
+    expect(state.rows).toHaveLength(1)
+    expect(state.canSelectGateway(row)).toBe(false)
+    expect(state.canManageGateway(row)).toBe(false)
+    expect(state.canDeleteGateway(row)).toBe(false)
+    expect(state.canUpgrade(row)).toBe(false)
+    expect(state.canManageCapacity(row)).toBe(false)
+    state.selectedRows = [row]
+    await state.handleMoreAction('remove')
+    expect(state.deleteOpen).toBe(false)
+    state.pendingDelete = [row]
+    await state.confirmDelete()
+    expect(mocks.lifecycleRun).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('blocks mixed platform/private selections regardless of order: %s', async (privateFirst) => {
+    mocks.route.path = '/platform-ops/engine/gateways'
+    mocks.lifecycleCanUpgrade.mockImplementation((row, permitted) => permitted(row))
+    const publicRow = { ...platformGateway(), agent_release: availableUpgrade }
+    const privateRow = { ...gateway(296), scope: 'organization', organization: 42, agent_release: availableUpgrade }
+    mocks.platformList.mockResolvedValue([publicRow, privateRow])
+    const wrapper = mountPage()
+    await flushPromises()
+    const state = stateOf(wrapper)
+    expect(state.canDeleteGateway(publicRow)).toBe(true)
+    expect(state.canDeleteGateway(privateRow)).toBe(false)
+    state.selectedRows = privateFirst ? [privateRow, publicRow] : [publicRow, privateRow]
+    expect(state.batchDisabled).toBe(true)
+    expect(state.batchUpgradeDisabled).toBe(true)
+    await state.handleMoreAction('remove')
+    await state.handleMoreAction('upgrade')
+    expect(state.deleteOpen).toBe(false)
+    state.pendingDelete = [...state.selectedRows]
+    await state.confirmDelete()
+    expect(mocks.lifecycleRun).not.toHaveBeenCalled()
+    expect(state.pendingDelete.map(row => row.id)).toEqual(state.selectedRows.map(row => row.id))
+  })
+
+  it.each(['platform', 'system'])('allows lifecycle actions for explicitly platform-owned %s gateways', async (origin) => {
+    mocks.route.path = '/platform-ops/engine/gateways'
+    const row = { ...platformGateway(), origin, organization: 0, owner_organization_id: null, agent_release: availableUpgrade }
+    mocks.platformList.mockResolvedValue([row])
+    const wrapper = mountPage()
+    await flushPromises()
+    const state = stateOf(wrapper)
+    const selectionColumn = wrapper.findAllComponents({ name: 'GatewayTableColumnStub' })
+      .find(column => column.props('type') === 'selection')!
+    expect(selectionColumn.props('selectable')).toBe(state.canSelectGateway)
+    expect(state.canSelectGateway(row)).toBe(true)
+    expect(state.canManageGateway(row)).toBe(true)
+    expect(state.canDeleteGateway(row)).toBe(true)
+    expect(state.canUpgrade(row)).toBe(true)
+  })
+
+  it('revalidates ownership when a confirmed platform gateway becomes private', async () => {
+    mocks.route.path = '/platform-ops/engine/gateways'
+    const row = platformGateway()
+    mocks.platformList.mockResolvedValue([row])
+    const wrapper = mountPage()
+    await flushPromises()
+    const state = stateOf(wrapper)
+    state.selectedRows = [row]
+    await state.handleMoreAction('remove')
+    expect(state.deleteOpen).toBe(true)
+    state.pendingDelete[0]!.scope = 'organization'
+    await state.confirmDelete()
+    expect(mocks.lifecycleRun).not.toHaveBeenCalled()
+    expect(state.deleteOpen).toBe(true)
+  })
+
+  it('keeps tenant gateway actions governed by tenant resource capabilities', async () => {
+    mocks.tenantPermitted.mockReturnValue(true)
+    const row = { ...gateway(), scope: 'organization', organization: 42, agent_release: availableUpgrade }
+    const wrapper = mountPage()
+    await flushPromises()
+    const state = stateOf(wrapper)
+    expect(state.canSelectGateway(row)).toBe(true)
+    expect(state.canManageGateway(row)).toBe(true)
+    expect(state.canDeleteGateway(row)).toBe(true)
+    expect(state.canUpgrade(row)).toBe(true)
+    state.selectedRows = [row]
+    await state.handleMoreAction('remove')
+    await state.confirmDelete()
+    expect(mocks.lifecycleRun).toHaveBeenCalledExactlyOnceWith('remove', [expect.objectContaining({ id: row.id })], {
+      skipConfirm: true, force: false,
+    })
+  })
+
+  it.each([
+    { name: 'no permissions', permissions: [], manage: false, remove: false, capacity: false },
+    { name: 'view only', permissions: [platformPermission.view], manage: false, remove: false, capacity: false },
+    { name: 'gateway management only', permissions: [platformPermission.view, platformPermission.manage], manage: true, remove: false, capacity: false },
+    { name: 'gateway deletion only', permissions: [platformPermission.view, platformPermission.remove], manage: false, remove: true, capacity: false },
+    { name: 'workspace capacity only', permissions: [platformPermission.capacity], manage: false, remove: false, capacity: true },
+    { name: 'all gateway actions', permissions: Object.values(platformPermission), manage: true, remove: true, capacity: true },
+    {
+      name: 'unexpanded legacy keys',
+      permissions: ['platform.infra.public_gateway.manage', 'platform.infra.public_gateway.capacity.manage'],
+      manage: false, remove: false, capacity: false,
+    },
+  ])('uses canonical action grants without inferring other rights: $name', async ({ permissions, manage, remove, capacity }) => {
+    mocks.route.path = '/platform-ops/engine/gateways'
+    mocks.permissions = permissions
+    const row = platformGateway()
+    mocks.platformList.mockResolvedValue([row])
+    const wrapper = mountPage()
+    await flushPromises()
+    const state = stateOf(wrapper)
+    state.selectedRows = [row]
+    await flushPromises()
+    const actions = manage || remove || capacity
+    expect(state.canAddGateway).toBe(manage)
+    expect(state.canManageGateway(row)).toBe(manage)
+    expect(state.canManageCapacity(row)).toBe(capacity)
+    expect(state.batchDisabled).toBe(!remove)
+    expect(state.showPlatformMoreActions).toBe(actions)
+    // Capacity-only and delete-only operators must be able to select a row.
+    expect(wrapper.find('[data-table-column][type="selection"]').exists()).toBe(actions)
+    expect(wrapper.findAll('[data-gateway-action]').map(item => item.attributes('data-gateway-action')))
+      .toEqual([
+        ...(capacity ? ['capacity'] : []),
+        ...(manage ? ['upgrade', 'maintenance'] : []),
+        ...(remove ? ['remove'] : []),
+      ])
+    expect(mocks.lifecycleRestore).toHaveBeenCalledTimes(manage || remove ? 1 : 0)
+    if (!manage) {
+      expect(mocks.health).not.toHaveBeenCalled()
+      expect(mocks.latest).not.toHaveBeenCalled()
+    }
+  })
+
   it('does not restore platform operations or load the list after leaving during profile loading', async () => {
     mocks.route.path = '/platform-ops/engine/gateways'
     const profile = deferred<{ platform_permissions: string[] }>()
@@ -523,8 +721,8 @@ describe('granular platform gateway permissions', () => {
 
   it('allows only capacity editing without gateway creation or lifecycle controls', async () => {
     mocks.route.path = '/platform-ops/engine/gateways'
-    mocks.permissions = ['platform.infra.public_gateway.capacity.manage']
-    const row = { ...gateway(), origin: 'platform' as const }
+    mocks.permissions = ['platform.ai_engine.data_gateway_capacity.manage']
+    const row = platformGateway()
     mocks.platformList.mockResolvedValue([row])
     const wrapper = mountPage()
     await flushPromises()
@@ -532,7 +730,7 @@ describe('granular platform gateway permissions', () => {
     expect(wrapper.get('.test-table').text()).toBe('295')
     expect(wrapper.find('router-link-stub').exists()).toBe(false)
     // Capacity-only operators still get More Actions (Edit Quota), not Add / lifecycle.
-    expect(wrapper.find('el-dropdown-stub').exists()).toBe(true)
+    expect(wrapper.find('.test-more-actions').exists()).toBe(true)
     expect(mocks.health).not.toHaveBeenCalled()
     expect(mocks.latest).not.toHaveBeenCalled()
     expect(state.canManageGateway(row)).toBe(false)
@@ -546,8 +744,8 @@ describe('granular platform gateway permissions', () => {
 
   it('does not treat gateway management as capacity permission', async () => {
     mocks.route.path = '/platform-ops/engine/gateways'
-    mocks.permissions = ['platform.infra.public_gateway.manage']
-    const row = { ...gateway(), origin: 'platform' as const }
+    mocks.permissions = ['platform.ai_engine.data_gateways.manage']
+    const row = platformGateway()
     mocks.platformList.mockResolvedValue([row])
     const wrapper = mountPage()
     await flushPromises()
@@ -557,6 +755,68 @@ describe('granular platform gateway permissions', () => {
     state.capacityTarget = row
     await state.submitCapacity()
     expect(mocks.patchCapacity).not.toHaveBeenCalled()
+  })
+
+  it('allows deletion without granting gateway management or workspace capacity edits', async () => {
+    mocks.route.path = '/platform-ops/engine/gateways'
+    mocks.permissions = [platformPermission.view, platformPermission.remove]
+    const row = platformGateway()
+    mocks.platformList.mockResolvedValue([row])
+    const wrapper = mountPage()
+    await flushPromises()
+    const state = stateOf(wrapper)
+    state.selectedRows = [row]
+    await state.handleMoreAction('remove')
+    expect(state.deleteOpen).toBe(true)
+    expect(mocks.lifecycleRun).not.toHaveBeenCalled()
+    await state.confirmDelete()
+    expect(mocks.lifecycleRun).toHaveBeenCalledExactlyOnceWith('remove', [expect.objectContaining({ id: row.id })], {
+      skipConfirm: true, force: false,
+    })
+    expect(state.deleteOpen).toBe(false)
+    expect(mocks.patchCapacity).not.toHaveBeenCalled()
+  })
+
+  it('blocks a direct removal command and confirmation without a deletion grant', async () => {
+    mocks.route.path = '/platform-ops/engine/gateways'
+    mocks.permissions = [platformPermission.view, platformPermission.manage]
+    const row = platformGateway()
+    mocks.platformList.mockResolvedValue([row])
+    const wrapper = mountPage()
+    await flushPromises()
+    const state = stateOf(wrapper)
+    state.selectedRows = [row]
+    await state.handleMoreAction('remove')
+    expect(state.deleteOpen).toBe(false)
+    state.pendingDelete = [row]
+    await state.confirmDelete()
+    expect(mocks.lifecycleRun).not.toHaveBeenCalled()
+  })
+
+  it('rechecks deletion permission if it is revoked after opening the confirmation', async () => {
+    mocks.route.path = '/platform-ops/engine/gateways'
+    const row = platformGateway()
+    mocks.platformList.mockResolvedValue([row])
+    const wrapper = mountPage()
+    await flushPromises()
+    const state = stateOf(wrapper)
+    state.selectedRows = [row]
+    await state.handleMoreAction('remove')
+    expect(state.deleteOpen).toBe(true)
+    state.platformPermissions = [platformPermission.view, platformPermission.manage]
+    await state.confirmDelete()
+    expect(mocks.lifecycleRun).not.toHaveBeenCalled()
+  })
+
+  it('does not probe health or upgrade metadata when a read-only platform list fails to load', async () => {
+    mocks.route.path = '/platform-ops/engine/gateways'
+    mocks.permissions = [platformPermission.view]
+    mocks.platformList.mockRejectedValueOnce(new Error('Directory unavailable'))
+    mountPage()
+    await flushPromises()
+    expect(mocks.error).toHaveBeenCalled()
+    expect(mocks.health).not.toHaveBeenCalled()
+    expect(mocks.latest).not.toHaveBeenCalled()
   })
 })
 

@@ -97,8 +97,9 @@ const {
   listSearchSize,
 } = usePlatformEngineListSearch('insight.dataGateway.searchPlaceholder', 'gateways')
 const platformPermissions = ref(getCachedDeployProfile()?.platform_permissions ?? [])
-const canManagePlatformGateways = computed(() => platformPermissions.value.includes('platform.infra.public_gateway.manage'))
-const canManagePlatformCapacity = computed(() => platformPermissions.value.includes('platform.infra.public_gateway.capacity.manage'))
+const canManagePlatformGateways = computed(() => platformPermissions.value.includes('platform.ai_engine.data_gateways.manage'))
+const canDeletePlatformGateways = computed(() => platformPermissions.value.includes('platform.ai_engine.data_gateways.delete'))
+const canManagePlatformCapacity = computed(() => platformPermissions.value.includes('platform.ai_engine.data_gateway_capacity.manage'))
 let disposed = false
 
 const TABLE_HEADER_STYLE: Record<string, string> = {
@@ -280,25 +281,24 @@ const resourcePermissions = useResourceCapabilities(computed(() => isPlatformEng
 const canAddGateway = computed(() => isPlatformEngine.value
   ? canManagePlatformGateways.value
   : resourcePermissions.canCreate('node:gateway'))
-const batchDisabled = computed(() => selectedRows.value.length === 0 || !selectedRows.value.every((row) =>
-  isPlatformEngine.value ? canManagePlatformGateways.value : resourcePermissions.permitted('node', row.id, 'delete'),
-))
+const batchDisabled = computed(() => selectedRows.value.length === 0 || !selectedRows.value.every(canDeleteGateway))
 const batchRenameDisabled = computed(() => selectedRows.value.length !== 1 || !selectedRows.value.every(canManageGateway))
 const batchCapacityDisabled = computed(() => {
   const row = singleSelected.value
   return !row || !canManageCapacity(row)
 })
 const batchUpgradeDisabled = computed(() => {
+  if (isPlatformEngine.value && !selectedRows.value.every(isPlatformGateway)) return true
   const upgradable = selectedRows.value.filter((row) => lifecycleOps.canUpgradeNode(row, canUpgrade))
   return upgradable.length === 0
 })
 const showPlatformMoreActions = computed(() => (
-  !isPlatformEngine.value || canManagePlatformGateways.value || canManagePlatformCapacity.value
+  !isPlatformEngine.value || canManagePlatformGateways.value || canDeletePlatformGateways.value || canManagePlatformCapacity.value
 ))
 
 function canUpgrade(row: ApiNode) {
   if ((row as InsightGatewayRow).managed_by_hfl === false) return false
-  if (isPlatformEngine.value && !canManagePlatformGateways.value) return false
+  if (isPlatformEngine.value && (!isPlatformGateway(row as InsightGatewayRow) || !canManagePlatformGateways.value)) return false
   if (!isPlatformEngine.value && !resourcePermissions.permitted('node', row.id, 'upgrade')) return false
   return row.agent_release?.upgrade_version_allowed
     ?? canRemoteAgentUpgrade(row.version, latestAgentVersion.value)
@@ -529,7 +529,7 @@ async function load(options: { forceStatus?: boolean } = {}) {
       if (rows.value.length === 0) {
         ElMessage.error({ message: t('errors.generic.loadFailed'), grouping: true })
       }
-      await loadLatestVersion(signal)
+      if (!isPlatformEngine.value || canManagePlatformGateways.value) await loadLatestVersion(signal)
       return
     }
     const lensRows = Array.isArray(lensResult) ? lensResult : lensResult.results
@@ -630,14 +630,37 @@ function openSelectedMaintenance() {
   detailOpen.value = true
 }
 
+function isPlatformGateway(row: InsightGatewayRow) {
+  // Inventory can also contain tenant Gateways and unlinked SL LensNodes.
+  // Platform lifecycle endpoints accept only explicitly platform-owned nodes.
+  return row.scope === 'platform' && !row.organization && !row.owner_organization_id
+    && row.role === 'gateway' && row.managed_by_hfl !== false && row.id > 0
+}
+
+function canSelectGateway(row: InsightGatewayRow) {
+  if (row.managed_by_hfl === false || row.id <= 0) return false
+  return isPlatformEngine.value
+    ? canManageGateway(row) || canDeleteGateway(row) || canManageCapacity(row)
+    : ['manage', 'delete', 'upgrade'].some((action) =>
+        resourcePermissions.permitted('node', row.id, action as 'manage' | 'delete' | 'upgrade'))
+}
+
 function canManageGateway(row: InsightGatewayRow) {
   return row.managed_by_hfl !== false && row.id > 0
-    && (isPlatformEngine.value ? canManagePlatformGateways.value : resourcePermissions.permitted('node', row.id, 'manage'))
+    && (isPlatformEngine.value
+      ? isPlatformGateway(row) && canManagePlatformGateways.value
+      : resourcePermissions.permitted('node', row.id, 'manage'))
+}
+
+function canDeleteGateway(row: InsightGatewayRow) {
+  return isPlatformEngine.value
+    ? isPlatformGateway(row) && canDeletePlatformGateways.value
+    : resourcePermissions.permitted('node', row.id, 'delete')
 }
 
 function canManageCapacity(row: InsightGatewayRow) {
   return isPlatformEngine.value && canManagePlatformCapacity.value
-    && row.origin === 'platform' && row.managed_by_hfl !== false && row.id > 0
+    && row.origin === 'platform' && isPlatformGateway(row)
 }
 
 function readinessLabel(row: InsightGatewayRow) {
@@ -702,6 +725,7 @@ function openSelectedCapacity() {
 
 async function onUpgradeSelected() {
   await afterOverlayDismiss()
+  if (isPlatformEngine.value && !selectedRows.value.every(isPlatformGateway)) return
   const targets = selectedRows.value.filter((row) => lifecycleOps.canUpgradeNode(row, canUpgrade))
   if (targets.length === 0) {
     ElMessage.warning({ message: t('nodeLifecycle.nothingEligible'), grouping: true })
@@ -714,6 +738,7 @@ async function onUpgradeSelected() {
 async function deleteSelected() {
   if (batchDisabled.value) return
   await afterOverlayDismiss()
+  if (batchDisabled.value) return
   pendingDelete.value = [...selectedRows.value]
   deleteForce.value = false
   deleteOpen.value = true
@@ -738,7 +763,7 @@ function cancelDelete() {
 
 async function confirmDelete() {
   const targets = [...pendingDelete.value]
-  if (!targets.length || deleteLoading.value) return
+  if (!targets.length || deleteLoading.value || !targets.every(canDeleteGateway)) return
   const force = deleteForce.value
   deleteStartErrors.value = []
   deleteLoading.value = true
@@ -840,7 +865,7 @@ onMounted(async () => {
     platformPermissions.value = profile?.platform_permissions ?? []
   }
   // Restore in-flight queue before first load so Removing rows can be retained.
-  if (!isPlatformEngine.value || canManagePlatformGateways.value) lifecycleOps.restorePersisted()
+  if (!isPlatformEngine.value || canManagePlatformGateways.value || canDeletePlatformGateways.value) lifecycleOps.restorePersisted()
   await load()
 })
 
@@ -923,7 +948,7 @@ onUnmounted(() => {
                   </span>
                 </ElDropdownItem>
                 <ElDropdownItem
-                  v-if="!isPlatformEngine || canManagePlatformGateways"
+                  v-if="!isPlatformEngine || canDeletePlatformGateways"
                   command="remove"
                   divided
                   class="el-dropdown-menu__item--danger"
@@ -1038,11 +1063,11 @@ onUnmounted(() => {
           @selection-change="onSelectionChange"
         >
           <el-table-column
-            v-if="!isPlatformEngine || canManagePlatformGateways"
+            v-if="showPlatformMoreActions"
             type="selection"
             width="35"
             fixed="left"
-            :selectable="(row: InsightGatewayRow) => row.managed_by_hfl !== false && row.id > 0 && (isPlatformEngine || ['manage', 'delete', 'upgrade'].some((action) => resourcePermissions.permitted('node', row.id, action as 'manage' | 'delete' | 'upgrade')))"
+            :selectable="canSelectGateway"
             :reserve-selection="true"
           />
           <el-table-column
