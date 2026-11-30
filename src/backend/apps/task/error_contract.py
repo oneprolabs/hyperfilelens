@@ -324,11 +324,32 @@ def task_error_contract(task, resources=()):
     })
 
 
+def repository_ownership_failure_reason(result, message):
+    """Normalize ownership diagnostics from current and older Agent results.
+
+    The Agent's ownership code is the boundary: arbitrary connection messages
+    must never be promoted to an ownership failure or authorize storage writes.
+    """
+    if result.get("error_code") != "REPOSITORY_OWNERSHIP_INVALID":
+        return None
+    reason = str(result.get("ownership_error") or "")
+    if reason in {"marker_missing", "marker_mismatch", "nested_repository"}:
+        return reason
+    diagnostic = str(message or "").lower()
+    if "ownership marker is missing" in diagnostic:
+        return "marker_missing"
+    if "belongs to another repository" in diagnostic:
+        return "marker_mismatch"
+    if "nested" in diagnostic or "contains another managed repository" in diagnostic:
+        return "nested_repository"
+    return "ownership_invalid"
+
+
 def node_task_error_contract(task, *, timed_out=False):
     """Project a terminal Agent task into the shared async-error contract.
 
-    NAS mount/unmount commands are persisted as ``NodeTask`` rows rather than
-    control-plane ``Task`` rows.  They still need the same stable, redacted
+    Agent commands are persisted as ``NodeTask`` rows rather than
+    control-plane ``Task`` rows. They still need the same stable, redacted
     presentation contract so callers do not have to scrape ``last_error``.
     """
     status = str(getattr(task, "status", "") or "").lower()
@@ -336,6 +357,12 @@ def node_task_error_contract(task, *, timed_out=False):
         return None
     result = _record(getattr(task, "result", None))
     kind = str(getattr(task, "kind", "") or "").lower()
+    repository_type = str(result.get("repository_type") or "").strip().lower()
+    is_s3_repository = repository_type == "s3"
+    ownership_invalid = (
+        result.get("error_code") == "REPOSITORY_OWNERSHIP_INVALID"
+        and is_s3_repository
+    )
     has_warning = bool(
         result.get("cleanup_complete") is False
         or result.get("warnings")
@@ -379,14 +406,22 @@ def node_task_error_contract(task, *, timed_out=False):
         if kind.endswith(".test")
         else "Agent operation"
     )
+    operation_label = (
+        f"NAS {operation}" if kind.startswith("nas.")
+        else "S3 repository operation" if is_s3_repository
+        else "Repository operation" if kind.startswith("repo.")
+        else "Agent operation"
+    )
     summary = (
-        f"NAS {operation} timed out."
+        "S3 repository ownership could not be verified."
+        if ownership_invalid
+        else f"{operation_label} timed out."
         if outcome == "timeout"
-        else f"NAS {operation} completed with warnings."
+        else f"{operation_label} completed with warnings."
         if outcome in {"partial", "warning"}
-        else f"NAS {operation} was cancelled."
+        else f"{operation_label} was cancelled."
         if outcome == "cancelled"
-        else f"NAS {operation} failed."
+        else f"{operation_label} failed."
     )
     reasons = _reasons(result.get("reasons"), error_code)
     if raw_error:
@@ -395,16 +430,29 @@ def node_task_error_contract(task, *, timed_out=False):
         reasons.append({"code": error_code, "detail": summary})
     suggestions = _reasons(
         result.get("suggestions") or result.get("resolutions"),
-        "review_mount",
+        "review_repository_ownership" if ownership_invalid else "review_mount",
     )
     if not suggestions:
-        suggestions.append({
-            "code": "review_mount",
-            "detail": (
-                "Check the NAS address, share permissions, and Agent connectivity, "
-                "then retry the originating workflow."
-            ),
-        })
+        suggestions.append(
+            {
+                "code": "review_repository_ownership",
+                "detail": (
+                    "Verify the original S3 bucket, prefix, endpoint, and credentials. "
+                    "Ask an administrator to check object versions or backups for "
+                    "recovery of the original repository metadata. If the repository "
+                    "data was deleted, select a new repository. Do not create a marker "
+                    "manually or overwrite existing data; retrying does not repair it."
+                ),
+            }
+            if ownership_invalid
+            else {
+                "code": "review_mount",
+                "detail": (
+                    "Check the NAS address, share permissions, and Agent connectivity, "
+                    "then retry the originating workflow."
+                ),
+            }
+        )
     entities = []
     payload = _record(getattr(task, "payload", None))
     source_id = payload.get("source_resource_id") or payload.get("resource_id")

@@ -1115,6 +1115,13 @@
       "targetValidationNasRetryRemount": "Después de corregir la configuración o los permisos NAS, vuelva a ejecutar la validación para actualizar y probar el montaje gestionado.",
       "targetValidationNasOwnershipSummary": "La ubicación del repositorio NAS no está lista.",
       "targetValidationNasOwnershipRepair": "Complete la inicialización o repare el repositorio antes de volver a validar el destino de copia de seguridad.",
+      "targetValidationS3OwnershipTitle": "No se pudo verificar la propiedad del repositorio S3",
+      "targetValidationS3OwnershipSummary": "Falta el registro de propiedad del repositorio S3.",
+      "targetValidationS3OwnershipIssue": "Falta en el almacenamiento de objetos el marcador de propiedad de HyperFileLens para este bucket y prefijo de S3.",
+      "targetValidationS3OwnershipReason": "El marcador de propiedad evita usar un bucket o prefijo equivocado. Es posible que se haya eliminado, modificado o que ya no coincida con este repositorio. Esta validación fallida no determina si los datos de las copias de seguridad anteriores aún se pueden recuperar.",
+      "targetValidationS3OwnershipVerify": "Compruebe que el bucket, el prefijo, el endpoint y las credenciales corresponden al repositorio original.",
+      "targetValidationS3OwnershipRepair": "Pida al administrador de almacenamiento que revise las versiones de objetos o las copias de seguridad para recuperar los metadatos originales del repositorio. Reintentar la validación no vuelve a crear el marcador de propiedad.",
+      "targetValidationS3OwnershipDoNotModify": "No cree manualmente el marcador ni modifique los objetos del repositorio Kopia.",
       "targetValidationSmbCharsetSummary": "El soporte SMB UTF-8 no está disponible en el host.",
       "targetValidationSmbCharsetIssue": "{node} no puede montar este recurso compartido SMB porque {charset} requiere el módulo del kernel {module}, que no está disponible para el kernel {kernel} en ejecución.",
       "targetValidationSmbCharsetReason": "El host falta el módulo del kernel del sistema operativo requerido para manejar los nombres de archivo UTF-8 SMB.",
@@ -2124,7 +2131,11 @@
       "targetPickerUse": "Usar este repositorio",
       "targetPickerApplyBatch": "Aplicar a {n} orígenes",
       "targetDetailLocation": "Ubicación",
-      "targetPickerSelectionUnavailable": "El repositorio seleccionado ya no está disponible para estos orígenes. Seleccione otro repositorio."
+      "targetPickerSelectionUnavailable": "El repositorio seleccionado ya no está disponible para estos orígenes. Seleccione otro repositorio.",
+      "targetValidationS3OwnershipDataRemoved": "Si los datos del repositorio se eliminaron y no se pueden recuperar, cree un repositorio nuevo en una ubicación nueva y vacía y asígnelo a este origen. Esto no recupera las copias de seguridad anteriores.",
+      "targetValidationS3OwnershipInvalidSummary": "No se pudo verificar la propiedad del repositorio S3.",
+      "targetValidationS3OwnershipInvalidIssue": "HyperFileLens no puede confirmar que el bucket y el prefijo de S3 configurados pertenezcan a este repositorio. Use la ubicación original y pida a un administrador que investigue antes de continuar.",
+      "targetValidationOwnershipStep": "Verificación de propiedad del repositorio"
     },
     "backupDetail": {
       "backToList": "Volver a copias de seguridad",

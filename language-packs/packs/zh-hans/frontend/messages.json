@@ -1115,6 +1115,13 @@
       "targetValidationNasRetryRemount": "修正 NAS 配置或权限后，重新验证，以刷新并再次测试受管挂载。",
       "targetValidationNasOwnershipSummary": "NAS 仓库位置尚未准备就绪。",
       "targetValidationNasOwnershipRepair": "完成或修复仓库初始化，然后重新验证备份目标。",
+      "targetValidationS3OwnershipTitle": "无法验证 S3 仓库归属",
+      "targetValidationS3OwnershipSummary": "S3 仓库归属信息缺失。",
+      "targetValidationS3OwnershipIssue": "对象存储中缺少此 S3 bucket 和 prefix 对应的 HyperFileLens 仓库归属标记。",
+      "targetValidationS3OwnershipReason": "归属标记用于防止误用其他 bucket 或 prefix。该标记可能已被删除、更改，或不再与此仓库匹配。本次验证失败不能证明以前的备份数据是否仍可恢复。",
+      "targetValidationS3OwnershipVerify": "确认 bucket、prefix、endpoint 和凭据仍然指向原始仓库。",
+      "targetValidationS3OwnershipRepair": "请联系存储管理员，检查对象历史版本或备份，评估能否恢复原仓库元数据。重试验证不会重新创建归属标记。",
+      "targetValidationS3OwnershipDoNotModify": "不要手动创建归属标记，也不要修改 Kopia 仓库对象。",
       "targetValidationSmbCharsetSummary": "主机缺少 SMB UTF-8 支持。",
       "targetValidationSmbCharsetIssue": "{node} 无法挂载此 SMB 共享，因为 {charset} 需要 {module} 内核模块，但当前运行的内核 {kernel} 不提供该模块。",
       "targetValidationSmbCharsetReason": "该主机缺少处理 SMB UTF-8 文件名所需的操作系统内核模块。",
@@ -2124,7 +2131,11 @@
       "targetPickerUse": "使用此仓库",
       "targetPickerApplyBatch": "应用到 {n} 个保护源",
       "targetDetailLocation": "位置",
-      "targetPickerSelectionUnavailable": "已选仓库已不可用于当前保护源，请重新选择仓库。"
+      "targetPickerSelectionUnavailable": "已选仓库已不可用于当前保护源，请重新选择仓库。",
+      "targetValidationS3OwnershipDataRemoved": "如果仓库数据已被删除且无法恢复，请在全新、空的位置创建新仓库，并为此备份源重新分配目标仓库。这不会恢复以前的备份。",
+      "targetValidationS3OwnershipInvalidSummary": "无法验证 S3 仓库归属。",
+      "targetValidationS3OwnershipInvalidIssue": "HyperFileLens 无法确认配置的 S3 bucket 和 prefix 属于此仓库。请确认使用的是原始仓库位置，并联系管理员排查后再继续。",
+      "targetValidationOwnershipStep": "仓库归属验证"
     },
     "backupDetail": {
       "backToList": "返回备份列表",

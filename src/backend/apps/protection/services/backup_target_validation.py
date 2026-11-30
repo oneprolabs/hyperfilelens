@@ -16,7 +16,10 @@ from django.db.models import Q
 
 from apps.node import agent_paths
 from apps.node.models import NodeTask
-from apps.task.error_contract import node_task_error_contract
+from apps.task.error_contract import (
+    node_task_error_contract,
+    repository_ownership_failure_reason,
+)
 from apps.node.services.internal.repository_server import (
     repository_server_diagnostic_code,
     repository_server_public_error_message,
@@ -1379,6 +1382,27 @@ def _outcome_result(
             error_details=error_details,
         )
     specific_code = str(outcome.result.get("error_code") or "").strip()
+    if specific_code == "REPOSITORY_OWNERSHIP_INVALID":
+        message = _sanitize_message(
+            outcome.message or "Repository ownership could not be verified.",
+            repository=repository,
+        )
+        return TargetValidationResult(
+            status="failed",
+            code=specific_code,
+            message=message,
+            details={
+                "stage": "repository_ownership",
+                "repository_type": str(repository.repo_type),
+                "ownership_error": repository_ownership_failure_reason(
+                    outcome.result, message
+                ),
+                "remediation": "review_repository_ownership",
+                **_agent_outcome_details(outcome),
+            },
+            task_id=task_id,
+            error_details=error_details,
+        )
     if specific_code in _NAS_WRITE_FAILURE_REMEDIATIONS:
         return TargetValidationResult(
             status="failed",

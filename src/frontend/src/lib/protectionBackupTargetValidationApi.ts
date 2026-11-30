@@ -23,6 +23,8 @@ export type BackupTargetValidationResult = {
   error_details?: TaskErrorContract | null
   details?: {
     stage?: string
+    repository_type?: string
+    ownership_error?: string
     source_name?: string
     source_address?: string
     proxy_name?: string

@@ -42,7 +42,12 @@ const nasWriteFailureCodes = new Set([
   'NAS_WRITE_PERMISSION_DENIED',
   'NAS_REPOSITORY_WRITE_DENIED',
 ])
-const nasOwnershipFailureCode = 'REPOSITORY_OWNERSHIP_INVALID'
+const repositoryOwnershipFailureCode = 'REPOSITORY_OWNERSHIP_INVALID'
+
+function isS3RepositoryOwnershipFailure(result: BackupTargetValidationResult): boolean {
+  return result.code === repositoryOwnershipFailureCode
+    && String(result.details?.repository_type || '').trim().toLowerCase() === 's3'
+}
 
 function mountHelperNodeLabel(
   details: NonNullable<BackupTargetValidationResult['details']>,
@@ -61,6 +66,11 @@ export function backupTargetValidationFailureSummary({
 }: ValidationFailureDetailsInput): string {
   if (result.code === s3ClockSkewCode) {
     return t('protection.backupsPage.targetValidationClockSkewSummary')
+  }
+  if (isS3RepositoryOwnershipFailure(result)) {
+    return result.details?.ownership_error === 'marker_missing'
+      ? t('protection.backupsPage.targetValidationS3OwnershipSummary')
+      : t('protection.backupsPage.targetValidationS3OwnershipInvalidSummary')
   }
   if (proxyRepositoryCodes.has(String(result.code || ''))) {
     return t('protection.backupsPage.targetValidationProxySummary', { source: sourceName })
@@ -97,6 +107,31 @@ function backupTargetValidationFailureDetailsBase({
         source: sourceName,
         error_code: result.code,
         ...result.details,
+      },
+    }
+  }
+
+  if (isS3RepositoryOwnershipFailure(result)) {
+    return {
+      title: t('protection.backupsPage.targetValidationS3OwnershipTitle'),
+      summary: backupTargetValidationFailureSummary({ result, sourceName, t }),
+      errorCode: result.code,
+      issue: result.details?.ownership_error === 'marker_missing'
+        ? t('protection.backupsPage.targetValidationS3OwnershipIssue')
+        : t('protection.backupsPage.targetValidationS3OwnershipInvalidIssue'),
+      reasons: [t('protection.backupsPage.targetValidationS3OwnershipReason')],
+      resolutions: [
+        t('protection.backupsPage.targetValidationS3OwnershipVerify'),
+        t('protection.backupsPage.targetValidationS3OwnershipRepair'),
+        t('protection.backupsPage.targetValidationS3OwnershipDataRemoved'),
+        t('protection.backupsPage.targetValidationS3OwnershipDoNotModify'),
+        validationRetryStep(input),
+      ],
+      rawDetail: {
+        source: sourceName,
+        error_code: result.code,
+        ...result.details,
+        agent_message: message,
       },
     }
   }
@@ -224,7 +259,7 @@ function backupTargetValidationFailureDetailsBase({
     }
   }
 
-  if (result.code === nasOwnershipFailureCode) {
+  if (result.code === repositoryOwnershipFailureCode) {
     return {
       title: validationFailureTitle({ result, sourceName, t, title }),
       summary: t('protection.backupsPage.targetValidationNasOwnershipSummary'),
@@ -320,15 +355,13 @@ export function backupTargetValidationFailureDetails(
   if (!contract) {
     return details
   }
-  return {
-    ...details,
-    summary: contract.summary || details.summary,
+  const contractMetadata = {
     errorCode: contract.error_code || details.errorCode,
     taskUuid: input.result.task_id || contract.task_uuid || details.taskUuid,
-    failedStep: contract.failed_step || details.failedStep,
+    failedStep: isS3RepositoryOwnershipFailure(input.result)
+      ? input.t('protection.backupsPage.targetValidationOwnershipStep')
+      : contract.failed_step || details.failedStep,
     severity: contract.severity,
-    reasons: contract.reasons?.map((item) => item.detail) || details.reasons,
-    resolutions: contract.suggestions?.map((item) => item.detail) || details.resolutions,
     cleanupResidue: contract.cleanup_complete === false
       ? {
           hasResidue: true,
@@ -345,5 +378,15 @@ export function backupTargetValidationFailureDetails(
       task_id: input.result.task_id,
       error_details: contract,
     },
+  }
+  if (isS3RepositoryOwnershipFailure(input.result)) {
+    return { ...details, ...contractMetadata }
+  }
+  return {
+    ...details,
+    summary: contract.summary || details.summary,
+    ...contractMetadata,
+    reasons: contract.reasons?.map((item) => item.detail) || details.reasons,
+    resolutions: contract.suggestions?.map((item) => item.detail) || details.resolutions,
   }
 }

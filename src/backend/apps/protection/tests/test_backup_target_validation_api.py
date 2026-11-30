@@ -424,6 +424,41 @@ class BackupTargetValidationApiTests(TransactionTestCase):
         )
 
     @mock.patch("apps.protection.services.backup_target_validation._execute_agent_task")
+    def test_s3_ownership_marker_failure_keeps_structured_repository_guidance(
+        self, execute
+    ):
+        for message, reason in (
+            ("repository ownership marker is missing", "marker_missing"),
+            ("physical repository ownership belongs to another repository", "marker_mismatch"),
+            ("selected S3 prefix contains another managed repository", "nested_repository"),
+            ("unable to read repository ownership marker: access denied", "ownership_invalid"),
+        ):
+            with self.subTest(reason=reason):
+                execute.return_value = _AgentOutcome(
+                    ok=False,
+                    status="failed",
+                    message=message,
+                    result={"error_code": "REPOSITORY_OWNERSHIP_INVALID"},
+                    task_id="ownership-task",
+                )
+                result = validate_backup_targets(
+                    organization_id=self.org.id,
+                    sources=[self._source()],
+                )
+
+                row = result["results"][0]
+                self.assertEqual(row["code"], "REPOSITORY_OWNERSHIP_INVALID")
+                self.assertEqual(row["details"]["repository_type"], "s3")
+                self.assertEqual(row["details"]["ownership_error"], reason)
+                self.assertEqual(row["task_id"], "ownership-task")
+                self.assertEqual(
+                    row["details"]["remediation"], "review_repository_ownership"
+                )
+                payload = execute.call_args.kwargs["payload"]
+                self.assertFalse(payload["skip_ownership_check"])
+                self.assertNotIn("allow_ownership_adoption", payload)
+
+    @mock.patch("apps.protection.services.backup_target_validation._execute_agent_task")
     def test_direct_nas_only_tests_isolated_mount_and_unmounts(self, execute):
         repository = Repository.objects.create(
             organization_id=self.org.id,
