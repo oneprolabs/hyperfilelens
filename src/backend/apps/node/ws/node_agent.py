@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -55,6 +56,8 @@ _CLOSE_UNAUTHORIZED = 4401
 _CLOSE_SERVICE_RESTART = 1012
 _CLOSE_MESSAGE_TOO_LARGE = 1009
 _MAX_AGENT_UPLINK_BYTES = 512 * 1024
+_AGENT_GROUP_REFRESH_INTERVAL_SECONDS = 5 * 60
+_AGENT_GROUP_REFRESH_TIMEOUT_SECONDS = 2
 
 
 @dataclass(frozen=True)
@@ -109,6 +112,7 @@ class NodeAgentConsumer(AsyncWebsocketConsumer):
             self.ws_instance_group,
             self.channel_name,
         )
+        self._last_agent_group_refresh_at = time.monotonic()
         offered = set(self.scope.get("subprotocols") or [])
         self.task_result_ack_enabled = TASK_RESULT_ACK_SUBPROTOCOL in offered
         await self.accept(
@@ -121,6 +125,46 @@ class NodeAgentConsumer(AsyncWebsocketConsumer):
             session_id=self.session_id,
             client_ip=resolve_agent_client_ip_from_scope(self.scope),
         )
+
+    async def _refresh_agent_group_if_due(
+        self,
+        *,
+        route_current: bool | None,
+    ) -> None:
+        """Keep this session's Agent downlink group membership alive."""
+        if route_current is not True:
+            return
+
+        now = time.monotonic()
+        last_refresh_at = getattr(self, "_last_agent_group_refresh_at", 0.0)
+        if now - last_refresh_at < _AGENT_GROUP_REFRESH_INTERVAL_SECONDS:
+            return
+
+        # Record the attempt before touching the channel layer so a transient
+        # failure is retried on the next refresh interval instead of every
+        # heartbeat while the channel layer is unavailable.
+        self._last_agent_group_refresh_at = now
+        try:
+            # Bound this best-effort operation locally; the channel layer's
+            # blocking receive must keep its existing Redis timeout settings.
+            async with asyncio.timeout(_AGENT_GROUP_REFRESH_TIMEOUT_SECONDS):
+                await self.channel_layer.group_add(
+                    self.agent_group,
+                    self.channel_name,
+                )
+        except Exception:
+            # Group membership is a best-effort transport lease. A transient
+            # channel-layer failure must not break the authenticated socket's
+            # heartbeat ACK or deferred uplink processing.
+            logger.warning(
+                "Agent WebSocket group refresh failed node_id=%s "
+                "session=%s group=%s",
+                self.node_id,
+                self.session_id,
+                self.agent_group,
+                exc_info=True,
+            )
+            return
 
     async def disconnect(self, close_code: int) -> None:
         cleanup_started = time.monotonic()
@@ -240,6 +284,7 @@ class NodeAgentConsumer(AsyncWebsocketConsumer):
                 )
                 return
             await self.send(text_data=dumps_wire(heartbeat_ack_wire()))
+            await self._refresh_agent_group_if_due(route_current=route_current)
             try:
                 await database_sync_to_async(persist_heartbeat_liveness)(
                     node_id=self.node_id,
