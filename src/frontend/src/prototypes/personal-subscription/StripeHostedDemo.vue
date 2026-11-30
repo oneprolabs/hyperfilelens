@@ -6,7 +6,7 @@ import StripeDemoPaymentFields from './StripeDemoPaymentFields.vue'
 import type { PaymentMethod, WalletMethod } from './model'
 import merchantLogo from '../../../public/brand/images/hyperfilelens-lockup-on-light.png'
 
-defineProps<{ title: string; total: string; subtotal: string; tax: string; renewal: string; autoRenew: boolean; upgrade: boolean; busy: boolean; wallets: WalletMethod[] }>()
+defineProps<{ title: string; total?: string; subtotal?: string; tax?: string; renewal: string; autoRenew?: boolean; upgrade?: boolean; busy?: boolean; wallets?: WalletMethod[]; setupCardNumber?: string }>()
 const emit = defineEmits<{ back: []; pay: [method: PaymentMethod] }>()
 const { t } = useI18n()
 const heading = ref<HTMLElement>()
@@ -17,16 +17,16 @@ onMounted(() => heading.value?.focus({ preventScroll: true }))
   <main class="hosted-demo scrollbar" aria-labelledby="stripe-hosted-title">
     <div class="hosted-demo-summary">
       <div class="hosted-demo-content">
-        <button type="button" class="hosted-demo-back" :aria-label="t('stripeBackToOrder')" :disabled="busy" @click="emit('back')">
+        <button type="button" class="hosted-demo-back" :aria-label="t(setupCardNumber ? 'renewalDialogBack' : 'stripeBackToOrder')" :disabled="busy" @click="emit('back')">
           <ArrowLeft aria-hidden="true" />
           <img :src="merchantLogo" alt="HyperFileLens">
         </button>
         <span class="hosted-demo-badge">{{ t('stripeDemoBadge') }}</span>
         <p v-if="upgrade" class="hosted-demo-invoice">{{ t('stripeUpgradeInvoice') }}</p>
         <h1 id="stripe-hosted-title" ref="heading" tabindex="-1">{{ title }}</h1>
-        <strong class="hosted-demo-amount">{{ total }}</strong>
+        <strong v-if="!setupCardNumber" class="hosted-demo-amount">{{ total }}</strong>
         <p>{{ renewal }}</p>
-        <dl>
+        <dl v-if="!setupCardNumber">
           <div><dt>{{ t('checkoutSubtotalBeforeTax') }}</dt><dd>{{ subtotal }}</dd></div>
           <div><dt>{{ t('checkoutTax') }}</dt><dd>{{ tax }}</dd></div>
           <div><dt>{{ t('total') }}</dt><dd><strong>{{ total }}</strong></dd></div>
@@ -35,14 +35,14 @@ onMounted(() => heading.value?.focus({ preventScroll: true }))
     </div>
     <div class="hosted-demo-payment">
       <div class="hosted-demo-content">
-        <div v-if="wallets.length" class="hosted-demo-wallets">
+        <div v-if="wallets?.length" class="hosted-demo-wallets">
           <button v-for="wallet in wallets" :key="wallet" type="button" :disabled="busy" @click="emit('pay', wallet)">{{ t(wallet) }}</button>
         </div>
-        <p v-if="wallets.length" class="hosted-demo-divider">{{ t('stripeDemoOrCard') }}</p>
+        <p v-if="wallets?.length" class="hosted-demo-divider">{{ t('stripeDemoOrCard') }}</p>
         <h2 v-else>{{ t('paymentMethod') }}</h2>
-        <StripeDemoPaymentFields />
+        <StripeDemoPaymentFields :card-number="setupCardNumber" />
         <button type="button" class="hosted-demo-submit" :disabled="busy" @click="emit('pay', 'card')">
-          {{ busy ? t('paymentSubmitting') : autoRenew && !upgrade ? t('stripeSubscribe') : t('payAmount', { price: total }) }}
+          {{ setupCardNumber ? t('stripeSaveRenewalCard') : busy ? t('paymentSubmitting') : autoRenew && !upgrade ? t('stripeSubscribe') : t('payAmount', { price: total }) }}
         </button>
         <p v-if="autoRenew && !upgrade" class="hosted-demo-fineprint">{{ t('stripeRecurringAuthorization') }}</p>
         <p class="hosted-demo-fineprint">{{ t('stripeDemoNoCharge') }}</p>

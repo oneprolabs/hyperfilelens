@@ -1,11 +1,14 @@
 export const plans = [
-  { id: 'free', storage: 1, tokens: 100_000, monthly: 0 },
-  { id: 'plus', storage: 50, tokens: 2_000_000, monthly: 5.81 },
-  { id: 'pro', storage: 200, tokens: 10_000_000, monthly: 19.23 },
-  { id: 'max', storage: 500, tokens: 30_000_000, monthly: 44.57 },
+  { id: 'free', storage: 1, tokens: 100_000, monthly: 0, hosts: 1, downloadGb: 1 },
+  { id: 'plus', storage: 50, tokens: 2_000_000, monthly: 5.81, hosts: 3, downloadGb: 10 },
+  { id: 'pro', storage: 200, tokens: 10_000_000, monthly: 24.99, hosts: 5, downloadGb: 50 },
+  { id: 'max', storage: 500, tokens: 30_000_000, monthly: 44.57, hosts: 10, downloadGb: 100 },
 ] as const
 
-export const yearlyMonthsSaved = 2
+export const publicPlans = plans.filter(plan => plan.id !== 'max')
+
+const publicYearlyMonthsSaved = 1
+const legacyMaxYearlyMonthsSaved = 2
 const monthsPerYear = 12
 export const publicGatewayCapacityMb = 100
 
@@ -20,8 +23,8 @@ export type PaymentMethod = typeof paymentMethods[number] | WalletMethod
 export type RenewalPaymentMethod = 'card' | WalletMethod
 export type UsageStatus = 'complete' | 'syncing' | 'partial' | 'unknown'
 export interface Choice { plan: PlanId; cycle: Cycle }
-export interface Order extends Choice { id: string; date: string; status: OrderStatus; amount: number; action: 'purchase' | 'upgrade' | 'renewal'; effective: string; end: string; price: number; createdAt?: string; paidAt?: string; settledOn?: string; paymentMethod?: PaymentMethod; demoConfirmOnRefresh?: boolean; autoRenewRequested?: boolean }
-export interface Subscription extends Choice { status: 'active' | 'pastDue' | 'expired'; start: string; end: string; billingDay?: number; autoRenew: boolean; scheduled?: Choice; paymentMethod?: PaymentMethod; renewalPaymentMethod?: RenewalPaymentMethod | null; authorizedRenewalMethods?: RenewalPaymentMethod[]; renewalBlocked?: 'storage' }
+export interface Order extends Choice { id: string; date: string; status: OrderStatus; amount: number; action: 'purchase' | 'upgrade' | 'renewal'; effective: string; end: string; price: number; createdAt?: string; paidAt?: string; settledOn?: string; paymentMethod?: PaymentMethod; paymentCardLast4?: string; demoConfirmOnRefresh?: boolean; demoAwaitingReconciliation?: boolean; autoRenewRequested?: boolean }
+export interface Subscription extends Choice { status: 'active' | 'pastDue' | 'expired'; start: string; end: string; billingDay?: number; autoRenew: boolean; scheduled?: Choice; paymentMethod?: PaymentMethod; renewalPaymentMethod?: RenewalPaymentMethod | null; renewalCardLast4?: string; demoRenewalCardPending?: string; authorizedRenewalMethods?: RenewalPaymentMethod[]; renewalBlocked?: 'storage' }
 export interface Account { today: string; tokenReset: string | null; storage: number; input: number; output: number; totalTokens: number | null; usageStatus: UsageStatus; subscription: Subscription | null; orders: Order[] }
 
 export type RecoveryStage = 'open' | 'soon' | 'lastDay' | 'ended' | 'protected'
@@ -66,8 +69,9 @@ export function isFailedRenewalForSubscription(subscription: Subscription | null
 
 export const planFor = (id: PlanId) => plans.find(plan => plan.id === id) ?? plans[0]
 const monthlyCents = (plan: PlanId) => Math.round(planFor(plan).monthly * 100)
-export const planPrice = ({ plan, cycle }: Choice) => monthlyCents(plan) * (cycle === 'yearly' ? monthsPerYear - yearlyMonthsSaved : 1) / 100
-export const yearlySavings = (plan: PlanId) => monthlyCents(plan) * yearlyMonthsSaved / 100
+const yearlyMonthsSaved = (plan: PlanId) => plan === 'max' ? legacyMaxYearlyMonthsSaved : publicYearlyMonthsSaved
+export const planPrice = ({ plan, cycle }: Choice) => monthlyCents(plan) * (cycle === 'yearly' ? monthsPerYear - yearlyMonthsSaved(plan) : 1) / 100
+export const yearlySavings = (plan: PlanId) => monthlyCents(plan) * yearlyMonthsSaved(plan) / 100
 const demoCheckoutTaxPercent = 10
 
 export function demoCheckoutTaxBreakdown(total: number) {
@@ -95,6 +99,23 @@ export function changeRenewalPaymentMethod(subscription: Subscription, method?: 
   const previous = renewalPaymentMethodFor(subscription)
   subscription.authorizedRenewalMethods = [...new Set([...(subscription.authorizedRenewalMethods ?? []), ...(previous ? [previous] : []), method])]
   subscription.renewalPaymentMethod = method
+  if (method !== 'card') delete subscription.renewalCardLast4
+  return true
+}
+
+export type RenewalCardSetupResult = 'verified' | 'failed' | 'pending'
+
+export function submitDemoRenewalCard(subscription: Subscription, last4: string, result: RenewalCardSetupResult) {
+  if (subscription.status !== 'active' || subscription.demoRenewalCardPending || result === 'failed') return
+  subscription.demoRenewalCardPending = last4
+  if (result === 'verified') confirmDemoRenewalCard(subscription)
+}
+
+export function confirmDemoRenewalCard(subscription: Subscription) {
+  const last4 = subscription.demoRenewalCardPending
+  if (!last4 || !changeRenewalPaymentMethod(subscription, 'card', 'verified')) return false
+  subscription.renewalCardLast4 = last4
+  delete subscription.demoRenewalCardPending
   return true
 }
 
@@ -201,13 +222,18 @@ export function settle(account: Account, order: Order, outcome: Outcome): void {
   const start = previous && (order.action === 'upgrade' || extendsCurrent) ? previous.start : order.effective
   const billingDay = previous && (order.action === 'upgrade' || (order.action === 'renewal' && order.effective === previous.end)) ? previous.billingDay ?? dayOfMonth(previous.start) : dayOfMonth(start)
   const paymentMethod = order.paymentMethod ?? 'card'
+  order.paymentMethod = paymentMethod
+  if (paymentMethod === 'card') order.paymentCardLast4 ??= '4242'
   const autoRenew = willAutoRenew(order, previous)
   const previousRenewalMethod = renewalPaymentMethodFor(previous)
-  const renewalPaymentMethod = autoRenew && isRenewalPaymentMethod(paymentMethod) ? paymentMethod : previousRenewalMethod
+  const keepRenewalMethod = order.action === 'upgrade' && !!previousRenewalMethod
+  const useOrderMethod = !keepRenewalMethod && autoRenew && isRenewalPaymentMethod(paymentMethod)
+  const renewalPaymentMethod = useOrderMethod ? paymentMethod : previousRenewalMethod
+  const renewalCardLast4 = renewalPaymentMethod === 'card' ? (useOrderMethod ? order.paymentCardLast4 ?? '4242' : previous?.renewalCardLast4) : undefined
   const authorizedRenewalMethods = [...new Set([...(previous?.authorizedRenewalMethods ?? []), ...(previousRenewalMethod ? [previousRenewalMethod] : []), ...(renewalPaymentMethod ? [renewalPaymentMethod] : [])])]
   account.subscription = {
     plan: order.plan, cycle: order.cycle, status: 'active', start, end: order.end, billingDay,
-    autoRenew, paymentMethod, renewalPaymentMethod, authorizedRenewalMethods,
+    autoRenew, paymentMethod, renewalPaymentMethod, renewalCardLast4, demoRenewalCardPending: previous?.demoRenewalCardPending, authorizedRenewalMethods,
   }
   if (!extendsCurrent && order.action !== 'upgrade' && start <= account.today) resetTokens(account, start)
   for (const other of account.orders) {
@@ -215,19 +241,27 @@ export function settle(account: Account, order: Order, outcome: Outcome): void {
   }
 }
 
-export function submitDemoPayment(account: Account, order: Order, outcome: Outcome) {
+export function submitDemoPayment(account: Account, order: Order, outcome: Outcome | 'awaitingReconciliation') {
   if (order.status !== 'pending' && order.status !== 'failed') return
-  settle(account, order, outcome === 'paid' ? 'processing' : outcome)
+  settle(account, order, outcome === 'paid' || outcome === 'awaitingReconciliation' ? 'processing' : outcome)
+  if (outcome === 'awaitingReconciliation' && isAwaitingCompletion(order)) order.demoAwaitingReconciliation = true
   if (outcome === 'paid' && isAwaitingCompletion(order)) order.demoConfirmOnRefresh = true
 }
 
 export function refreshDemoPayment(account: Account, order: Order) {
+  if (order.status === 'processing' && order.demoAwaitingReconciliation) return
   if (order.status === 'processing') {
     settle(account, order, order.demoConfirmOnRefresh ? 'paid' : 'activating')
     if (!isAwaitingCompletion(order) || order.paidAt || order.settledOn) delete order.demoConfirmOnRefresh
   } else if (order.status === 'activating' || order.status === 'activationIssue') {
     settle(account, order, 'paid')
   }
+}
+
+export function reconcileDemoPayment(account: Account, order: Order) {
+  if (order.status !== 'processing' || !order.demoAwaitingReconciliation) return
+  settle(account, order, 'paid')
+  if (order.paidAt || order.settledOn || !isAwaitingCompletion(order)) delete order.demoAwaitingReconciliation
 }
 
 export function nextRenewal(account: Account, result: 'paid' | 'failed') {
@@ -251,6 +285,7 @@ export function nextRenewal(account: Account, result: 'paid' | 'failed') {
   }
   const order = createOrder(account, choice, 'renewal')
   order.paymentMethod = method
+  if (method === 'card') order.paymentCardLast4 = subscription.renewalCardLast4 ?? '4242'
   settle(account, order, result)
   if (result === 'failed') subscription.status = 'pastDue'
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { plans, planPrice, publicGatewayCapacityMb, yearlyMonthsSaved, yearlySavings } from '@hfl/subscription-preview-model'
+import { publicPlans, planPrice, publicGatewayCapacityMb, yearlySavings } from '@hfl/subscription-preview-model'
 import type { HomeLocale } from './homeCopy'
 import { subscriptionPreviewCopy } from './subscriptionPreviewCopy'
 
@@ -60,15 +60,15 @@ function planActionLabel(plan: 'free' | 'plus' | 'pro' | 'max') {
     <fieldset class="plan-cycles" :aria-label="copy.cycle">
       <label v-for="interval in cycles" :key="interval" class="plan-cycle">
         <input v-model="cycle" type="radio" name="website-plan-cycle" :value="interval" />
-        <span>{{ copy[interval] }}<small v-if="interval === 'yearly'">{{ copy.discount.replace('{months}', String(yearlyMonthsSaved)) }}</small></span>
+        <span>{{ copy[interval] }}<small v-if="interval === 'yearly'">{{ copy.discount }}</small></span>
       </label>
     </fieldset>
 
     <div class="plan-grid">
-      <article v-for="plan in plans" :key="plan.id" class="plan-card" :class="{ 'plan-card-recommended': plan.id === 'pro' }">
+      <article v-for="plan in publicPlans" :key="plan.id" class="plan-card" :class="{ 'plan-card-recommended': plan.id === 'plus' }">
         <div class="plan-title">
           <h3>{{ copy[plan.id] }}</h3>
-          <span v-if="plan.id === 'pro'">{{ copy.recommended }}</span>
+          <span v-if="plan.id === 'plus'">{{ copy.recommended }}</span>
         </div>
         <div class="plan-price">
           {{ money.format(cycle === 'yearly' ? planPrice({ plan: plan.id, cycle }) / 12 : plan.monthly) }}
@@ -81,9 +81,11 @@ function planActionLabel(plan: 'free' | 'plus' | 'pro' | 'max') {
         <ul>
           <li><strong>{{ number.format(plan.storage) }} GB</strong> {{ copy.storage }}</li>
           <li><strong>{{ number.format(plan.tokens) }}</strong> {{ copy.tokens }}</li>
+          <li><strong>{{ number.format(plan.hosts) }}</strong> {{ copy.hosts }}</li>
+          <li><strong>{{ number.format(plan.downloadGb) }} GB</strong> {{ copy.download }}</li>
           <li><strong>{{ publicGatewayCapacityMb }} MB</strong> {{ copy.gateway }}</li>
         </ul>
-        <a class="button" :class="plan.id === 'pro' ? 'button-primary' : 'button-secondary'" :href="subscriptionLink(plan.id)">
+        <a class="button" :class="plan.id === 'plus' ? 'button-primary' : 'button-secondary'" :href="subscriptionLink(plan.id)">
           {{ planActionLabel(plan.id) }}
         </a>
       </article>
@@ -195,7 +197,7 @@ function planActionLabel(plan: 'free' | 'plus' | 'pro' | 'max') {
 
 .plan-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
 }
 

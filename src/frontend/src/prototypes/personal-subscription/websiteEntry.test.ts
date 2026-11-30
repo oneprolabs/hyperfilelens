@@ -15,6 +15,7 @@ describe('websiteSelectionFrom', () => {
     ['view', 'plans'],
     ['session', 'organizationMember'],
     ['plan', 'unknown'],
+    ['plan', 'max'],
     ['cycle', 'weekly'],
   ])('rejects invalid or missing %s values', (key, value) => {
     const params = new URLSearchParams('view=website-entry&session=guest&plan=pro&cycle=yearly')

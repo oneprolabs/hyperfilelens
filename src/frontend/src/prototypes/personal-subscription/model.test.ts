@@ -1,14 +1,80 @@
 import { describe, expect, it } from 'vitest'
-import { changePurchaseCycle } from './model'
+import { changePurchaseCycle, confirmDemoRenewalCard, publicPlans, reconcileDemoPayment, submitDemoRenewalCard } from './model'
 import { addDays, billingRecordFor, canManuallyRenew, changeRenewalPaymentMethod, createOrder, demoCheckoutTaxBreakdown, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, periodEnd, planFor, planPrice, plans, recoveryFor, refreshDemoPayment, renewalPaymentMethodFor, settle, submitDemoPayment, switchToFree, willAutoRenew, renewalReminderFor, yearlySavings } from './model'
 
 describe('personal subscription preview', () => {
+  it('applies a verified replacement card to the next renewal without changing the paid order', () => {
+    const account = newAccount()
+    const original = createOrder(account, { plan: 'plus', cycle: 'monthly' }, 'purchase')
+    original.paymentMethod = 'card'
+    original.paymentCardLast4 = '4242'
+    settle(account, original, 'paid')
+    const subscription = account.subscription!
+    const end = subscription.end
+
+    submitDemoRenewalCard(subscription, '8888', 'failed')
+    expect(subscription.renewalCardLast4).toBe('4242')
+    submitDemoRenewalCard(subscription, '8888', 'pending')
+    expect(subscription.renewalCardLast4).toBe('4242')
+    expect(confirmDemoRenewalCard(subscription)).toBe(true)
+    expect(confirmDemoRenewalCard(subscription)).toBe(false)
+    expect(subscription).toMatchObject({ renewalCardLast4: '8888', end, autoRenew: true })
+    expect(account.orders).toEqual([original])
+
+    nextRenewal(account, 'paid')
+    expect(account.orders[0]).toMatchObject({ action: 'renewal', status: 'paid', paymentCardLast4: '8888' })
+    expect(original.paymentCardLast4).toBe('4242')
+  })
+
+  it('does not enable automatic renewal when a card is saved for a manual renewal plan', () => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'plus', cycle: 'yearly' }, 'purchase')
+    order.autoRenewRequested = false
+    settle(account, order, 'paid')
+    submitDemoRenewalCard(account.subscription!, '8888', 'verified')
+    expect(account.subscription).toMatchObject({ autoRenew: false, renewalCardLast4: '8888' })
+    expect(account.orders).toEqual([order])
+  })
+  it('keeps an unconfirmed payment pending across refreshes until reconciliation', () => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'plus', cycle: 'monthly' }, 'purchase')
+    expect(order.status).toBe('pending')
+    submitDemoPayment(account, order, 'awaitingReconciliation')
+    expect(order).toMatchObject({ status: 'processing', demoAwaitingReconciliation: true })
+    expect(order.demoConfirmOnRefresh).toBeUndefined()
+    submitDemoPayment(account, order, 'paid')
+    expect(order.demoConfirmOnRefresh).toBeUndefined()
+
+    const restored: typeof account = JSON.parse(JSON.stringify(account))
+    const restoredOrder = restored.orders[0]!
+    refreshDemoPayment(restored, restoredOrder)
+    refreshDemoPayment(restored, restoredOrder)
+    expect(restoredOrder.status).toBe('processing')
+    expect(restoredOrder.paidAt).toBeUndefined()
+    expect(restored.subscription).toBeNull()
+
+    reconcileDemoPayment(restored, restoredOrder)
+    expect(restoredOrder.status).toBe('paid')
+    expect(restoredOrder.paidAt).toBeDefined()
+    expect(restoredOrder.demoAwaitingReconciliation).toBeUndefined()
+    const subscription = restored.subscription
+    expect(subscription).toMatchObject({ status: 'active', plan: 'plus' })
+    const paidAt = restoredOrder.paidAt
+    restored.totalTokens = 100
+    reconcileDemoPayment(restored, restoredOrder)
+    refreshDemoPayment(restored, restoredOrder)
+    expect(restored.subscription).toBe(subscription)
+    expect(restored.totalTokens).toBe(100)
+    expect(restoredOrder.paidAt).toBe(paidAt)
+    expect(restored.orders).toEqual([restoredOrder])
+  })
+
   it('replaces an unpaid first-purchase quote without changing the selected renewal method', () => {
     const account = newAccount()
     const monthly = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'purchase')
     monthly.autoRenewRequested = false
     const yearly = changePurchaseCycle(account, monthly, 'yearly')!
-    expect(yearly).toMatchObject({ plan: 'pro', cycle: 'yearly', amount: 192.30, autoRenewRequested: false, status: 'pending' })
+    expect(yearly).toMatchObject({ plan: 'pro', cycle: 'yearly', amount: 274.89, autoRenewRequested: false, status: 'pending' })
     expect(yearly.end).not.toBe(monthly.end)
     expect(monthly.status).toBe('superseded')
     expect(account.orders.filter(order => order.status === 'pending')).toEqual([yearly])
@@ -23,7 +89,7 @@ describe('personal subscription preview', () => {
     }
   })
   it.each([
-    [192.30, 174.82, 17.48],
+    [274.89, 249.90, 24.99],
     [5.81, 5.28, 0.53],
     [0.06, 0.05, 0.01],
     [0, 0, 0],
@@ -298,12 +364,21 @@ describe('personal subscription preview', () => {
     expect(account.orders).toHaveLength(1)
   })
 
-  it('keeps monthly prices and allowances while applying yearly savings', () => {
-    expect(plans.map(({ id, storage, tokens, monthly }) => [id, storage, tokens, monthly])).toEqual([
-      ['free', 1, 100_000, 0], ['plus', 50, 2_000_000, 5.81], ['pro', 200, 10_000_000, 19.23], ['max', 500, 30_000_000, 44.57],
+  it('uses trial pricing for public plans without changing allowances or Max pricing', () => {
+    expect(plans.map(({ id, storage, tokens, monthly, hosts, downloadGb }) => [id, storage, tokens, monthly, hosts, downloadGb])).toEqual([
+      ['free', 1, 100_000, 0, 1, 1], ['plus', 50, 2_000_000, 5.81, 3, 10], ['pro', 200, 10_000_000, 24.99, 5, 50], ['max', 500, 30_000_000, 44.57, 10, 100],
     ])
-    expect(plans.map(({ id }) => planPrice({ plan: id, cycle: 'yearly' }))).toEqual([0, 58.10, 192.30, 445.70])
-    expect(plans.map(({ id }) => yearlySavings(id))).toEqual([0, 11.62, 38.46, 89.14])
+    expect(plans.map(({ id }) => planPrice({ plan: id, cycle: 'yearly' }))).toEqual([0, 63.91, 274.89, 445.70])
+    expect(plans.map(({ id }) => yearlySavings(id))).toEqual([0, 5.81, 24.99, 89.14])
+  })
+
+  it('hides Max from new purchases without losing its order and renewal data', () => {
+    expect(publicPlans.map(plan => plan.id)).toEqual(['free', 'plus', 'pro'])
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'max', cycle: 'yearly' }, 'purchase')
+    settle(account, order, 'paid')
+    nextRenewal(account, 'paid')
+    expect(account.orders).toMatchObject([{ plan: 'max', action: 'renewal', status: 'paid', amount: 445.70 }, { plan: 'max', action: 'purchase', status: 'paid', amount: 445.70 }])
   })
 
   it('warns from 90% up to but not including a full quota', () => {
@@ -316,7 +391,7 @@ describe('personal subscription preview', () => {
     account.totalTokens = account.input = 1_900_000
     account.today = '2026-11-26'
     const upgrade = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'upgrade')
-    expect(upgrade).toMatchObject({ amount: 6.71, price: 19.23, end: '2026-12-11' })
+    expect(upgrade).toMatchObject({ amount: 9.59, price: 24.99, end: '2026-12-11' })
     settle(account, upgrade, 'paid')
     expect(account.totalTokens).toBe(1_900_000)
     expect(account.subscription).toMatchObject({ plan: 'pro', start: '2026-11-11', end: '2026-12-11' })
@@ -431,7 +506,7 @@ describe('personal subscription preview', () => {
     settle(account, createOrder(account, { plan: 'plus', cycle: 'yearly' }, 'purchase'), 'paid')
     for (let month = 0; month < 11; month++) nextTokenPeriod(account)
     const upgrade = createOrder(account, { plan: 'pro', cycle: 'yearly' }, 'upgrade')
-    expect(upgrade).toMatchObject({ effective: '2027-10-11', end: '2027-11-11', amount: 11.40, price: 192.30 })
+    expect(upgrade).toMatchObject({ effective: '2027-10-11', end: '2027-11-11', amount: 17.92, price: 274.89 })
     settle(account, upgrade, 'paid')
     expect(account.subscription).toMatchObject({ plan: 'pro', start: '2026-11-11', end: '2027-11-11' })
   })

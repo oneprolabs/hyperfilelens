@@ -2,6 +2,7 @@
 import { useI18n } from 'vue-i18n'
 
 const { t } = useI18n()
+withDefaults(defineProps<{ cardNumber?: string }>(), { cardNumber: '4242 4242 4242 4242' })
 </script>
 
 <template>
@@ -14,7 +15,7 @@ const { t } = useI18n()
       <legend>{{ t('stripeDemoCardInformation') }}</legend>
       <div class="stripe-demo-card">
         <label class="stripe-demo-number">
-          <input :aria-label="t('stripeDemoCardNumber')" value="4242 4242 4242 4242" readonly>
+          <input :aria-label="t('stripeDemoCardNumber')" :value="cardNumber" readonly>
           <span aria-hidden="true">VISA</span>
         </label>
         <div class="stripe-demo-card-row">

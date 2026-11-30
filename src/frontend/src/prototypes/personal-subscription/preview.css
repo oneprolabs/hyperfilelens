@@ -824,7 +824,7 @@ button:disabled {
 
 @media (min-width: 1280px) {
   .paid-plans {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -1661,6 +1661,12 @@ button:disabled {
   text-align: end;
 }
 
+.bc-checkout-unavailable {
+  margin-block: 8px 0;
+  color: var(--color-error-text, #b42318);
+  text-align: start;
+}
+
 .bc-checkout-secondary-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1822,6 +1828,49 @@ button:disabled {
 
 .bc-payment-result-summary dt {
   flex-shrink: 1;
+}
+
+.bc-payment-result-order-number {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0 2px;
+}
+
+.bc-order-number-copy {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.bc-order-number-copy > svg {
+  inline-size: 14px;
+  block-size: 14px;
+}
+
+.bc-order-number-copy:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--purple) 8%, transparent);
+  color: var(--purple);
+}
+
+.bc-order-number-copy:focus-visible {
+  outline: 2px solid var(--purple);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .bc-order-number-copy {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
 }
 
 @media (max-height: 430px) {
@@ -2001,6 +2050,18 @@ button:disabled {
   color: color-mix(in srgb, var(--renewal-method-link-color) 55%, var(--ink));
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.bc-renewal-method-handoff {
+  margin-block-start: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--purple) 4%, transparent);
+}
+
+.dialog-content .bc-renewal-method-handoff .bc-page-actions {
+  margin-block-start: 10px;
 }
 
 .bc-renewal-method-consent {
