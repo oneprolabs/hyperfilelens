@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from django.db import DatabaseError
 from django.test import SimpleTestCase, TestCase
@@ -11,7 +12,11 @@ from django.utils import timezone
 
 from apps.iam.models import Organization
 from apps.node.models import Node, NodeTask
-from apps.node.ws.node_agent import _MAX_AGENT_UPLINK_BYTES, NodeAgentConsumer
+from apps.node.ws.node_agent import (
+    _AGENT_GROUP_REFRESH_INTERVAL_SECONDS,
+    _MAX_AGENT_UPLINK_BYTES,
+    NodeAgentConsumer,
+)
 from apps.node.ws.uplink import (
     TaskResultHandling,
     _handle_task_result_delivery,
@@ -40,11 +45,18 @@ class NodeAgentTaskResultAckTests(SimpleTestCase):
         consumer = NodeAgentConsumer()
         consumer.node_id = 7
         consumer.session_id = "session-1"
+        consumer.channel_name = "channel-1"
+        consumer.agent_group = "agent-group"
+        consumer._last_agent_group_refresh_at = -_AGENT_GROUP_REFRESH_INTERVAL_SECONDS
 
         async def send(*, text_data=None, bytes_data=None, close=False):
             del bytes_data, close
             events.append("ack")
             self.assertEqual(json.loads(text_data), {"type": "heartbeat.ack"})
+
+        async def group_add(*args):
+            del args
+            events.append("group")
 
         def liveness(**kwargs):
             del kwargs
@@ -55,7 +67,12 @@ class NodeAgentTaskResultAckTests(SimpleTestCase):
             events.append("enqueue")
 
         consumer.send = send
+        consumer.channel_layer = SimpleNamespace(group_add=group_add)
         with (
+            patch(
+                "apps.node.ws.node_agent.time",
+                SimpleNamespace(monotonic=lambda: 100.0),
+            ),
             patch("apps.node.ws.node_agent.touch_heartbeat_fast", return_value=True),
             patch(
                 "apps.node.ws.node_agent.persist_heartbeat_liveness",
@@ -76,14 +93,22 @@ class NodeAgentTaskResultAckTests(SimpleTestCase):
                 )
             )
 
-        self.assertEqual(events, ["ack", "liveness", "enqueue"])
+        self.assertEqual(events, ["ack", "group", "liveness", "enqueue"])
 
     async def test_heartbeat_liveness_failure_does_not_block_inventory_enqueue(self):
         consumer = NodeAgentConsumer()
         consumer.node_id = 7
         consumer.session_id = "session-1"
+        consumer.channel_name = "channel-1"
+        consumer.agent_group = "agent-group"
+        consumer.channel_layer = SimpleNamespace(group_add=AsyncMock())
+        consumer._last_agent_group_refresh_at = 100.0
         consumer.send = AsyncMock()
         with (
+            patch(
+                "apps.node.ws.node_agent.time",
+                SimpleNamespace(monotonic=lambda: 101.0),
+            ),
             patch("apps.node.ws.node_agent.touch_heartbeat_fast", return_value=True),
             patch(
                 "apps.node.ws.node_agent.persist_heartbeat_liveness",
@@ -106,6 +131,206 @@ class NodeAgentTaskResultAckTests(SimpleTestCase):
 
         consumer.send.assert_awaited_once()
         enqueue.assert_called_once()
+
+    async def test_heartbeat_refreshes_agent_group_after_refresh_interval(self):
+        consumer = NodeAgentConsumer()
+        consumer.node_id = 7
+        consumer.session_id = "session-1"
+        consumer.channel_name = "channel-1"
+        consumer.agent_group = "agent-group"
+        consumer.channel_layer = SimpleNamespace(group_add=AsyncMock())
+        consumer._last_agent_group_refresh_at = 100.0
+        consumer.send = AsyncMock()
+        clock = Mock(return_value=100.0)
+
+        with (
+            patch("apps.node.ws.node_agent.touch_heartbeat_fast", return_value=True),
+            patch("apps.node.ws.node_agent.persist_heartbeat_liveness"),
+            patch("apps.node.ws.node_agent.enqueue_uplink"),
+            patch(
+                "apps.node.ws.node_agent.database_sync_to_async",
+                side_effect=_immediate_database_sync_to_async,
+            ),
+            patch(
+                "apps.node.ws.node_agent.time",
+                SimpleNamespace(monotonic=clock),
+            ),
+        ):
+            heartbeat = json.dumps({"type": "heartbeat"})
+            clock.return_value = 100.0 + _AGENT_GROUP_REFRESH_INTERVAL_SECONDS - 1
+            await consumer.receive(text_data=heartbeat)
+            consumer.channel_layer.group_add.assert_not_awaited()
+            clock.return_value += 1
+            await consumer.receive(text_data=heartbeat)
+            consumer.channel_layer.group_add.assert_awaited_once_with(
+                "agent-group", "channel-1"
+            )
+            clock.return_value += 1
+            await consumer.receive(text_data=heartbeat)
+            consumer.channel_layer.group_add.assert_awaited_once()
+            clock.return_value += _AGENT_GROUP_REFRESH_INTERVAL_SECONDS - 1
+            await consumer.receive(text_data=heartbeat)
+            self.assertEqual(consumer.channel_layer.group_add.await_count, 2)
+            self.assertEqual(consumer._last_agent_group_refresh_at, clock.return_value)
+
+    async def test_heartbeat_does_not_refresh_agent_group_before_interval(self):
+        consumer = NodeAgentConsumer()
+        consumer.node_id = 7
+        consumer.session_id = "session-1"
+        consumer.channel_name = "channel-1"
+        consumer.agent_group = "agent-group"
+        consumer.channel_layer = SimpleNamespace(group_add=AsyncMock())
+        consumer._last_agent_group_refresh_at = 100.0
+
+        with patch(
+            "apps.node.ws.node_agent.time",
+            SimpleNamespace(monotonic=lambda: 101.0),
+        ):
+            await consumer._refresh_agent_group_if_due(route_current=True)
+
+        consumer.channel_layer.group_add.assert_not_awaited()
+
+    async def test_stale_or_unverified_session_does_not_refresh_agent_group(self):
+        consumer = NodeAgentConsumer()
+        consumer.node_id = 7
+        consumer.session_id = "session-1"
+        consumer.channel_name = "channel-1"
+        consumer.agent_group = "agent-group"
+        consumer.channel_layer = SimpleNamespace(group_add=AsyncMock())
+        consumer._last_agent_group_refresh_at = 0.0
+
+        for route_current in (False, None):
+            with self.subTest(route_current=route_current):
+                await consumer._refresh_agent_group_if_due(route_current=route_current)
+
+        consumer.channel_layer.group_add.assert_not_awaited()
+
+    async def test_group_refresh_failure_does_not_break_heartbeat_processing(self):
+        consumer = NodeAgentConsumer()
+        consumer.node_id = 7
+        consumer.session_id = "session-1"
+        consumer.channel_name = "channel-1"
+        consumer.agent_group = "agent-group"
+        consumer.channel_layer = SimpleNamespace(
+            group_add=AsyncMock(side_effect=RuntimeError("channel layer unavailable"))
+        )
+        consumer._last_agent_group_refresh_at = 0.0
+        consumer.send = AsyncMock()
+        clock = Mock(return_value=_AGENT_GROUP_REFRESH_INTERVAL_SECONDS + 100.0)
+
+        with (
+            patch("apps.node.ws.node_agent.touch_heartbeat_fast", return_value=True),
+            patch("apps.node.ws.node_agent.persist_heartbeat_liveness"),
+            patch("apps.node.ws.node_agent.enqueue_uplink") as enqueue,
+            patch(
+                "apps.node.ws.node_agent.database_sync_to_async",
+                side_effect=_immediate_database_sync_to_async,
+            ),
+            patch(
+                "apps.node.ws.node_agent.time",
+                SimpleNamespace(monotonic=clock),
+            ),
+        ):
+            await consumer.receive(
+                text_data=json.dumps(
+                    {
+                        "type": "heartbeat",
+                        "payload": {"agent_version": "1.0.0"},
+                    }
+                )
+            )
+            consumer.channel_layer.group_add.assert_awaited_once()
+            clock.return_value += _AGENT_GROUP_REFRESH_INTERVAL_SECONDS - 1
+            await consumer.receive(text_data=json.dumps({"type": "heartbeat"}))
+            consumer.channel_layer.group_add.assert_awaited_once()
+            consumer.channel_layer.group_add.side_effect = None
+            clock.return_value += 1
+            await consumer.receive(text_data=json.dumps({"type": "heartbeat"}))
+
+        self.assertEqual(consumer.send.await_count, 3)
+        self.assertEqual(enqueue.call_count, 3)
+        self.assertEqual(consumer.channel_layer.group_add.await_count, 2)
+        self.assertEqual(consumer._last_agent_group_refresh_at, clock.return_value)
+
+    async def test_group_refresh_timeout_does_not_block_heartbeat_or_later_frames(self):
+        consumer = NodeAgentConsumer()
+        consumer.node_id = 7
+        consumer.session_id = "session-1"
+        consumer.channel_name = "channel-1"
+        consumer.agent_group = "agent-group"
+        consumer._last_agent_group_refresh_at = 0.0
+        consumer.send = AsyncMock()
+        consumer.close = AsyncMock()
+        refresh_cancelled = asyncio.Event()
+        clock = Mock(return_value=_AGENT_GROUP_REFRESH_INTERVAL_SECONDS + 100.0)
+
+        async def stalled_group_add(*args):
+            del args
+            try:
+                await asyncio.Event().wait()
+            finally:
+                refresh_cancelled.set()
+
+        consumer.channel_layer = SimpleNamespace(
+            group_add=AsyncMock(side_effect=stalled_group_add)
+        )
+        with (
+            patch("apps.node.ws.node_agent.touch_heartbeat_fast", return_value=True),
+            patch("apps.node.ws.node_agent.touch_agent_session_fast", return_value=True),
+            patch("apps.node.ws.node_agent.persist_heartbeat_liveness") as liveness,
+            patch("apps.node.ws.node_agent.enqueue_uplink") as enqueue,
+            patch("apps.node.ws.node_agent.handle_uplink") as handle,
+            patch(
+                "apps.node.ws.node_agent.database_sync_to_async",
+                side_effect=_immediate_database_sync_to_async,
+            ),
+            patch("apps.node.ws.node_agent.time", SimpleNamespace(monotonic=clock)),
+            patch("apps.node.ws.node_agent._AGENT_GROUP_REFRESH_TIMEOUT_SECONDS", 0.01),
+            self.assertLogs("apps.node.ws.node_agent", level="WARNING") as logs,
+        ):
+            # A separate deadline makes a regression fail instead of hanging
+            # the test suite. Only the local renewal timeout should fire.
+            async with asyncio.timeout(1):
+                await consumer.receive(text_data=json.dumps({"type": "heartbeat"}))
+                self.assertTrue(refresh_cancelled.is_set())
+                consumer.send.assert_awaited_once()
+                liveness.assert_called_once_with(node_id=7)
+                enqueue.assert_called_once()
+                clock.return_value += 30
+                await consumer.receive(text_data=json.dumps({"type": "heartbeat"}))
+                await consumer.receive(text_data=json.dumps({
+                    "type": "task.progress",
+                    "task_id": "550e8400-e29b-41d4-a716-446655440000",
+                    "progress": {"percent": 50},
+                }))
+
+        self.assertTrue(any("group refresh failed" in entry for entry in logs.output))
+        self.assertEqual(consumer.send.await_count, 2)
+        self.assertEqual(liveness.call_count, 2)
+        self.assertEqual(enqueue.call_count, 2)
+        consumer.channel_layer.group_add.assert_awaited_once()
+        handle.assert_called_once()
+        consumer.close.assert_not_awaited()
+
+    async def test_group_refresh_propagates_consumer_cancellation(self):
+        consumer = NodeAgentConsumer()
+        consumer.node_id = 7
+        consumer.session_id = "session-1"
+        consumer.channel_name = "channel-1"
+        consumer.agent_group = "agent-group"
+        consumer._last_agent_group_refresh_at = 0.0
+        consumer.channel_layer = SimpleNamespace(
+            group_add=AsyncMock(side_effect=asyncio.CancelledError())
+        )
+
+        with (
+            patch(
+                "apps.node.ws.node_agent.time",
+                SimpleNamespace(monotonic=lambda: _AGENT_GROUP_REFRESH_INTERVAL_SECONDS),
+            ),
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            await consumer._refresh_agent_group_if_due(route_current=True)
 
     async def test_disconnect_releases_route_before_independent_group_cleanup(self):
         events: list[str] = []
@@ -219,6 +444,13 @@ class NodeAgentTaskResultAckTests(SimpleTestCase):
         self.assertTrue(consumer.task_result_ack_enabled)
         consumer.accept.assert_awaited_once_with(
             subprotocol=TASK_RESULT_ACK_SUBPROTOCOL
+        )
+        self.assertEqual(
+            consumer.channel_layer.group_add.await_args_list,
+            [
+                (("agent.7", "test-channel"), {}),
+                ((consumer.ws_instance_group, "test-channel"), {}),
+            ],
         )
 
     async def test_ack_is_sent_after_commit_and_before_projection_followup(self):
