@@ -2148,8 +2148,13 @@ def sweep_watchdog_timeouts(
         ).exclude(
             Q(correlation_type=node_conf.LIFECYCLE_CORRELATION_TYPE)
             & (
-                Q(result__mode="local_detached")
-                | Q(result__last_progress__mode="local_detached")
+                # Missing JSON paths yield SQL NULL. Guard each comparison
+                # so NOT(detached) still includes tasks with no progress yet.
+                Q(result__mode__isnull=False, result__mode="local_detached")
+                | Q(
+                    result__last_progress__mode__isnull=False,
+                    result__last_progress__mode="local_detached",
+                )
             )
         )
     ids = list(
@@ -2263,6 +2268,17 @@ def sweep_watchdog_timeouts(
                 )
                 task.result = merged
                 task.last_error = "Agent package download stopped making progress"
+                update_fields = ["status", "result", "last_error", "updated_at"]
+            elif (
+                task.kind == "agent.upgrade"
+                and _is_lifecycle_correlated_task(task)
+            ):
+                merged = dict(task.result or {})
+                merged["diagnostic_error_code"] = "AGENT_UPGRADE_PROGRESS_TIMEOUT"
+                task.result = merged
+                task.last_error = (
+                    "Timed out waiting for upgrade progress. Please retry the upgrade."
+                )
                 update_fields = ["status", "result", "last_error", "updated_at"]
             else:
                 task.last_error = "watchdog timeout (no progress)"

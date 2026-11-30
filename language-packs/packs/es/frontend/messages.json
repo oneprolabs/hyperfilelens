@@ -5007,6 +5007,7 @@
     "retryingDownload": "La descarga se interrumpió. Reintentando…",
     "downloadCompleted": "Paquete del Agent descargado",
     "packageDownloadInterrupted": "El paquete de actualización no se pudo descargar por completo. Compruebe la conexión de red del host y vuelva a intentar la actualización. El Agent actual sigue instalado.",
+    "progressTimeout": "Se agotó el tiempo de espera para recibir el progreso de la actualización. Vuelva a intentar la actualización.",
     "downloadedAmount": "{amount} descargados",
     "elapsed": "Transcurrido {duration}",
     "attempt": "Intento {attempt} de {max}",

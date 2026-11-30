@@ -199,11 +199,14 @@ export function useNodeLifecycleOps(options: {
     const name = item.name
     const ip = String(item.ipAddress || '').trim()
     const hasIp = ip.length > 0
-    const error = PACKAGE_DOWNLOAD_FAILURE_CODES.includes(
+    let error = PACKAGE_DOWNLOAD_FAILURE_CODES.includes(
       item.failureCode as (typeof PACKAGE_DOWNLOAD_FAILURE_CODES)[number],
     )
       ? t('nodeUpgradeProgress.packageDownloadInterrupted')
       : item.error || 'failed'
+    if (item.failureCode === 'AGENT_UPGRADE_PROGRESS_TIMEOUT') {
+      error = t('nodeUpgradeProgress.progressTimeout')
+    }
 
     if (item.kind === 'remove') {
       if (outcome === 'success') {

@@ -24,6 +24,7 @@ const i18n = createI18n({
         retryingDownload: 'The download was interrupted. Retrying…',
         downloadCompleted: 'Agent package downloaded',
         packageDownloadInterrupted: 'The upgrade package could not be downloaded completely. Check the host\'s network connection, then try the upgrade again. The existing Agent remains installed.',
+        progressTimeout: 'Timed out waiting for upgrade progress. Please retry the upgrade.',
         downloadedAmount: '{amount} downloaded',
         elapsed: 'Elapsed {duration}',
         attempt: 'Attempt {attempt} of {max}',
@@ -126,5 +127,32 @@ describe('NodeUpgradeProgress download details', () => {
     expect(wrapper.text()).toContain('The upgrade package could not be downloaded completely.')
     expect(wrapper.text()).toContain('The existing Agent remains installed.')
     expect(wrapper.text()).not.toContain('unexpected EOF')
+  })
+
+  it('shows retry guidance for a progress timeout without claiming a download failure', () => {
+    const wrapper = mount(NodeUpgradeProgress, {
+      props: {
+        lifecycle: {
+          ...lifecycle(null),
+          state: 'failed',
+          failure_code: 'AGENT_UPGRADE_PROGRESS_TIMEOUT',
+          error: 'watchdog timeout (no progress)',
+          timeline: [{
+            phase: 'failed',
+            label: 'Failed',
+            at: null,
+            status: 'failed',
+            error: 'watchdog timeout (no progress)',
+          }],
+        },
+      },
+      global: { plugins: [i18n] },
+    })
+
+    const message = 'Timed out waiting for upgrade progress. Please retry the upgrade.'
+    expect(wrapper.find('.node-upgrade-progress__step-error').text()).toBe(message)
+    expect(wrapper.find('.node-upgrade-progress__error').text()).toBe(message)
+    expect(wrapper.text()).not.toContain('watchdog')
+    expect(wrapper.text()).not.toContain('could not be downloaded')
   })
 })
