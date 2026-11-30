@@ -5007,6 +5007,7 @@
     "retryingDownload": "下载中断，正在重试…",
     "downloadCompleted": "Agent 包已下载",
     "packageDownloadInterrupted": "升级包未能完整下载。请检查主机网络连接后重试升级。现有 Agent 仍保持安装状态。",
+    "progressTimeout": "等待升级进度超时，请重试升级。",
     "downloadedAmount": "已下载 {amount}",
     "elapsed": "已用时 {duration}",
     "attempt": "第 {attempt} 次，共 {max} 次",

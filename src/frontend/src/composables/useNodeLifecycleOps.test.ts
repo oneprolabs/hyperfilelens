@@ -2,7 +2,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick } from 'vue'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { ElMessage } from 'element-plus'
 import { fetchLifecycleWatch, previewNodeOperationsBatch, startNodeOperationsBatch } from '../lib/nodeApi'
 import type { ApiNode } from '../types/node'
@@ -339,19 +339,66 @@ describe('useNodeLifecycleOps persisted queue', () => {
     window.sessionStorage.clear()
   })
 
-  function mountLifecycle() {
+  function mountLifecycle(
+    translate = (key: string, args?: Record<string, unknown>) =>
+      args?.error ? `${key}:${args.error}` : key,
+  ) {
     let lifecycle!: ReturnType<typeof useNodeLifecycleOps>
     const wrapper = mount(defineComponent({
       setup() {
         lifecycle = useNodeLifecycleOps({
           role: 'agent',
-          t: ((key: string) => key) as never,
+          t: translate as never,
         })
         return () => h('div')
       },
     }))
     return { lifecycle, wrapper }
   }
+
+  it('uses localized retry guidance when a polled upgrade times out', async () => {
+    window.sessionStorage.setItem('hfl-node-lifecycle-queue', JSON.stringify({
+      batchId: 'batch-timeout',
+      kind: 'upgrade',
+      role: 'agent',
+      scope: 'tenant',
+      maxConcurrent: 5,
+      savedAt: Date.now(),
+      running: [{ nodeId: 1, name: 'source-host', kind: 'upgrade', state: 'upgrading' }],
+      queued: [],
+    }))
+    vi.mocked(fetchLifecycleWatch).mockResolvedValue([{
+      id: 1,
+      status: 'upgrade_failed',
+      availability: 'online',
+      routable: true,
+      version: '0.3.16',
+      lifecycle: {
+        kind: 'upgrade',
+        state: 'failed',
+        failure_code: 'AGENT_UPGRADE_PROGRESS_TIMEOUT',
+        error: 'watchdog timeout (no progress)',
+      },
+    }])
+    const errorMessage = vi.spyOn(ElMessage, 'error').mockImplementation(() => undefined as never)
+    const { lifecycle, wrapper } = mountLifecycle()
+
+    try {
+      lifecycle.restorePersisted()
+      await flushPromises()
+
+      expect(lifecycle.failed.value).toEqual([
+        expect.objectContaining({ failureCode: 'AGENT_UPGRADE_PROGRESS_TIMEOUT' }),
+      ])
+      expect(errorMessage).toHaveBeenCalledExactlyOnceWith(
+        'nodeLifecycle.upgradeFailedNoIp:nodeUpgradeProgress.progressTimeout',
+      )
+      expect(lifecycle.running.value).toEqual([])
+    } finally {
+      errorMessage.mockRestore()
+      wrapper.unmount()
+    }
+  })
 
   it('clears a restored restarting upgrade when the server reports completion', async () => {
     window.sessionStorage.setItem('hfl-node-lifecycle-queue', JSON.stringify({

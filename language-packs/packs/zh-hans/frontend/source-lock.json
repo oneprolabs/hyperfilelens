@@ -4782,6 +4782,7 @@
   "nodeUpgradeProgress.retryingDownload": "3b9baf148771ff7e527256dec731c82bec2713b756c38875cbf8a0e25e406a67",
   "nodeUpgradeProgress.downloadCompleted": "031d824e4902da4b22ea7e2304471546c9bcb9619459f71ff441c4952c539d9a",
   "nodeUpgradeProgress.packageDownloadInterrupted": "7f060b5ec4eda2742474836388e96b2f8cf54c6775ba19ebb532c4caada199b4",
+  "nodeUpgradeProgress.progressTimeout": "d22afca00aa0801df3537291689baa467f2408521da76a2847069811ca8596ff",
   "nodeUpgradeProgress.downloadedAmount": "ce31f736e14e1f6f64f3c02c2d8bc4f6341a0f79f91f922f1d182bcf9a5518c8",
   "nodeUpgradeProgress.elapsed": "3fc32b8fa3d95a4fb3f4346884d21bc23d59541e5665a6863f1d37d222a7c921",
   "nodeUpgradeProgress.attempt": "857bdfdf418c6bf501c61615988333c04146bf1caaa44c99d4133531720f9bc3",

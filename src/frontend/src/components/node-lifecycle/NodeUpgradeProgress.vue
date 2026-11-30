@@ -24,6 +24,9 @@ const timeline = computed(() => props.lifecycle?.timeline ?? [])
 const download = computed(() => props.lifecycle?.download ?? null)
 
 const userVisibleError = computed(() => {
+  if (props.lifecycle?.failure_code === 'AGENT_UPGRADE_PROGRESS_TIMEOUT') {
+    return t('nodeUpgradeProgress.progressTimeout')
+  }
   if (PACKAGE_DOWNLOAD_FAILURE_CODES.includes(
     props.lifecycle?.failure_code as (typeof PACKAGE_DOWNLOAD_FAILURE_CODES)[number],
   )) {

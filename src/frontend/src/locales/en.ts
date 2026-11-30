@@ -2832,6 +2832,7 @@ export const en = {
     retryingDownload: 'The download was interrupted. Retrying…',
     downloadCompleted: 'Agent package downloaded',
     packageDownloadInterrupted: 'The upgrade package could not be downloaded completely. Check the host\'s network connection, then try the upgrade again. The existing Agent remains installed.',
+    progressTimeout: 'Timed out waiting for upgrade progress. Please retry the upgrade.',
     downloadedAmount: '{amount} downloaded',
     elapsed: 'Elapsed {duration}',
     attempt: 'Attempt {attempt} of {max}',
