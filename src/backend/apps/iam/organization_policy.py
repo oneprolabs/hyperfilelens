@@ -20,6 +20,7 @@ SOURCE_PERMISSION_CAPABILITIES = {
 # the backend can enforce Personal Edition boundaries even when a stored Role
 # was created before the capability was introduced.
 PERMISSION_CAPABILITIES = {
+    "operations.proxy_host_monitoring": "proxy_hosts",
     "configuration.managed_storage": "managed_storage",
     "protection.object_storage_repositories": "object_storage",
     "protection.target_nas_repositories": "target_nas",

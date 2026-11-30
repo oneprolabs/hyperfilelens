@@ -115,7 +115,9 @@ _RESOURCES = (
         "Data Gateways",
         ("view", "manage", "upgrade", "use", "delete"),
     ),
-    ("operations", "host_monitoring", "Host Monitoring", ("view",)),
+    ("operations", "source_host_monitoring", "Source Host Monitoring", ("view",)),
+    ("operations", "proxy_host_monitoring", "Proxy Host Monitoring", ("view",)),
+    ("operations", "data_gateway_monitoring", "Data Gateway Monitoring", ("view",)),
     ("operations", "tasks", "Tasks", ("view",)),
     ("operations", "events", "Events", ("view",)),
     ("operations", "alerts", "Alerts", ("view", "acknowledge", "resolve")),
@@ -254,6 +256,11 @@ NODE_PERMISSION_PREFIXES = {
     "proxy": "protection.proxy_hosts",
     "gateway": "insights.private_data_gateways",
 }
+NODE_MONITOR_PERMISSIONS = {
+    "agent": "operations.source_host_monitoring.view",
+    "proxy": "operations.proxy_host_monitoring.view",
+    "gateway": "operations.data_gateway_monitoring.view",
+}
 REPOSITORY_PERMISSION_PREFIXES = {
     "s3": "protection.object_storage_repositories",
     "nas": "protection.target_nas_repositories",
@@ -301,6 +308,12 @@ ORG_CALL_ALIASES = {
 
 def resource_action_permission(kind: str, action: str, obj=None) -> str | None:
     """Resolve endpoint intents to one resource-specific action, not a union."""
+    if action == "monitor.view":
+        if kind == "node":
+            return NODE_MONITOR_PERMISSIONS.get(getattr(obj, "role", ""))
+        # Repository metrics follow repository read authorization, not a
+        # permission for an unrelated Node subtype.
+        return resource_permission(kind, "view", obj) if kind == "repository" else None
     if action in PERMISSIONS:
         return action
     if action.startswith("resource."):

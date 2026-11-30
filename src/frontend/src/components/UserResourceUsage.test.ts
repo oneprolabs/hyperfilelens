@@ -47,6 +47,51 @@ beforeEach(() => {
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()) })
 
 describe('organization-user resource usage', () => {
+  it.each(['personal_default', 'personal_unconfigured'] as const)(
+    'explains repository metadata only on Personal Edition backup storage with %s limits',
+    async limitSource => {
+      const data = payload()
+      for (const item of data.items) {
+        if (PERSONAL_USER_QUOTA_METERS.some(key => key === item.key)) {
+          Object.assign(item, {
+            limit: limitSource === 'personal_default' ? 5 * 1024 ** 3 : null,
+            limit_source: limitSource,
+          })
+        }
+      }
+      mocks.api.mockResolvedValue(data)
+      const wrapper = render()
+      await flushPromises()
+      const card = wrapper.get('[data-meter="max_storage_bytes"]')
+      expect(card.get('.user-resource-usage__hint').text()).toBe(en.accountUsage.storageMetadataHint)
+      expect(card.get('.user-resource-usage__value').text()).toBe('< 1 MB')
+      expect(wrapper.findAll('.user-resource-usage__hint')).toHaveLength(1)
+      expect(card.get('.user-resource-usage__hint').attributes('title')).toBeUndefined()
+    },
+  )
+
+  it('does not add metadata guidance to standard organization usage', async () => {
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.text()).not.toContain(en.accountUsage.storageMetadataHint)
+    expect(wrapper.get('[data-meter="max_storage_bytes"] .user-resource-usage__value').text()).toBe('< 1 MB')
+  })
+
+  it('keeps unknown personal storage usage unknown while explaining its measurement scope', async () => {
+    const data = payload()
+    Object.assign(data.items.find(item => item.key === 'max_storage_bytes')!, {
+      used: null, known_used: 0, status: 'unknown', reason: 'storage_attribution',
+      limit: 5 * 1024 ** 3, limit_source: 'personal_default',
+    })
+    mocks.api.mockResolvedValue(data)
+    const wrapper = render()
+    await flushPromises()
+    const card = wrapper.get('[data-meter="max_storage_bytes"]')
+    expect(card.get('.user-resource-usage__value').text()).toBe('—')
+    expect(card.find('[role="progressbar"]').exists()).toBe(false)
+    expect(card.get('.user-resource-usage__hint').text()).toBe(en.accountUsage.storageMetadataHint)
+  })
+
   it.each([undefined, 19])('shows actual usage with unconfigured limits for self/member %s', async userId => {
     const data = payload(userId ?? 7)
     data.items.forEach(item => {

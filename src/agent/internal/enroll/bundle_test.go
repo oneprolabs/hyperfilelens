@@ -24,6 +24,25 @@ func TestExtractLogDetailRemovesProgressMarker(t *testing.T) {
 	}
 }
 
+func TestExtractLogDetailPrefersFailuresOverCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name, output, want string
+	}{
+		{"cleanup after failure", "[FAIL] Local health verification failed.\n[ OK  ] removed /tmp/upgrade\n", "Local health verification failed."},
+		{"rollback failure", "[FAIL] Startup failed.\n[FAIL] Previous installation could not be verified.\n[ OK ] removed /tmp/upgrade\n", "Previous installation could not be verified."},
+		{"warning", "[WARN ] Readiness identity did not match.\n[ OK ] removed /tmp/upgrade\n", "Readiness identity did not match."},
+		{"plain stderr", "[WARN] Retrying.\nerror: process does not exist\n[ OK ] removed /tmp/upgrade\n", "error: process does not exist"},
+		{"only success", "[INFO ] Starting.\n[....] Waiting.\n[ OK ] removed /tmp/upgrade\n[SKIP] Nothing to do.\n", ""},
+		{"plain fallback", "visible output\ninstall detail\n", "install detail"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := extractLogDetail(tc.output); got != tc.want {
+				t.Fatalf("detail = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRunStreamingCommandReturnsSuccess(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command("sh", "-c", "printf 'streamed success\\n'")

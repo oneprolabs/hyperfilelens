@@ -87,7 +87,7 @@ class AttentionView(APIView):
             streams.append((qs.count(), [{"id": f"alert-{row.id}", "kind": "alert", "title": row.title, "detail": row.message, "occurred_at": _iso(row.last_triggered_at or row.created_at), "to": "/ops/alerts"} for row in qs[:end]]))
         if not kind or kind == "node":
             qs = Node.objects.filter(organization_id=org.id, availability=Node.Availability.OFFLINE).order_by("-availability_updated_at", "-id")
-            qs = filter_resource_queryset(request, qs, "node", action="operations.host_monitoring.view")
+            qs = filter_resource_queryset(request, qs, "node", action="monitor.view")
             streams.append((qs.count(), [{"id": f"node-{row.id}", "kind": "node", "title": f"Offline node: {row.name}", "detail": row.role, "occurred_at": _iso(row.availability_updated_at), "to": "/node/agents"} for row in qs[:end]]))
         if not kind or kind == "source":
             qs = SourceResource.objects.filter(organization_id=org.id, status=ResourceStatus.ERROR).order_by("-updated_at", "-id")

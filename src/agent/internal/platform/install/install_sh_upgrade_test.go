@@ -98,6 +98,132 @@ upgrade_health_check "$ROOT" test 1
 	}
 }
 
+func TestUpgradeHealthRetainsFailureWithoutLoggingEachPoll(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, want string
+		success          bool
+	}{
+		{"readiness mismatch", "readiness", "Agent readiness belongs to a different process instance", false},
+		{"empty readiness error", "empty", "local readiness validation failed", false},
+		{"inactive service", "inactive", "service is not running or has no valid main PID", false},
+		{"different executable", "executable", "service executable does not match the installed binary", false},
+		{"unstable process", "unstable", "service process identity did not remain stable", false},
+		{"startup eventually ready", "recover", "local health check passed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			stub := `#!/usr/bin/env bash
+case "$1" in
+version) echo 'hyperfilelens-agent test (abcdef)' ;;
+help) echo 'lifecycle ready' ;;
+lifecycle)
+ case "$MODE" in
+ readiness) echo 'error: Agent readiness belongs to a different process instance' >&2; exit 2 ;;
+ empty) exit 2 ;;
+ recover) if [[ ! -f "$ROOT/ready" ]]; then echo 'error: readiness not yet published' >&2; exit 2; fi ;;
+ esac ;;
+*) exit 99 ;;
+esac
+`
+			if err := os.WriteFile(filepath.Join(root, "hfl-agent"), []byte(stub), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "MANIFEST.json"), []byte(`{"agent_commit":"abcdef"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			script := shellFunction(t, readPackagingInstallShell(t), "upgrade_health_check") + `
+agent_manages_service() { return 0; }
+agent_uses_launchd() { return 1; }
+hfl_systemctl() {
+ [[ "$MODE" != inactive ]] || return 3
+ if [[ "$1" == show ]]; then echo MainPID=42; fi
+}
+uname() { echo Linux; }
+run_as_upgrade_account() {
+ if [[ "$1" == test ]]; then [[ "$MODE" != executable ]]; else "$@"; fi
+}
+process_start_marker() {
+ if [[ "$MODE" == unstable ]]; then printf '%s' "$elapsed"; else echo fixture-start; fi
+}
+sleep() { touch "$ROOT/ready"; }
+log_ok() { echo "OK: $1"; }
+log_warn() { echo "WARN: $1"; }
+verify_upgrade_database_offline() { echo UNEXPECTED_DATABASE_PROBE; return 1; }
+upgrade_health_check "$ROOT" test 1
+`
+			cmd := exec.Command("bash", "-c", "set -Eeuo pipefail\n"+script)
+			cmd.Env = append(os.Environ(), "ROOT="+root, "MODE="+tc.mode, "INSTALL_DIR="+root,
+				"MANIFEST_FILE="+filepath.Join(root, "MANIFEST.json"), "HFL_UPGRADE_HEALTH_SECONDS=2")
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tc.success || !strings.Contains(string(out), tc.want) {
+				t.Fatalf("health result: %s, %v; want success=%t, %q", out, err, tc.success, tc.want)
+			}
+			if tc.success {
+				if strings.Contains(string(out), "WARN:") {
+					t.Fatalf("transient readiness error leaked: %s", out)
+				}
+			} else if strings.Count(string(out), "WARN:") != 1 {
+				t.Fatalf("expected one final diagnostic, not per-poll logs: %s", out)
+			}
+			if strings.Contains(string(out), "UNEXPECTED_DATABASE_PROBE") {
+				t.Fatalf("health check opened database: %s", out)
+			}
+		})
+	}
+}
+
+func TestStagedStartOnlyClaimsVerifiedRollbackAfterSuccess(t *testing.T) {
+	for _, outcome := range []string{"verified", "pending", "failed"} {
+		t.Run(outcome, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, "upgrade-state.json"), []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			script := shellFunction(t, readPackagingInstallShell(t), "cmd_start") + `
+require_root() { :; }
+require_agent_installed() { :; }
+resolve_data_dir() { echo "$ROOT"; }
+agent_lifecycle_dir() { echo "$ROOT"; }
+upgrade_state_value() { echo awaiting_restart; }
+resolve_installed_upgrade_account() { :; }
+acquire_lifecycle_lock() { :; }
+release_lifecycle_lock() { :; }
+create_upgrade_workspace() { echo "$ROOT/workspace"; }
+cleanup_upgrade_workspace() { echo "[ OK ] removed $1"; }
+recover_interrupted_upgrade() { UPGRADE_CURRENT_PHASE=awaiting_restart; return 2; }
+prepare_upgrade_rollback() { :; }
+write_upgrade_state() { :; }
+start_service_only() { :; }
+upgrade_health_check() { return 1; }
+upgrade_rollback_on_error() {
+ case "$OUTCOME" in
+ verified) return 1 ;;
+ pending) log_fail "The previous installation was restored but could not be verified." 70 ;;
+ failed) log_fail "Rollback failed; recovery materials were retained." 70 ;;
+ esac
+}
+log_step() { :; }
+log_fail() { echo "[FAIL] $1"; exit "$2"; }
+UPGRADE_PREVIOUS_VERSION=old
+UPGRADE_TARGET_VERSION=new
+cmd_start
+`
+			cmd := exec.Command("bash", "-c", "set -Eeuo pipefail\n"+script)
+			cmd.Env = append(os.Environ(), "ROOT="+root, "OUTCOME="+outcome)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("startup failure returned success: %s", out)
+			}
+			if strings.Contains(string(out), "restored and verified") != (outcome == "verified") {
+				t.Fatalf("incorrect rollback claim (%s): %s", outcome, out)
+			}
+			if !strings.Contains(string(out), "[FAIL]") || !strings.Contains(string(out), "[ OK ] removed") {
+				t.Fatalf("fixture did not exercise failure followed by cleanup: %s", out)
+			}
+		})
+	}
+}
+
 func TestInstallerCapturesOldRunnerFailureBeforeDeletingHelper(t *testing.T) {
 	body := readPackagingInstallShell(t)
 	start := strings.Index(body, "cmd_upgrade() {")

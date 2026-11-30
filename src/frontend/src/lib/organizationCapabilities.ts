@@ -18,6 +18,7 @@ export function sourcePermissionCapability(permission: string): OrganizationCapa
   const capabilities: Record<string, OrganizationCapability> = {
     'protection.source_nas': 'source_nas',
     'protection.proxy_hosts': 'proxy_hosts',
+    'operations.proxy_host_monitoring': 'proxy_hosts',
     'protection.tags': 'source_tags',
   }
   return capabilities[prefix]

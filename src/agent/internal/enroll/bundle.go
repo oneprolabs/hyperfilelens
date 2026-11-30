@@ -207,24 +207,43 @@ func commandError(action string, err error, out []byte) error {
 
 func extractLogDetail(out string) string {
 	lines := strings.Split(out, "\n")
+	fallback, warning := "", ""
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(lines[i])
 		if line == "" {
 			continue
 		}
-		// Installer progress lines use markers such as "[FAIL] message".
-		// Keep the actual diagnostic while avoiding a nested marker in the
-		// parent HFL-INSTALL error summary.
+		// Prefer an explicit failure over later rollback/cleanup progress.
+		// With no failure marker, retain a warning or a plain stderr detail,
+		// but never describe an OK/INFO/STEP/SKIP line as the error.
 		if strings.HasPrefix(line, "[") {
 			if end := strings.IndexByte(line, ']'); end >= 0 {
-				if detail := strings.TrimSpace(line[end+1:]); detail != "" {
-					return detail
+				level := strings.TrimSpace(line[1:end])
+				detail := strings.TrimSpace(line[end+1:])
+				switch level {
+				case "FAIL", "ERROR":
+					if detail != "" {
+						return detail
+					}
+					continue
+				case "WARN":
+					if warning == "" {
+						warning = detail
+					}
+					continue
+				case "OK", "INFO", "STEP", "....", "SKIP":
+					continue
 				}
 			}
 		}
-		return line
+		if fallback == "" {
+			fallback = line
+		}
 	}
-	return ""
+	if fallback != "" {
+		return fallback
+	}
+	return warning
 }
 
 func agentInstallLogPath() string {

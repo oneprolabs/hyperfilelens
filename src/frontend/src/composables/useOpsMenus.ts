@@ -4,7 +4,7 @@ import { AlertTriangle, BellRing, FileText, History, ListTodo, Logs, Radio } fro
 import type { MenuItem } from '../components/ModulePage.vue'
 import { useTenantPermissions } from './useTenantPermissions'
 import { tenantOpsObserveMenus } from '@ext/platform/ops/menus'
-import { operationsPages } from '../lib/operationsAccess'
+import { operationsPageAllowed, operationsPages } from '../lib/operationsAccess'
 
 export function useOpsMenus() {
   const { t } = useI18n()
@@ -39,7 +39,7 @@ export function useOpsMenus() {
     return menus.map((section) => ({
       ...section, children: section.children?.filter((item) => {
         const page = operationsPages.find(page => page.path === item.to)
-        return page && has(page.permission)
+        return page && operationsPageAllowed(page, has)
       }),
     })).filter((section) => section.children?.length)
   })

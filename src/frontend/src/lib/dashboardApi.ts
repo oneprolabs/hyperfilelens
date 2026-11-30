@@ -41,6 +41,7 @@ export type StoragePoolSummary = {
 export type RepoUsageRow = {
   id: number
   name: string
+  isManaged: boolean
   health: string
   status: string
   usedBytes: number
@@ -427,6 +428,7 @@ function repositoryUsageRows(repos: ApiRepository[]): RepoUsageRow[] {
       return {
         id: Number(r.id) || 0,
         name: r.name || '—',
+        isManaged: r.repo_type === 's3' && r.config?.credential_mode === 'repository_temporary_identity_v1',
         health: r.health || '',
         status: r.status || '',
         usedBytes,

@@ -9,6 +9,7 @@ from apps.iam.permissions_org import IsOrgAuthorizedMember
 from apps.iam.resource_access import assert_resource_access
 from apps.monitor.models import ResourceMetric
 from apps.monitor.services.internal.time_range import resolve_time_range
+from apps.node.models import Node
 
 
 class ResourceMonitorView(APIView):
@@ -39,7 +40,14 @@ class ResourceMonitorView(APIView):
             or not 0 < int(resource_id) <= 2**63 - 1
         ):
             return Response({"error": "Unsupported resource reference"}, status=400)
-        assert_resource_access(request, kind, int(resource_id), action="operations.host_monitoring.view")
+        assert_resource_access(request, kind, int(resource_id), action="monitor.view")
+        if kind == "node" and resource_type != "node":
+            role = resource_type.removeprefix("node_")
+            if not Node.objects.filter(
+                pk=int(resource_id), organization_id=org.pk, role=role,
+                is_deleted=False,
+            ).exists():
+                return Response({"error": "Resource type does not match node role"}, status=400)
 
         since, until, error = resolve_time_range(
             hours_raw=request.query_params.get("hours"),

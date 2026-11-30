@@ -88,6 +88,16 @@ class AuthzProvider(Protocol):
         """
         ...
 
+    def monitorable_resource_refs(
+        self, org_key: str, refs: Sequence[tuple[str, int]],
+    ) -> set[tuple[str, int]]:
+        """Optional live monitoring/product fence, NOT a user authorization grant.
+
+        Host applies this only after establishing tenant-bound read-only support
+        authority. Missing adapters deny monitoring for support sessions.
+        """
+        ...
+
     def can_evaluate_alert_target(
         self, policy: Any, resource_type: str, resource_id: Any, *,
         audit_log_id: int | None = None,

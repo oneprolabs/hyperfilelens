@@ -60,7 +60,7 @@ describe('Operations navigation', () => {
 
   it('does not advertise an unavailable Enterprise monitoring route', () => {
     monitorAvailable.value = false
-    organization.value = ['operations.host_monitoring.view']
+    organization.value = ['operations.source_host_monitoring.view']
     const { primary, sidebar, wrapper } = navigation()
     expect(primary.items.value.some(item => item.to === '/ops')).toBe(false)
     expect(sidebar.value).toEqual([])

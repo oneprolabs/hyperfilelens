@@ -18,7 +18,7 @@ describe('Operations entry', () => {
 
   it.each([
     [[], '/'],
-    [['operations.host_monitoring.view'], '/ops/host-monitor'],
+    [['operations.source_host_monitoring.view'], '/ops/host-monitor'],
     [['operations.events.view'], '/ops/events'],
     [['operations.tasks.view'], '/ops/tasks'],
     [['operations.audit_logs.view'], '/ops/audit-logs'],
@@ -33,7 +33,7 @@ describe('Operations entry', () => {
       .toEqual({ path: '/ops/tasks', query: { org: 'tenant-a' } })
     expect(enterOperations({ query: { org: ['tenant-a'] } })).toEqual({ path: '/ops/tasks' })
     mocks.monitor = false
-    mocks.permissions = ['operations.host_monitoring.view', 'operations.events.view']
+    mocks.permissions = ['operations.source_host_monitoring.view', 'operations.events.view']
     expect(enterOperations()).toEqual({ path: '/ops/events' })
   })
 
