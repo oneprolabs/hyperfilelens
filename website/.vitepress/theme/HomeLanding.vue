@@ -6,7 +6,7 @@ import SiteFooter from './SiteFooter.vue'
 import HomeBlogSection from './HomeBlogSection.vue'
 import HomeSubscriptionPlans from './HomeSubscriptionPlans.vue'
 import { subscriptionPreviewEnabled, subscriptionPreviewCopy } from './subscriptionPreviewCopy'
-import { homeCopy } from './homeCopy'
+import { enterpriseContactHref, homeCopy } from './homeCopy'
 import { useSiteLocale } from './useSiteLocale'
 import { githubUrl, sourceLensUrl, useAppOrigin } from './useAppOrigin'
 
@@ -207,7 +207,7 @@ const cardAccents = ['violet', '', 'amber'] as const
               <h3>{{ copy.contact.enterprise.title }}</h3>
             </div>
             <p>{{ copy.contact.enterprise.body }}</p>
-            <a class="text-link" href="mailto:oneprolabs@oneprocloud.com">{{ copy.contact.enterprise.linkLabel }} <svg aria-hidden="true"><use href="#icon-arrow" /></svg></a>
+            <a class="text-link" :href="enterpriseContactHref">{{ copy.contact.enterprise.linkLabel }} <svg aria-hidden="true"><use href="#icon-arrow" /></svg></a>
           </article>
           <article>
             <div class="use-case-head">

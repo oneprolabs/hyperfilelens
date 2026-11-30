@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { publicPlans, planPrice, publicGatewayCapacityMb, yearlySavings } from '@hfl/subscription-preview-model'
-import type { HomeLocale } from './homeCopy'
+import { enterpriseContactHref, type HomeLocale } from './homeCopy'
 import { subscriptionPreviewCopy } from './subscriptionPreviewCopy'
 
 const props = defineProps<{ locale: HomeLocale }>()
@@ -90,6 +90,12 @@ function planActionLabel(plan: 'free' | 'plus' | 'pro' | 'max') {
         </a>
       </article>
     </div>
+    <p class="plan-enterprise">
+      <span>{{ copy.enterprisePrompt }}</span>
+      <a class="text-link" :href="enterpriseContactHref">
+        {{ copy.enterpriseAction }} <svg aria-hidden="true"><use href="#icon-arrow" /></svg>
+      </a>
+    </p>
     <p class="plan-note">{{ copy.note }}</p>
   </section>
 </template>
@@ -266,8 +272,32 @@ function planActionLabel(plan: 'free' | 'plus' | 'pro' | 'max') {
 }
 
 .plan-note {
-  margin-top: 18px;
+  margin-top: 8px;
   text-align: center;
+}
+
+.plan-enterprise {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 8px;
+  margin-block-start: 16px;
+  color: var(--hfl-muted);
+  font-size: 14px;
+  text-align: center;
+}
+
+.plan-enterprise .text-link {
+  min-height: 44px;
+  color: var(--hfl-blue-dark);
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
+
+.plan-enterprise .text-link:hover,
+.plan-enterprise .text-link:focus-visible {
+  text-decoration: underline;
 }
 
 @media (max-width: 960px) {

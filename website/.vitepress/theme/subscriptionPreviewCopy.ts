@@ -10,6 +10,7 @@ export const subscriptionPreviewCopy = {
     storage: 'backup storage capacity', tokens: 'AI Tokens per month', gateway: 'public gateway quota',
     hosts: 'host limit', download: 'download allowance',
     free: 'Free', plus: 'Plus', pro: 'Pro', max: 'Max', recommended: 'Recommended',
+    enterprisePrompt: 'Need a private deployment for your organization?', enterpriseAction: 'Ask About Enterprise',
     start: 'Start with Free', choose: 'Choose {plan}', viewCurrentPlan: 'View Current Plan', note: 'Prices are in USD and include applicable taxes. AI Token allowances reset monthly and do not roll over. Backup storage capacity applies to platform-managed repositories and does not reset monthly.',
   },
   zh: {
@@ -21,6 +22,7 @@ export const subscriptionPreviewCopy = {
     storage: '备份存储容量', tokens: '每月 AI Token 配额', gateway: '公共网关容量',
     hosts: '台主机上限', download: '下载流量额度',
     free: '免费版', plus: '进阶版', pro: '专业版', max: '旗舰版', recommended: '推荐',
+    enterprisePrompt: '需要企业私有化部署？', enterpriseAction: '咨询企业方案',
     start: '开始使用免费版', choose: '选择{plan}', viewCurrentPlan: '查看当前套餐', note: '美元计价，含适用税费。AI Token 配额每月重置，未用完不结转。备份存储容量用于平台托管的备份仓库，不按月重置。',
   },
   es: {
@@ -32,6 +34,7 @@ export const subscriptionPreviewCopy = {
     storage: 'de capacidad de almacenamiento de copias', tokens: 'tokens de IA al mes', gateway: 'de cuota de la puerta de enlace pública',
     hosts: 'como límite de equipos', download: 'de cuota de descarga',
     free: 'Gratuito', plus: 'Plus', pro: 'Pro', max: 'Max', recommended: 'Recomendado',
+    enterprisePrompt: '¿Tu organización necesita un despliegue privado?', enterpriseAction: 'Consultar opciones empresariales',
     start: 'Empezar gratis', choose: 'Elegir {plan}', viewCurrentPlan: 'Ver plan actual', note: 'Precios en USD con los impuestos aplicables incluidos. La cuota de IA se restablece cada mes y no se acumula. La capacidad de almacenamiento de copias se aplica a los repositorios gestionados por la plataforma y no se restablece cada mes.',
   },
 } as const
