@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import type { ComposerTranslation } from 'vue-i18n'
+import { createI18n, type ComposerTranslation } from 'vue-i18n'
+import { en } from '../locales/en'
+import zh from '../../../../language-packs/packs/zh-hans/frontend/messages.json'
+import es from '../../../../language-packs/packs/es/frontend/messages.json'
 
 import {
   backupTargetValidationFailureDetails,
@@ -33,6 +36,17 @@ const messages: Record<string, string> = {
   'protection.backupsPage.targetValidationNasRetryRemount': 'Retry to refresh the mount.',
   'protection.backupsPage.targetValidationNasOwnershipSummary': 'The NAS repository location is not ready.',
   'protection.backupsPage.targetValidationNasOwnershipRepair': 'Complete or repair repository initialization.',
+  'protection.backupsPage.targetValidationS3OwnershipTitle': 'S3 repository ownership could not be verified',
+  'protection.backupsPage.targetValidationS3OwnershipSummary': 'The S3 repository ownership record is missing.',
+  'protection.backupsPage.targetValidationS3OwnershipIssue': 'The HyperFileLens ownership marker for this S3 bucket and prefix is missing from object storage.',
+  'protection.backupsPage.targetValidationS3OwnershipReason': 'HyperFileLens uses this marker to prevent the repository from being connected to the wrong bucket or prefix.',
+  'protection.backupsPage.targetValidationS3OwnershipVerify': 'Verify that the bucket, prefix, endpoint, and credentials refer to the original repository.',
+  'protection.backupsPage.targetValidationS3OwnershipRepair': 'Ask your administrator to check object versions or backups. Retrying does not recreate the marker.',
+  'protection.backupsPage.targetValidationS3OwnershipDataRemoved': 'If data cannot be recovered, assign a new repository in an empty location.',
+  'protection.backupsPage.targetValidationS3OwnershipInvalidSummary': 'S3 repository ownership could not be verified.',
+  'protection.backupsPage.targetValidationS3OwnershipInvalidIssue': 'Verify the original location with an administrator.',
+  'protection.backupsPage.targetValidationOwnershipStep': 'Repository ownership verification',
+  'protection.backupsPage.targetValidationS3OwnershipDoNotModify': 'Do not manually create the marker or modify Kopia repository objects.',
   'protection.backupsPage.targetValidationSmbCharsetSummary': 'SMB UTF-8 support is unavailable on the host.',
   'protection.backupsPage.targetValidationSmbCharsetIssue': '{node} cannot mount this SMB share because {charset} requires the {module} kernel module, which is unavailable for the running kernel {kernel}.',
   'protection.backupsPage.targetValidationSmbCharsetReason': 'The host is missing the operating-system kernel module required to handle UTF-8 SMB filenames.',
@@ -329,6 +343,91 @@ describe('backup target validation failure details', () => {
       'Complete or repair repository initialization.',
       'Retry validation.',
     ])
+  })
+
+  it('explains a missing S3 ownership marker without NAS guidance', () => {
+    const result: BackupTargetValidationResult = {
+      key: 'host:agent:11',
+      status: 'failed',
+      code: 'REPOSITORY_OWNERSHIP_INVALID',
+      message: 'repository ownership marker is missing',
+      details: {
+        stage: 'repository_ownership',
+        repository_type: 's3',
+        ownership_error: 'marker_missing',
+        remediation: 'repair_repository_ownership',
+      },
+      task_id: 'ownership-task',
+      error_details: {
+        task_uuid: 'ownership-task',
+        failed_step: 'Agent operation',
+        cleanup_complete: false,
+        retained_resources: ['repository data'],
+        version: 1,
+        severity: 'error',
+        outcome: 'failed',
+        summary: 'NAS Agent operation failed.',
+        reasons: [{ code: 'REPOSITORY_OWNERSHIP_INVALID', detail: 'repository ownership marker is missing' }],
+        suggestions: [{ code: 'review_mount', detail: 'Check the NAS address and retry.' }],
+        error_code: 'REPOSITORY_OWNERSHIP_INVALID',
+      },
+    }
+
+    const details = backupTargetValidationFailureDetails({ result, sourceName: 'source-a', t })
+
+    expect(backupTargetValidationFailureSummary({ result, sourceName: 'source-a', t }))
+      .toBe('The S3 repository ownership record is missing.')
+    expect(details.title).toBe('S3 repository ownership could not be verified')
+    expect(details.issue).toContain('ownership marker')
+    expect(details.resolutions).toContain('Verify that the bucket, prefix, endpoint, and credentials refer to the original repository.')
+    expect(details.resolutions).toContain('Do not manually create the marker or modify Kopia repository objects.')
+    expect(details.taskUuid).toBe('ownership-task')
+    expect(details.failedStep).toBe('Repository ownership verification')
+    expect(details.cleanupResidue).toMatchObject({ hasResidue: true, retainedResources: ['repository data'] })
+    expect(details.rawDetail).toMatchObject({ agent_message: result.message, error_details: result.error_details })
+    expect(details.summary).not.toContain('NAS')
+    expect(details.resolutions.join(' ')).not.toContain('share permissions')
+  })
+
+  it.each(['marker_mismatch', 'nested_repository', 'ownership_invalid'])(
+    'does not claim a missing marker for %s', (reason) => {
+      const result: BackupTargetValidationResult = {
+        key: 's3', status: 'failed', code: 'REPOSITORY_OWNERSHIP_INVALID',
+        message: 'physical repository ownership belongs to another repository',
+        details: { repository_type: 's3', ownership_error: reason },
+      }
+      const details = backupTargetValidationFailureDetails({ result, sourceName: 'source-a', t })
+      expect(details.summary).toBe('S3 repository ownership could not be verified.')
+      expect(details.issue).not.toContain('missing')
+      expect(details.issue).not.toContain('NAS')
+    },
+  )
+
+  it.each(['en', 'zh-hans', 'es'] as const)('localizes S3 guidance in %s even with an English task contract', (locale) => {
+    const localized = createI18n({ legacy: false, locale, messages: { en, 'zh-hans': zh, es } })
+    const result: BackupTargetValidationResult = {
+      key: 's3', status: 'failed', code: 'REPOSITORY_OWNERSHIP_INVALID',
+      message: 'repository ownership marker is missing',
+      details: { repository_type: 's3', ownership_error: 'marker_missing' },
+      error_details: {
+        version: 1, task_uuid: 'task-id', severity: 'error', outcome: 'failed',
+        summary: 'NAS Agent operation failed.',
+        reasons: [{ code: 'REPOSITORY_OWNERSHIP_INVALID', detail: 'repository ownership marker is missing' }],
+        suggestions: [{ code: 'review_mount', detail: 'Check the NAS address and retry.' }],
+      },
+    }
+    const details = backupTargetValidationFailureDetails({ result, sourceName: 'NAS source', t: localized.global.t })
+    const visible = [details.title, details.summary, details.issue, ...details.reasons, ...details.resolutions].join(' ')
+    expect(visible).not.toContain('targetValidation')
+    expect(visible).not.toContain('NAS Agent operation')
+    expect(visible).not.toContain('repository ownership marker is missing')
+    expect(visible).not.toContain('Check the NAS address')
+    expect(details.resolutions).toHaveLength(5)
+    if (locale === 'zh-hans') {
+      expect(details.summary).toBe(zh.protection.backupsPage.targetValidationS3OwnershipSummary)
+      expect(visible).toContain(zh.protection.backupsPage.targetValidationS3OwnershipRepair)
+      expect(visible).toContain(zh.protection.backupsPage.targetValidationS3OwnershipDataRemoved)
+    }
   })
 
   it.each([

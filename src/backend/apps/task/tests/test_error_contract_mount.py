@@ -69,3 +69,30 @@ class NodeTaskErrorContractTests(SimpleTestCase):
         self.assertEqual(contract["outcome"], "partial")
         self.assertFalse(contract["cleanup_complete"])
         self.assertEqual(contract["retained_resources"], ["mount"])
+
+    def test_s3_repository_ownership_failure_does_not_use_nas_guidance(self):
+        task = SimpleNamespace(
+            id=uuid4(),
+            node_id=42,
+            kind="repo.status",
+            status="failed",
+            correlation_id="repository-9",
+            last_error="repository ownership marker is missing",
+            payload={"repository_id": 9},
+            result={
+                "repository_type": "s3",
+                "error_code": "REPOSITORY_OWNERSHIP_INVALID",
+            },
+        )
+
+        contract = node_task_error_contract(task)
+
+        self.assertEqual(
+            contract["summary"],
+            "S3 repository ownership could not be verified.",
+        )
+        self.assertEqual(
+            contract["suggestions"][0]["code"],
+            "review_repository_ownership",
+        )
+        self.assertNotIn("NAS address", str(contract))
