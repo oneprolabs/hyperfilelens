@@ -29,11 +29,17 @@ This guide is for Personal Edition operators. It requires Enterprise and the app
 
 ## Create and Authorize the Dedicated User
 
+::: warning Use the regular IAM user's own credentials
+Do not use a Service Account (derived access key) created on the **Access Keys** page, or temporary credentials. Even if those credentials can upload and download objects, they cannot call the AssumeRole API required by this integration. Create a regular user under **Identity → Users** and use that user's own username and secret; do not then generate a Service Account.
+:::
+
 1. Record the RustFS server version and configuration. Have the administrator confirm signed AssumeRole for **regular IAM users**, inline Policy support, session-token validation, and this guide's listing/version/multipart actions. An S3 upload alone does not establish compatibility.
 2. In RustFS Console **Identity → Policies**, create custom policy `hfl-managed-storage` with the next section's JSON. If labels differ, follow the installed version's IAM guide.
 3. Under **Identity → Users**, create enabled regular IAM user `hfl-sts-controller`, choose a strong secret, and attach that policy. Remove extra unrestricted groups or `readwrite` / `consoleAdmin` policies.
 4. Use the **regular user's own** access key (username) and secret for the connection. Do not generate a Service Account under **Access Keys** instead: service accounts and temporary identities cannot call AssumeRole.
 5. User policies and session policy jointly constrain temporary access. This integration does not need an AWS IAM role or a Role ARN. Do not add `admin:*`.
+
+The user must have at least one applicable user or group policy binding, and all bound policy names must resolve to valid policies. Under the current RustFS built-in IAM rules, a separate Allow for `sts:AssumeRole` is not required, but a matching explicit Deny rejects the request. Verify the behavior of the deployed version rather than adding administrator permissions to troubleshoot.
 
 Use the official [RustFS IAM workflow](https://docs.rustfs.com/en/security-compliance/iam/policies) or version-matched `rc admin`. RustFS and MinIO administrative commands and APIs are not interchangeable.
 
@@ -114,10 +120,19 @@ Select **RustFS**:
 | --- | --- |
 | Endpoint URL | Actual S3 API host and port, for example `rustfs.example.com:9000`; the TLS switch controls the scheme |
 | Region | Actual signing region. The field may be blank; the server uses `us-east-1` when no region is supplied. A selected custom catalog region is retained; match the actual server region |
-| Access Key / Secret Key | Dedicated regular user `hfl-sts-controller` access key and secret, not administrator/root or Service Account credentials |
+| Access Key / Secret Key | Access Key is the regular user's username, `hfl-sts-controller`; Secret Key is the secret set when creating that user, not administrator/root or Service Account keys |
 | S3 URL Style | Path Style, required by the current managed integration |
 | Use TLS (HTTPS) | On for production with trusted certificates; private HTTP only under the stated conditions |
 | Identity Service Endpoint / Role ARN | Not shown for this provider. The system issues credentials at the same service address; no AWS role is needed |
+
+For a regular RustFS user named `hfl-sts-controller`, the HyperFileLens field mapping is:
+
+```text
+Access Key = hfl-sts-controller
+Secret Key = the secret set when creating that regular user
+```
+
+Do not create a new derived access key for this mapping. Configure the secret securely in the connection form, never in documentation or tickets.
 
 ### Storage Configuration
 
@@ -147,9 +162,30 @@ To restore an existing Disabled connection, select it and use **More Actions →
 
 ## Troubleshooting
 
+### Temporary Credential Issuance Fails
+
+If the page shows the following generic error, or a RustFS hint containing `STS: AccessDenied`:
+
+```text
+Temporary credentials could not be issued.
+Check the signing credentials and IAM/STS configuration.
+```
+
+Check these items in order:
+
+1. Use the regular user's own credentials from **Identity → Users**, not a Service Account from **Access Keys**, root, or a temporary identity. Access Key must match the regular user's username; Secret Key must belong to that user.
+2. Confirm that the user is enabled, has at least one valid user/group policy binding, and all bound policies exist. Check for an explicit Deny of `sts:AssumeRole`. A `403 AccessDenied` alone does not prove that the key belongs to a Service Account.
+3. Verify that the deployed version supports this integration's signed AssumeRole, inline session policies, and tokens. Check the S3 API root endpoint and reverse proxy.
+
+Recognized errors include targeted checks. Use the **Request ID**, when shown, to correlate RustFS server logs. Unknown errors do not expose raw server messages. Never supply long-lived keys, temporary tokens, or complete signed requests for troubleshooting.
+
 | Symptom | Check |
 | --- | --- |
-| S3 reads work but issuance fails | Wrong identity type (root, service account, derived key, or temporary identity), missing policy binding, or incompatible signed AssumeRole support |
+| S3 reads work but issuance fails / STS: AccessDenied | Follow the identity, user-status, policy-binding, and explicit-Deny checks above; bucket access alone does not establish STS compatibility |
+| STS: InvalidAccessKeyId / SignatureDoesNotMatch | Regular user's username and matching secret, enabled status, signing region, and proxy behavior |
+| STS: RequestTimeTooSkewed / RequestExpired | Synchronize the Controller and RustFS server clocks |
+| STS: MalformedPolicyDocument / InvalidParameterValue | Deployed-version support for inline policies, S3 actions, and temporary-session duration |
+| STS connection, TLS, proxy, or timeout errors | Protocol, certificate trust chain, DNS, firewall, proxy, and NO_PROXY; broader permissions cannot fix connectivity |
 | HTML login page or 404 | Console address used instead of S3, wrong reverse-proxy backend, or a path prefix |
 | HTTP endpoint rejected | Unsupported hostname/address; prefer trusted HTTPS rather than disabling validation |
 | AccessDenied or signature failure | Bucket/prefix, signing region, clock skew, and proxy preservation of signed headers and Token |

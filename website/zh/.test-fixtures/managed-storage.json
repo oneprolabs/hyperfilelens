@@ -1,4 +1,7 @@
 {
+  "rustfsIdentityWarning": "使用普通 IAM 用户自身的凭证",
+  "rustfsSecretMapping": "Secret Key = 创建该普通用户时设置的 secret",
+  "rustfsAccessDeniedCaveat": "`403 AccessDenied` 本身不能证明一定使用了 Service Account",
   "operationsSection": "个人版运营",
   "enterprise": "企业版",
   "audience": "个人版普通用户",

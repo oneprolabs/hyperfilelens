@@ -102,6 +102,28 @@ test('self-hosted region guidance matches optional form input and server default
   assert.ok(docs.zh.index.includes(zhCopy.saveDoesNotProvePrivate))
 })
 
+test('RustFS highlights regular-user field mapping and actionable STS troubleshooting', () => {
+  for (const locale of ['en', 'zh']) {
+    const source = docs[locale].rustfs
+    assert.match(source, /::: warning /)
+    assert.match(source, /Access Key = hfl-sts-controller/)
+    assert.match(source, /Identity → Users/)
+    assert.match(source, /Access Keys/)
+    assert.match(source, /Temporary credentials could not be issued\./)
+    assert.match(source, /Check the signing credentials and IAM\/STS configuration\./)
+    for (const term of [
+      'STS: AccessDenied', 'SignatureDoesNotMatch', 'InvalidAccessKeyId',
+      'RequestTimeTooSkewed', 'MalformedPolicyDocument', 'Request ID', 'NO_PROXY',
+      'sts:AssumeRole', 'Deny',
+    ]) assert.ok(source.includes(term), `${locale}: ${term}`)
+  }
+  assert.ok(docs.zh.rustfs.includes(`::: warning ${zhCopy.rustfsIdentityWarning}`))
+  assert.ok(docs.zh.rustfs.includes(zhCopy.rustfsSecretMapping))
+  assert.ok(docs.zh.rustfs.includes(zhCopy.rustfsAccessDeniedCaveat))
+  assert.match(docs.en.rustfs, /Secret Key = the secret set when creating that regular user/)
+  assert.match(docs.en.rustfs, /A `403 AccessDenied` alone does not prove/)
+})
+
 test('cross-prefix isolation is tested with repository-scoped temporary credentials, not parent keys', () => {
   const en = docs.en.index
   const zh = docs.zh.index
