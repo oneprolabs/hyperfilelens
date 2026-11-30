@@ -36,7 +36,14 @@ func RestartInstalledService(ctx context.Context) error {
 func startUnixScript(ctx context.Context, command string) error {
 	script := filepath.Join(install.DefaultInstallDir(), "install.sh")
 	cmd := exec.CommandContext(ctx, script, command)
+	return runQuietServiceCommand(cmd)
+}
+
+func runQuietServiceCommand(cmd *exec.Cmd) error {
 	out, err := cmd.CombinedOutput()
+	// This command is intentionally quiet on the terminal, but its health and
+	// rollback diagnostics must reach the log referenced by commandError.
+	writeCommandLogOnly(string(out))
 	if err != nil {
 		return commandError("start service", err, out)
 	}

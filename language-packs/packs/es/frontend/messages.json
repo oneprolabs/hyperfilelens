@@ -415,6 +415,7 @@
     "runningTasksTitle": "Tareas en ejecución",
     "noRunningTasks": "No hay tareas en ejecución",
     "storageTitle": "Uso del repositorio",
+    "managedStorageUsageHint": "El uso de almacenamiento incluye los metadatos del repositorio. Los repositorios nuevos pueden ocupar una pequeña cantidad de espacio antes de la primera copia de seguridad.",
     "noRepos": "No hay repositorios configurados.",
     "quotaTitle": "Límites de recursos",
     "quotaAllUnlimited": "Todos los límites actuales de recursos son ilimitados.",
@@ -6080,7 +6081,6 @@
         "insights_chats_share": "Compartir preguntas y respuestas",
         "insights_chats_delete": "Eliminar Chats",
         "insights_usage_view": "Ver Uso de Insights",
-        "operations_host_monitoring_view": "Ver Monitorización de hosts",
         "operations_tasks_view": "Ver Tareas",
         "operations_events_view": "Ver Eventos",
         "operations_alerts_view": "Ver Alertas",
@@ -6097,7 +6097,10 @@
         "operations_audit_logs_view": "Ver Registros de auditoría",
         "configuration_managed_storage_view": "Ver almacenamiento gestionado",
         "configuration_managed_storage_manage": "Gestionar almacenamiento gestionado",
-        "configuration_managed_storage_delete": "Eliminar conexiones de almacenamiento gestionado"
+        "configuration_managed_storage_delete": "Eliminar conexiones de almacenamiento gestionado",
+        "operations_source_host_monitoring_view": "Ver monitoreo de hosts de origen",
+        "operations_proxy_host_monitoring_view": "Ver monitoreo de hosts proxy",
+        "operations_data_gateway_monitoring_view": "Ver monitoreo de puertas de enlace de datos"
       },
       "custom": "Personalizado",
       "create": "Añadir rol",
@@ -6278,7 +6281,6 @@
         "insights_chats_share": "Crear enlaces para que los miembros autorizados de la organización vean las preguntas y respuestas compartidas.",
         "insights_chats_delete": "Eliminar sesiones de chat sin eliminar los datos respaldados subyacentes.",
         "insights_usage_view": "Consultar el uso de Insights y la información de costes de preguntas y respuestas.",
-        "operations_host_monitoring_view": "Consultar el estado y las métricas de supervisión de los hosts.",
         "operations_tasks_view": "Consultar el estado, el progreso y los resultados de las tareas.",
         "operations_events_view": "Consultar eventos operativos de los recursos accesibles.",
         "operations_alerts_view": "Consultar los detalles y el estado de las alertas.",
@@ -6295,7 +6297,10 @@
         "operations_audit_logs_view": "Consultar entradas de auditoría de acciones y cambios de configuración.",
         "configuration_managed_storage_view": "Ver las conexiones de almacenamiento de objetos de la organización personal.",
         "configuration_managed_storage_manage": "Añadir y configurar conexiones de almacenamiento de objetos en la organización personal.",
-        "configuration_managed_storage_delete": "Eliminar la configuración de conexiones sin uso, sin eliminar sus contenedores."
+        "configuration_managed_storage_delete": "Eliminar la configuración de conexiones sin uso, sin eliminar sus contenedores.",
+        "operations_source_host_monitoring_view": "Ver el estado y las métricas de hosts de origen dentro del alcance de recursos asignado. No otorga acceso al monitoreo de hosts proxy ni de puertas de enlace de datos.",
+        "operations_proxy_host_monitoring_view": "Ver el estado y las métricas de hosts proxy dentro del alcance de recursos asignado. No otorga acceso al monitoreo de hosts de origen ni de puertas de enlace de datos.",
+        "operations_data_gateway_monitoring_view": "Ver el estado y las métricas de puertas de enlace de datos dentro del alcance de recursos asignado. Los permisos de uso y administración de puertas de enlace son independientes."
       },
       "general": "General",
       "selectAll": "Seleccionar todo",
@@ -10656,6 +10661,7 @@
     "denied": "No tienes permiso para consultar este uso de recursos.",
     "knownUsage": "Uso confirmado: {value}.",
     "limitNotConfigured": "Sin configurar",
+    "storageMetadataHint": "Incluye los metadatos del repositorio.",
     "limitsNotConfigured": "Los límites de usuario de Personal Edition no están configurados. Puedes consultar el uso, pero el nuevo consumo sigue restringido. Contacta con el administrador de la plataforma.",
     "reasons": {
       "storage_attribution": "Aún no es posible atribuir por completo el almacenamiento de copias de seguridad a cada usuario.",

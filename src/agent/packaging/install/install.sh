@@ -1642,12 +1642,14 @@ verify_upgrade_database_offline() {
 
 upgrade_health_check() {
 	local data_dir="$1" expected_version="$2" require_service="${3:-1}" expected_commit="" actual="" pid="" command="" stable=0 previous_pid="" elapsed=0 instance=""
+	local last_error="service is not running" readiness_error=""
 	local identity_re='^hyperfilelens-agent[[:space:]]+([^[:space:]]+)[[:space:]]+\(([^)]*)\)$'
 	expected_commit="$(grep -E '"agent_commit"[[:space:]]*:' "${MANIFEST_FILE}" 2>/dev/null | head -n1 | sed -n 's/.*"agent_commit"[[:space:]]*:[[:space:]]*"\([0-9A-Fa-f]*\)".*/\1/p')"
 	[[ -n "$expected_commit" ]] || { log_warn "local health check: target manifest has no agent_commit"; return 1; }
-	actual="$("${INSTALL_DIR}/hfl-agent" version 2>/dev/null)" || return 1
-	[[ "$actual" =~ $identity_re ]] || return 1
-	[[ "${BASH_REMATCH[1]#v}" == "${expected_version#v}" && "${BASH_REMATCH[2]}" == "$expected_commit" ]] || return 1
+	actual="$("${INSTALL_DIR}/hfl-agent" version 2>/dev/null)" || { log_warn "local health check: could not inspect the installed binary version"; return 1; }
+	[[ "$actual" =~ $identity_re ]] || { log_warn "local health check: installed binary returned an invalid version identity"; return 1; }
+	[[ "${BASH_REMATCH[1]#v}" == "${expected_version#v}" && "${BASH_REMATCH[2]}" == "$expected_commit" ]] \
+		|| { log_warn "local health check: installed binary does not match the expected version and commit"; return 1; }
 	if [[ "$require_service" -eq 0 ]] || ! agent_manages_service; then
 		verify_upgrade_database_offline "$data_dir"
 		return $?
@@ -1659,6 +1661,7 @@ upgrade_health_check() {
 	if "${INSTALL_DIR}/hfl-agent" help 2>/dev/null | grep -q 'lifecycle ready'; then modern=1; fi
 	while ((elapsed < timeout)); do
 		pid=""
+		last_error="service is not running or has no valid main PID"
 		if agent_uses_launchd; then
 			pid="$(launchctl print "${LAUNCHD_DOMAIN}/${LAUNCHD_LABEL}" 2>/dev/null | awk -F'= ' '/pid =/{print $2; exit}' | tr -d ' ;' || true)"
 		elif hfl_systemctl is-active hyperfilelens-agent.service >/dev/null 2>&1; then
@@ -1668,17 +1671,30 @@ upgrade_health_check() {
 			if [[ "$(uname -s)" == "Linux" ]]; then
 				# /proc reports the physical executable. Compare file identity so
 				# an aliased install root works without accepting a replaced inode.
-				run_as_upgrade_account test "/proc/${pid}/exe" -ef "${INSTALL_DIR}/hfl-agent" 2>/dev/null || pid=""
+				if ! run_as_upgrade_account test "/proc/${pid}/exe" -ef "${INSTALL_DIR}/hfl-agent" 2>/dev/null; then
+					last_error="service executable does not match the installed binary or could not be inspected"
+					pid=""
+				fi
 			else
 				command="$(ps -p "$pid" -o command= 2>/dev/null || true)"
-				[[ "$command" == *"${INSTALL_DIR}/hfl-agent"* ]] || pid=""
+				if [[ "$command" != *"${INSTALL_DIR}/hfl-agent"* ]]; then
+					last_error="service command does not match the installed binary"
+					pid=""
+				fi
 			fi
 		else pid=""; fi
 		if [[ -n "$pid" && "$modern" -eq 1 ]]; then
-			run_as_upgrade_account "$verifier" lifecycle ready --data-dir "$data_dir" --pid "$pid" \
-				--version "${expected_version#v}" --commit "$expected_commit" >/dev/null 2>&1 || pid=""
+			if ! readiness_error="$(run_as_upgrade_account "$verifier" lifecycle ready --data-dir "$data_dir" --pid "$pid" \
+				--version "${expected_version#v}" --commit "$expected_commit" 2>&1)"; then
+				# Retain one bounded diagnostic, not a per-second error stream.
+				readiness_error="${readiness_error%%$'\n'*}"
+				last_error="${readiness_error:0:512}"
+				[[ -n "$last_error" ]] || last_error="local readiness validation failed"
+				pid=""
+			fi
 		fi
 		if [[ -n "$pid" ]]; then
+			last_error="service process identity did not remain stable for the required observation period"
 			instance="$(process_start_marker "$pid")"
 			if [[ -n "$instance" && "${pid}:${instance}" == "$previous_pid" ]]; then stable=$((stable + 1)); else stable=0; fi
 			if ((stable >= seconds)); then
@@ -1691,7 +1707,7 @@ upgrade_health_check() {
 		elapsed=$((elapsed + 1))
 	done
 	[[ -n "${HFL_UPGRADE_ERROR_CODE:-}" ]] || HFL_UPGRADE_ERROR_CODE="AGENT_UPGRADE_STARTUP_FAILED"
-	log_warn "local health check: service readiness or stable process identity timed out"
+	log_warn "local health check: service readiness or stable process identity timed out; last check: ${last_error}"
 	return 1
 }
 
@@ -3580,7 +3596,7 @@ cmd_start() {
 		write_upgrade_state "${data_dir}" "service_started"
 		if ! upgrade_health_check "${data_dir}" "${UPGRADE_TARGET_VERSION}"; then
 			if upgrade_rollback_on_error 1; then :; fi
-			log_fail "The staged Agent failed local health verification; the previous version was restored." 1
+			log_fail "The updated service failed local health verification; the previous version was restored and verified. Review the installation log for the cause before retrying." 1
 		fi
 		UPGRADE_TRANSACTION_ACTIVE=0
 		trap - ERR

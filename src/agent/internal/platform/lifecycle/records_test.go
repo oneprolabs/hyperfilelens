@@ -24,7 +24,11 @@ func TestReadinessBindsLiveProcessAndBuild(t *testing.T) {
 	if err := Read(root, readyFile, &r); err != nil {
 		t.Fatal(err)
 	}
-	r.ProcessStart--
+	if r.Version == 2 {
+		r.StartTicks--
+	} else {
+		r.ProcessStart--
+	}
 	if err := Write(root, readyFile, r); err != nil {
 		t.Fatal(err)
 	}

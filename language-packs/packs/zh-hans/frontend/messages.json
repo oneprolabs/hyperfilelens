@@ -415,6 +415,7 @@
     "runningTasksTitle": "运行中任务",
     "noRunningTasks": "当前无运行中任务",
     "storageTitle": "存储仓库占用",
+    "managedStorageUsageHint": "存储用量包含仓库元数据。新仓库在首次备份前也可能占用少量空间。",
     "noRepos": "暂无存储仓库",
     "quotaTitle": "资源限制",
     "quotaAllUnlimited": "当前资源均不设上限。",
@@ -6080,7 +6081,6 @@
         "insights_chats_share": "分享问答",
         "insights_chats_delete": "删除会话",
         "insights_usage_view": "查看智能洞察用量",
-        "operations_host_monitoring_view": "查看主机监控",
         "operations_tasks_view": "查看任务",
         "operations_events_view": "查看事件",
         "operations_alerts_view": "查看告警",
@@ -6097,7 +6097,10 @@
         "operations_audit_logs_view": "查看审计日志",
         "configuration_managed_storage_view": "查看托管存储",
         "configuration_managed_storage_manage": "管理托管存储",
-        "configuration_managed_storage_delete": "删除托管存储连接"
+        "configuration_managed_storage_delete": "删除托管存储连接",
+        "operations_source_host_monitoring_view": "查看源主机监控",
+        "operations_proxy_host_monitoring_view": "查看代理主机监控",
+        "operations_data_gateway_monitoring_view": "查看数据网关监控"
       },
       "custom": "自定义",
       "create": "添加角色",
@@ -6278,7 +6281,6 @@
         "insights_chats_share": "创建问答分享链接，供已获授权的组织成员查看。",
         "insights_chats_delete": "删除 Chat 会话，不会删除其使用的备份数据。",
         "insights_usage_view": "查看洞察用量和问答费用信息。",
-        "operations_host_monitoring_view": "查看主机状态和监控指标。",
         "operations_tasks_view": "查看任务状态、进度和结果。",
         "operations_events_view": "查看已获授权资源的运行事件。",
         "operations_alerts_view": "查看告警详情和状态。",
@@ -6295,7 +6297,10 @@
         "operations_audit_logs_view": "查看操作和配置变更的审计记录。",
         "configuration_managed_storage_view": "查看个人版组织中的对象存储连接。",
         "configuration_managed_storage_manage": "添加和配置个人版组织中的对象存储连接。",
-        "configuration_managed_storage_delete": "删除未使用的对象存储连接配置，不删除存储桶。"
+        "configuration_managed_storage_delete": "删除未使用的对象存储连接配置，不删除存储桶。",
+        "operations_source_host_monitoring_view": "查看授权资源范围内源主机的状态和指标，不包含代理主机或数据网关监控权限。",
+        "operations_proxy_host_monitoring_view": "查看授权资源范围内代理主机的状态和指标，不包含源主机或数据网关监控权限。",
+        "operations_data_gateway_monitoring_view": "查看授权资源范围内数据网关的状态和指标。网关使用和管理权限需单独授予。"
       },
       "general": "常规",
       "selectAll": "全选",
@@ -10656,6 +10661,7 @@
     "denied": "你没有查看此资源用量的权限。",
     "knownUsage": "已确认用量：{value}。",
     "limitNotConfigured": "未配置",
+    "storageMetadataHint": "包含仓库元数据。",
     "limitsNotConfigured": "个人版用户限额尚未配置。仍可查看用量，但新增消耗仍受限制。请联系平台管理员。",
     "reasons": {
       "storage_attribution": "备份存储用量尚无法完整归属到各个用户。",

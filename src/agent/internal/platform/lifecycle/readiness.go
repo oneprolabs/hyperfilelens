@@ -12,10 +12,14 @@ import (
 const readyFile = "runtime/lifecycle/ready.json"
 
 type Ready struct {
-	Version      int    `json:"schema_version"`
-	Root         string `json:"root"`
-	PID          int32  `json:"pid"`
-	ProcessStart int64  `json:"process_start"`
+	Version int    `json:"schema_version"`
+	Root    string `json:"root"`
+	PID     int32  `json:"pid"`
+	// Schema 1 uses epoch milliseconds. Linux schema 2 uses BootID and
+	// StartTicks instead; do not reinterpret this legacy field's units.
+	ProcessStart int64  `json:"process_start,omitempty"`
+	BootID       string `json:"boot_id,omitempty"`
+	StartTicks   uint64 `json:"process_start_ticks,omitempty"`
 	Binary       string `json:"binary"`
 	AgentVersion string `json:"agent_version"`
 	Commit       string `json:"commit"`
@@ -44,11 +48,11 @@ func Publish(ctx context.Context, root, version, commit string) error {
 		return err
 	}
 	pid := int32(os.Getpid())
-	start, binary, err := identity(ctx, pid)
-	if err != nil {
+	r := Ready{Root: root, PID: pid, AgentVersion: version, Commit: commit}
+	if err := populateReadinessIdentity(ctx, &r); err != nil {
 		return err
 	}
-	return Write(root, readyFile, Ready{1, root, pid, start, binary, version, commit})
+	return Write(root, readyFile, r)
 }
 
 // Check never opens SQLite or starts migration. A reused PID cannot validate a
@@ -62,10 +66,19 @@ func Check(ctx context.Context, root string, pid int32, version, commit string) 
 	if err := Read(root, readyFile, &r); err != nil {
 		return err
 	}
-	if r.Version != 1 || r.Root != root || r.PID != pid || r.AgentVersion != version || r.Commit != commit {
+	if r.Root != root || r.PID != pid || r.AgentVersion != version || r.Commit != commit {
 		return fmt.Errorf("Agent readiness identity does not match the requested service")
 	}
-	start, binary, err := identity(ctx, pid)
+	return checkReadinessIdentity(ctx, r)
+}
+
+// Legacy records retain their original strict check. Never infer a new-format
+// identity from a PID alone or rewrite a record on behalf of the running Agent.
+func checkLegacyReadinessIdentity(ctx context.Context, r Ready) error {
+	if r.Version != 1 {
+		return fmt.Errorf("unsupported Agent readiness schema")
+	}
+	start, binary, err := identity(ctx, r.PID)
 	if err != nil {
 		return err
 	}

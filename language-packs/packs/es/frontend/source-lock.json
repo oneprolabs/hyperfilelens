@@ -5969,7 +5969,6 @@
   "settings.rolesPage.permissionDescriptions.insights_chats_share": "d7e253902d180124356bd44a92ef81a159ac57a3df86b90e1003f06ed1a7203b",
   "settings.rolesPage.permissionDescriptions.insights_chats_delete": "5e832fa51f3737b5a74aefb91b1537614948d78830af49b14ebca042d46c9145",
   "settings.rolesPage.permissionDescriptions.insights_usage_view": "5a09e6ea71f7bdc6e190c368cce6c13c4f85d088a15182d0750e332d120d10b0",
-  "settings.rolesPage.permissionDescriptions.operations_host_monitoring_view": "4aab0571a61564bb49989b09d4a0c9aa64fc3105cc3b7295a584592cf50651a0",
   "settings.rolesPage.permissionDescriptions.operations_tasks_view": "08e91f046934aead08a0b6edbca1a3ed07c063eeebbbf9e8461404dde1108033",
   "settings.rolesPage.permissionDescriptions.operations_events_view": "88a792f080b1ae245e32c5aff1e3b54b9980819448ca55be411d5b80ca2f8783",
   "settings.rolesPage.permissionDescriptions.operations_alerts_view": "36efa7fc10a90e9da04f844113186317bd4906e71e949ce4cfcfd12ca97ea697",
@@ -6161,7 +6160,6 @@
   "settings.rolesPage.permissions.insights_chats_share": "6b069ba402d53fbc8205c27aba9b1e74a2380de9cdd15b247d5fe1459f7d78e4",
   "settings.rolesPage.permissions.insights_chats_delete": "e194f851422437ca775f4e951b4168f7f18267b1ca131c8501657a9fa62568b7",
   "settings.rolesPage.permissions.insights_usage_view": "18149cef586f6fd869bfeb4d838afe266f532764d3907257b2d8d6bcfac51426",
-  "settings.rolesPage.permissions.operations_host_monitoring_view": "f43f160ffdd72dce8d39d5cb691e2af62c6c53e6aae3a590119ceae37c63cc0e",
   "settings.rolesPage.permissions.operations_tasks_view": "6f6c050fbbf44fa82a6f8ded7511ff12cc50e899ec51f64ec65064ae4fb0f842",
   "settings.rolesPage.permissions.operations_events_view": "5b958727f0b78a96e0e74506811a9bcd46f23e6ba7269d01ffb211631722cc24",
   "settings.rolesPage.permissions.operations_alerts_view": "63f3506c03167109d9c55c050b96e1e6f1d9530a6f7e0830595c6de35af3f072",
@@ -10384,5 +10382,13 @@
   "protection.backupsPage.targetValidationS3OwnershipDataRemoved": "1800b82c7bbd8c72763eaf2266d4004d6bba3a1cf878ab8ec8b1525ce673fa95",
   "protection.backupsPage.targetValidationS3OwnershipInvalidSummary": "79acf0419569c0a4909ef1a08aae9f69c5d163a5a6aa54f248951e4a93910c3e",
   "protection.backupsPage.targetValidationS3OwnershipInvalidIssue": "f303637c8008e83d1405832629e8265c5a794c806d0809bcdc0d30dc2cee499f",
-  "protection.backupsPage.targetValidationOwnershipStep": "c61e62ec10f28cea58dcc7485c89a96d353b73713de3debd22cb8c6415f2665c"
+  "protection.backupsPage.targetValidationOwnershipStep": "c61e62ec10f28cea58dcc7485c89a96d353b73713de3debd22cb8c6415f2665c",
+  "accountUsage.storageMetadataHint": "25bd85a11770eccbd0a0344ed5f89ded759d2c29185f48d6e4e86ed5e505672a",
+  "dashboard.managedStorageUsageHint": "5f1012ebe3d1c58578eb23947194ab2d421d42d0d845a07b6f27a787345359d0",
+  "settings.rolesPage.permissionDescriptions.operations_data_gateway_monitoring_view": "c9772b22a1c57830f8ec81f6aa424f76f8a725ec6f2e103faf5411ecdde493dc",
+  "settings.rolesPage.permissionDescriptions.operations_proxy_host_monitoring_view": "a3ba0560bb44deef37497fdcfbb7b2d032c27b5205d06128bee5483656f416f5",
+  "settings.rolesPage.permissionDescriptions.operations_source_host_monitoring_view": "912d19540d3172848a72b1a4c9ba2d03c8020edc2f57cb58ef9934116f253ff6",
+  "settings.rolesPage.permissions.operations_data_gateway_monitoring_view": "d0c49e0d4e90ffc55129128335b1a7260506b095b255dbf227f6500c15ae7677",
+  "settings.rolesPage.permissions.operations_proxy_host_monitoring_view": "d85a045b27b9d251246e4492f34f879aae83c79487392e2b69445eece72c5123",
+  "settings.rolesPage.permissions.operations_source_host_monitoring_view": "e5bcf2b4a2e09d168bace9992aec50a2def6577a754d1e784b6490cd0682971a"
 }

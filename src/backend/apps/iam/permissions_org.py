@@ -190,9 +190,9 @@ class _RoleMixin:
                 ("configuration.groups.", "configuration.resources.view")
             ):
                 return resource_gate("resource_group", action)
-            if action and action.startswith(
+            if action == "monitor.view" or (action and action.startswith(
                 ("protection.", "insights.", "operations.")
-            ):
+            )):
                 return resource_gate(
                     getattr(view, "governance_resource_type", "backup_config"), action,
                 )

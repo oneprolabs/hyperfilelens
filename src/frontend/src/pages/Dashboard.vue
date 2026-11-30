@@ -1133,6 +1133,12 @@ onBeforeUnmount(() => {
                     </div>
                   </div>
                 </div>
+                <p
+                  v-if="visibleStorageRepos.some(repo => repo.isManaged)"
+                  class="storage-usage-hint"
+                >
+                  {{ t('dashboard.managedStorageUsageHint') }}
+                </p>
               </section>
 
               <section
@@ -2929,6 +2935,15 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+}
+
+.storage-usage-hint {
+  flex-shrink: 0;
+  margin: 0.625rem 0 0;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .storage-item {

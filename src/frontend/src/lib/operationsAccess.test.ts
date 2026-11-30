@@ -1,10 +1,26 @@
 import { describe, expect, it } from 'vitest'
 import { insightPermissionHints } from './insightAccess'
-import { operationsPages, operationsRouteRedirect, resolveOperationsEntry } from './operationsAccess'
+import { nodeMonitorPermissions, operationsPages, operationsRouteRedirect, resolveOperationsEntry } from './operationsAccess'
 
 const grants = (...permissions: string[]) => insightPermissionHints({ permissions }, true)
 
 describe('Operations navigation hints', () => {
+  it.each(Object.values(nodeMonitorPermissions))('accepts independent monitoring grant %s', permission => {
+    for (const has of [
+      grants(permission),
+      insightPermissionHints({ group_permissions: [permission] }, true),
+    ]) {
+      expect(resolveOperationsEntry(has, true)).toBe('/ops/host-monitor')
+      expect(operationsRouteRedirect({ path: '/ops/host-monitor' }, has, true)).toBeUndefined()
+    }
+  })
+
+  it('does not retain the removed monitoring umbrella as a hidden navigation fallback', () => {
+    const has = grants('operations.host_monitoring.view')
+    expect(resolveOperationsEntry(has, true)).toBe('/')
+    expect(operationsRouteRedirect({ path: '/ops/host-monitor' }, has, true)).toBe('/')
+  })
+
   it('does not expose Operations to a Configuration-only member', () => {
     const has = grants('configuration.roles.manage')
     expect(resolveOperationsEntry(has, true)).toBe('/')
@@ -24,10 +40,10 @@ describe('Operations navigation hints', () => {
   })
 
   it('does not select Enterprise monitoring when that route is unavailable', () => {
-    expect(resolveOperationsEntry(grants('operations.host_monitoring.view'))).toBe('/')
-    expect(resolveOperationsEntry(grants('operations.host_monitoring.view', 'operations.tasks.view')))
+    expect(resolveOperationsEntry(grants('operations.source_host_monitoring.view'))).toBe('/')
+    expect(resolveOperationsEntry(grants('operations.source_host_monitoring.view', 'operations.tasks.view')))
       .toBe('/ops/tasks')
-    expect(operationsRouteRedirect({ path: '/ops/host-monitor' }, grants('operations.host_monitoring.view')))
+    expect(operationsRouteRedirect({ path: '/ops/host-monitor' }, grants('operations.source_host_monitoring.view')))
       .toBe('/')
   })
 

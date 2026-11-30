@@ -62,6 +62,13 @@ def visible_resource_refs(
             in ("resources.view", "resource.view", "protection.view", "operations.view")
             or action.endswith(".view")
         ):
+            if action == "monitor.view":
+                # Support authority replaces tenant RBAC, not the product or
+                # live-resource boundary. Older adapters must fail closed.
+                monitorable = getattr(provider, "monitorable_resource_refs", None)
+                if not callable(monitorable):
+                    return set()
+                return set(normalized) & set(monitorable(org_key, normalized))
             return set(normalized)
         return set()
     from apps.iam.query_authorization import request_authorization

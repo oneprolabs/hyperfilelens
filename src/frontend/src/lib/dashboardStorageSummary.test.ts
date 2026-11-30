@@ -100,4 +100,34 @@ describe('dashboard storage capacity summary', () => {
     expect(summary.coveredRepoCount).toBe(0)
     expect(summary.capacityMode).toBe('unlimited')
   })
+
+  it('identifies managed repositories by their credential mode without changing usage', () => {
+    const [managed, ordinary] = topRepos([
+      {
+        id: 1,
+        name: 'managed',
+        repo_type: 's3',
+        config: { credential_mode: 'repository_temporary_identity_v1' },
+        estimated_usage_bytes: 13_867,
+      },
+      {
+        id: 2,
+        name: 'ordinary',
+        repo_type: 's3',
+        estimated_usage_bytes: 1_000,
+      },
+    ])
+
+    expect(managed).toMatchObject({ isManaged: true, usedBytes: 13_867 })
+    expect(ordinary).toMatchObject({ isManaged: false, usedBytes: 1_000 })
+  })
+
+  it.each([
+    { repo_type: 's3' },
+    { repo_type: 's3', config: { credential_mode: 'static' } },
+    { repo_type: 'nas', config: { credential_mode: 'repository_temporary_identity_v1' } },
+    { repo_type: 's3', name: 'Managed Storage' },
+  ])('does not infer managed storage from a name, provider or another repository type: %j', repository => {
+    expect(topRepos([repository])[0]?.isManaged).toBe(false)
+  })
 })
