@@ -29,11 +29,17 @@ description: 为 Personal Edition 配置 RustFS 普通用户、仓库前缀策�
 
 ## 创建专用用户并绑定策略
 
+::: warning 使用普通 IAM 用户自身的凭证
+不要使用 **Access Keys** 页面创建的 Service Account（派生访问密钥），也不要使用临时凭证。它们即使能够上传、下载文件，也不能调用本集成需要的 AssumeRole。请在 **Identity → Users** 创建普通用户，使用该用户自身的用户名和 secret；不要创建用户后又去生成 Service Account。
+:::
+
 1. 记录 RustFS 服务端版本和部署配置，由管理员确认支持**普通 IAM 用户签名的 AssumeRole**、内联 Policy、会话 Token 校验，以及本页列举／版本／Multipart 权限。不要仅凭 S3 上传成功判断托管兼容。
 2. 在 RustFS Console 的 **Identity → Policies** 创建自定义策略 `hfl-managed-storage`，粘贴下一节 JSON；若界面标签不同，按所部署版本的 IAM 文档操作。
 3. 在 **Identity → Users** 创建已启用的普通 IAM 用户 `hfl-sts-controller`，设置高强度 secret，并附加这个策略。确认没有额外的全权用户组或 `readwrite`、`consoleAdmin` 策略。
 4. 连接使用此**普通用户自身**的 access key（用户名）和 secret。不能使用 **Access Keys** 中创建的 Service Account 代替普通用户：官方说明 Service Account 和临时身份不能调用 AssumeRole。
 5. RustFS 采用用户策略与会话策略共同约束临时身份；本集成不要求创建 AWS IAM Role，也不需要填写 Role ARN。不要为此添加 `admin:*`。
+
+普通用户必须至少有一个适用的用户或用户组策略绑定，且所有绑定的策略名称都能解析到有效策略。按当前 RustFS 官方内置 IAM 规则，`sts:AssumeRole` 无需单独添加 Allow，但匹配的显式 Deny 会拒绝请求；应结合实际部署版本核对，不要通过添加管理员权限排错。
 
 存储端配置可使用 [RustFS Console / IAM 操作](https://docs.rustfs.com/en/security-compliance/iam/policies)或对应版本的 `rc admin`。RustFS 与 MinIO 的管理命令及 API 不能直接互换。
 
@@ -114,10 +120,19 @@ RustFS 当前集成以 `s3` 服务名进行 SigV4 签名，在同一个 S3 服�
 | --- | --- |
 | Endpoint URL | 实际 S3 API 主机与端口，例如 `rustfs.example.com:9000`；输入主机端口后通过 TLS 开关决定协议 |
 | Region | 实际签名 Region。字段可以留空，未提供时后端使用 `us-east-1`；选择目录中的自定义 Region 时保留所选值，须与服务端一致 |
-| Access Key / Secret Key | 专用普通用户 `hfl-sts-controller` 的 access key 和 secret，不是管理员／root 或 Service Account |
+| Access Key / Secret Key | Access Key 填普通用户的用户名 `hfl-sts-controller`；Secret Key 填创建该用户时设置的 secret，不是管理员／root 或 Service Account 的密钥 |
 | S3 URL Style | Path Style，当前托管集成固定使用该方式 |
 | Use TLS (HTTPS) | 生产开启，配置可信证书；内网 HTTP 只在上述受支持条件下使用 |
 | Identity Service Endpoint / Role ARN | 本类型不展示这两个输入框；系统用相同服务地址签发，无需配置 AWS IAM 角色 |
+
+例如，在 RustFS 创建普通用户 `hfl-sts-controller` 后，HyperFileLens 的字段对应关系为：
+
+```text
+Access Key = hfl-sts-controller
+Secret Key = 创建该普通用户时设置的 secret
+```
+
+这不是要求创建一组新的派生 Access Key；secret 只在连接表单中通过安全渠道配置，不放进文档或工单。
 
 ### 存储配置
 
@@ -147,9 +162,30 @@ RustFS 当前集成以 `s3` 服务名进行 SigV4 签名，在同一个 S3 服�
 
 ## 常见错误
 
+### 临时凭据签发失败
+
+如果页面显示下面的通用报错，或显示带有 `STS: AccessDenied` 的 RustFS 提示：
+
+```text
+Temporary credentials could not be issued.
+Check the signing credentials and IAM/STS configuration.
+```
+
+按以下顺序排查：
+
+1. 确认密钥来自 **Identity → Users** 的普通用户自身，而不是 **Access Keys** 的 Service Account、root 或临时身份。Access Key 应对应普通用户的用户名，Secret Key 应与该用户匹配。
+2. 确认用户已启用，至少绑定一个有效用户／用户组策略，所有绑定策略均存在；检查有无显式 Deny 拒绝 `sts:AssumeRole`。`403 AccessDenied` 本身不能证明一定使用了 Service Account。
+3. 确认实际服务端版本支持本集成的签名 AssumeRole、内联会话策略和 Token；核对 S3 API 根路径及反向代理配置。
+
+已知错误会显示针对性的检查项；可使用提示中的 **Request ID** 关联 RustFS 服务端日志。未知错误不展示原始服务端消息。不要为排错提供长期密钥、临时 Token 或完整签名请求。
+
 | 问题 | 检查 |
 | --- | --- |
-| 只读 S3 正常，临时凭据签发失败 | 是否误用 root、Service Account、派生 Access Key 或临时身份；普通用户是否绑定有效策略；实际版本是否支持本签发方式 |
+| 只读 S3 正常，临时凭据签发失败／STS: AccessDenied | 按上述顺序检查身份类型、用户状态、有效策略绑定和显式 Deny；不能因为能访问 Bucket 就认定 STS 可用 |
+| STS: InvalidAccessKeyId / SignatureDoesNotMatch | 普通用户的用户名与 secret 是否匹配、用户是否启用，以及签名 Region 和代理是否正确 |
+| STS: RequestTimeTooSkewed / RequestExpired | 同步控制端和 RustFS 服务器时钟 |
+| STS: MalformedPolicyDocument / InvalidParameterValue | 实际版本是否支持所需内联策略、S3 Action 和临时会话时长 |
+| STS 连接、TLS、代理或超时错误 | 检查协议、证书链、DNS、防火墙、代理及 NO_PROXY；不要通过扩大全权策略解决连接问题 |
 | 返回 HTML、登录页或 404 | Endpoint 是否误填为管理 Console、代理是否路由到错误服务或添加了路径前缀 |
 | HTTP 地址被拒绝 | 是否使用不被允许的域名／地址；优先部署可信 HTTPS，不关闭后端验证 |
 | AccessDenied 或签名失败 | Bucket、前缀、签名地域、服务器时间；代理是否保留完整签名头和 Token |
