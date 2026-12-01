@@ -1,8 +1,32 @@
 import { describe, expect, it } from 'vitest'
-import { changePurchaseCycle, confirmDemoRenewalCard, publicPlans, reconcileDemoPayment, submitDemoRenewalCard } from './model'
+import { changePurchaseCycle, checkoutAutoRenewal, confirmDemoRenewalCard, publicPlans, reconcileDemoPayment, submitDemoRenewalCard } from './model'
 import { addDays, billingRecordFor, canManuallyRenew, changeRenewalPaymentMethod, createOrder, demoCheckoutTaxBreakdown, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, periodEnd, planFor, planPrice, plans, recoveryFor, refreshDemoPayment, renewalPaymentMethodFor, settle, submitDemoPayment, switchToFree, willAutoRenew, renewalReminderFor, yearlySavings } from './model'
 
 describe('personal subscription preview', () => {
+  it('defaults new checkout purchases to auto-renew, even for pending orders with a legacy opt-out', () => {
+    const account = newAccount()
+    const order = createOrder(account, { plan: 'plus', cycle: 'monthly' }, 'purchase')
+    order.autoRenewRequested = false
+    const replacement = changePurchaseCycle(account, order, 'yearly')!
+    expect(checkoutAutoRenewal(order, null, 'card')).toBe(true)
+    replacement.autoRenewRequested = checkoutAutoRenewal(replacement, null, 'card')
+    settle(account, replacement, 'paid')
+    expect(account.subscription).toMatchObject({ cycle: 'yearly', autoRenew: true })
+  })
+
+  it('keeps an existing renewal opt-out when paying an upgrade or renewal', () => {
+    const account = newAccount()
+    settle(account, createOrder(account, { plan: 'plus', cycle: 'monthly' }, 'purchase'), 'paid')
+    const subscription = account.subscription!
+    subscription.autoRenew = false
+    const upgrade = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'upgrade')
+    const renewal = createOrder(account, subscription, 'renewal')
+    expect(checkoutAutoRenewal(renewal, subscription, 'card')).toBe(false)
+    upgrade.autoRenewRequested = checkoutAutoRenewal(upgrade, subscription, 'card')
+    settle(account, upgrade, 'paid')
+    expect(account.subscription).toMatchObject({ plan: 'pro', autoRenew: false })
+  })
+
   it('applies a verified replacement card to the next renewal without changing the paid order', () => {
     const account = newAccount()
     const original = createOrder(account, { plan: 'plus', cycle: 'monthly' }, 'purchase')

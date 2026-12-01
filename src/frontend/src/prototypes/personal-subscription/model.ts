@@ -23,9 +23,56 @@ export type PaymentMethod = typeof paymentMethods[number] | WalletMethod
 export type RenewalPaymentMethod = 'card' | WalletMethod
 export type UsageStatus = 'complete' | 'syncing' | 'partial' | 'unknown'
 export interface Choice { plan: PlanId; cycle: Cycle }
-export interface Order extends Choice { id: string; date: string; status: OrderStatus; amount: number; action: 'purchase' | 'upgrade' | 'renewal'; effective: string; end: string; price: number; createdAt?: string; paidAt?: string; settledOn?: string; paymentMethod?: PaymentMethod; paymentCardLast4?: string; demoConfirmOnRefresh?: boolean; demoAwaitingReconciliation?: boolean; autoRenewRequested?: boolean }
+export interface ConfirmedCharge { source: 'demo' | 'stripe'; amount?: number; currency?: 'USD'; reference?: string }
+export type StripePreviewCharge = ConfirmedCharge & { invoiceUrl?: string }
+type OrderIssue = 'paymentFailedNote' | 'orderCancelledNotice' | 'supersededNote'
+export interface Order extends Choice { id: string; date: string; status: OrderStatus; amount: number; action: 'purchase' | 'upgrade' | 'renewal'; effective: string; end: string; price: number; createdAt?: string; paidAt?: string; settledOn?: string; paymentMethod?: PaymentMethod; paymentCardLast4?: string; demoConfirmOnRefresh?: boolean; demoAwaitingReconciliation?: boolean; autoRenewRequested?: boolean; charge?: ConfirmedCharge; previousChoice?: Choice; appliedOn?: string; issue?: { reason: OrderIssue; date: string }; proration?: { previousPrice: number; remainingDays: number; totalDays: number } }
+type ScheduleInterruption = { date: string; reason: 'manualRenewal' | 'storage' | 'noPaymentMethod' | 'paymentFailed' | 'unknown'; orderId?: string }
+export interface SubscriptionEvent { id: string; action: 'subscriptionPlanChange' | 'subscriptionEnded' | 'subscriptionSwitchToFree'; before: Choice; after?: Choice; requested?: string; expected?: string; applied?: string; end?: string; status: 'scheduled' | 'applied' | 'cancelled' | 'replaced' | 'blocked' | 'awaitingManualRenewal'; changedOn?: string; orderId?: string; interruption?: ScheduleInterruption }
 export interface Subscription extends Choice { status: 'active' | 'pastDue' | 'expired'; start: string; end: string; billingDay?: number; autoRenew: boolean; scheduled?: Choice; paymentMethod?: PaymentMethod; renewalPaymentMethod?: RenewalPaymentMethod | null; renewalCardLast4?: string; demoRenewalCardPending?: string; authorizedRenewalMethods?: RenewalPaymentMethod[]; renewalBlocked?: 'storage' }
-export interface Account { today: string; tokenReset: string | null; storage: number; input: number; output: number; totalTokens: number | null; usageStatus: UsageStatus; subscription: Subscription | null; orders: Order[] }
+export interface Account { today: string; tokenReset: string | null; storage: number; input: number; output: number; totalTokens: number | null; usageStatus: UsageStatus; subscription: Subscription | null; orders: Order[]; subscriptionEvents?: SubscriptionEvent[] }
+
+const snapshotChoice = ({ plan, cycle }: Choice): Choice => ({ plan, cycle })
+
+export function setOrderIssue(account: Account, order: Order, status: 'failed' | 'cancelled' | 'superseded') {
+  order.status = status
+  const reasons = { failed: 'paymentFailedNote', cancelled: 'orderCancelledNotice', superseded: 'supersededNote' } as const
+  order.issue = { reason: reasons[status], date: account.today }
+}
+
+function recordSubscriptionEvent(account: Account, event: Omit<SubscriptionEvent, 'id'>) {
+  const history = account.subscriptionEvents ??= []
+  history.unshift({ ...event, id: `change-${history.length + 1}` })
+}
+
+function updateScheduledChange(account: Account, status: Exclude<SubscriptionEvent['status'], 'scheduled'>, order?: Order, reason?: ScheduleInterruption['reason']) {
+  const subscription = account.subscription
+  if (!subscription?.scheduled) return
+  const target = subscription.scheduled
+  const event = account.subscriptionEvents?.find(record => record.action === 'subscriptionPlanChange' &&
+    ['scheduled', 'blocked', 'awaitingManualRenewal'].includes(record.status) && record.expected === subscription.end &&
+    record.before.plan === subscription.plan && record.before.cycle === subscription.cycle &&
+    record.after?.plan === target.plan && record.after.cycle === target.cycle)
+  const previousInterruption = event?.interruption ?? (event?.status === 'blocked' && event.changedOn
+    ? { date: event.changedOn, reason: 'unknown' as const, orderId: event.orderId }
+    : undefined)
+  const interruption = reason ? { reason, date: account.today, orderId: order?.id } : previousInterruption
+  const outcome = { status, changedOn: account.today, applied: order?.appliedOn, end: status === 'applied' ? order?.end : undefined, orderId: order?.id, interruption }
+  if (event) Object.assign(event, outcome)
+  else recordSubscriptionEvent(account, { action: 'subscriptionPlanChange', before: snapshotChoice(subscription), after: snapshotChoice(target), expected: subscription.end, ...outcome })
+}
+
+export function setScheduledChange(account: Account, choice?: Choice) {
+  const subscription = account.subscription
+  if (subscription?.status !== 'active') return
+  updateScheduledChange(account, choice ? 'replaced' : 'cancelled')
+  if (!choice) {
+    delete subscription.scheduled
+    return
+  }
+  subscription.scheduled = snapshotChoice(choice)
+  recordSubscriptionEvent(account, { action: 'subscriptionPlanChange', before: snapshotChoice(subscription), after: snapshotChoice(choice), requested: account.today, expected: subscription.end, status: 'scheduled' })
+}
 
 export type RecoveryStage = 'open' | 'soon' | 'lastDay' | 'ended' | 'protected'
 export const demoRecoveryDays = 30
@@ -42,10 +89,12 @@ export function recoveryFor(account: Account): { deadline: string; days: number;
 }
 
 export function switchToFree(account: Account): boolean {
-  if (!recoveryFor(account) || account.storage > planFor('free').storage || account.orders.some(isAwaitingCompletion)) return false
+  if (!account.subscription || !recoveryFor(account) || account.storage > planFor('free').storage || account.orders.some(isAwaitingCompletion)) return false
+  updateScheduledChange(account, 'cancelled')
+  recordSubscriptionEvent(account, { action: 'subscriptionSwitchToFree', before: snapshotChoice(account.subscription), after: { plan: 'free', cycle: 'monthly' }, applied: account.today, status: 'applied' })
   account.subscription = null
   account.tokenReset = periodEnd(account.today, 'monthly', 1)
-  for (const order of account.orders) if (order.status === 'pending' || order.status === 'failed') order.status = 'superseded'
+  for (const order of account.orders) if (order.status === 'pending' || order.status === 'failed') setOrderIssue(account, order, 'superseded')
   return true
 }
 
@@ -124,6 +173,9 @@ export function willAutoRenew(order: Order, previous: Subscription | null, metho
   if (typeof order.autoRenewRequested === 'boolean') return order.autoRenewRequested
   return order.action === 'purchase' || (previous?.autoRenew ?? true)
 }
+export function checkoutAutoRenewal(order: Order, previous: Subscription | null, method: PaymentMethod) {
+  return supportsAutoRenewal(method) && (order.action === 'purchase' || (previous?.autoRenew ?? true))
+}
 const dayOfMonth = (date: string) => Number(date.slice(8, 10))
 export const periodEnd = (date: string, cycle: Cycle, day = dayOfMonth(date)) => {
   const value = new Date(`${date}T00:00:00Z`)
@@ -183,6 +235,7 @@ export function createOrder(account: Account, choice: Choice, action: Order['act
   const remaining = Math.max(0, Math.min(1, (Date.parse(end) - Date.parse(effective)) / duration))
   const amount = upgrade ? Math.round(Math.max(0, price - planPrice(subscription)) * remaining * 100) / 100 : price
   const order: Order = { plan: choice.plan, cycle: choice.cycle, id: `HFL-${String(account.orders.length + 1).padStart(4, '0')}`, date: account.today, action, status: 'pending', amount, effective, end, price, createdAt: `${account.today}T10:${String(Math.min(59, account.orders.length)).padStart(2, '0')}:00Z` }
+  if (upgrade) order.proration = { previousPrice: planPrice(subscription), remainingDays: Math.round(remaining * duration / dayMilliseconds), totalDays: Math.round(duration / dayMilliseconds) }
   account.orders.unshift(order)
   return order
 }
@@ -192,44 +245,59 @@ export function changePurchaseCycle(account: Account, order: Order, cycle: Cycle
       !['pending', 'failed'].includes(order.status) || account.orders.some(isAwaitingCompletion)) return
   const replacement = createOrder(account, { plan: order.plan, cycle }, 'purchase')
   replacement.autoRenewRequested = order.autoRenewRequested
-  if (order.status === 'pending') order.status = 'superseded'
+  if (order.status === 'pending') setOrderIssue(account, order, 'superseded')
   return replacement
 }
 
-export function settle(account: Account, order: Order, outcome: Outcome): void {
+export function settle(account: Account, order: Order, outcome: Outcome, charge?: ConfirmedCharge): void {
   if (order.action === 'renewal' && account.subscription?.status === 'active' && account.today < account.subscription.end) return
   const position = account.orders.indexOf(order)
   if (position < 0 || ['cancelled', 'paid', 'superseded'].includes(order.status)) return
   if (account.orders.slice(0, position).some(entry => entry.status === 'paid')) {
-    order.status = 'superseded'
+    setOrderIssue(account, order, 'superseded')
     return
   }
   if (account.orders.some(entry => entry.id !== order.id && isAwaitingCompletion(entry))) return
   if (['activating', 'activationIssue'].includes(order.status) && !['paid', 'activationIssue'].includes(outcome)) return
   if (order.action === 'upgrade' && ['pending', 'failed'].includes(order.status) && order.date !== account.today) {
-    order.status = 'superseded'
+    setOrderIssue(account, order, 'superseded')
     return
   }
+  if (outcome === 'failed') {
+    setOrderIssue(account, order, 'failed')
+    return
+  }
+  delete order.issue
   if (['paid', 'activating', 'activationIssue'].includes(outcome) && !order.paidAt && !order.settledOn) {
     const createdAt = Date.parse(order.createdAt ?? `${order.date}T10:00:00Z`)
     const simulatedTime = Date.parse(`${account.today}T10:00:35Z`)
-    order.paidAt = new Date(Math.max(createdAt + 35_000, simulatedTime)).toISOString()
+    order.paidAt = new Date(charge?.source === 'stripe' ? Date.now() : Math.max(createdAt + 35_000, simulatedTime)).toISOString()
+    order.charge = charge ?? { source: 'demo', amount: order.amount, currency: 'USD' }
   }
   order.status = outcome === 'paid' && account.storage > planFor(order.plan).storage ? 'activationIssue' : outcome
   if (order.status !== 'paid') return
   const previous = account.subscription
+  order.previousChoice = previous ? snapshotChoice(previous) : { plan: 'free', cycle: 'monthly' }
+  order.appliedOn = account.today > order.effective ? account.today : order.effective
+  const target = previous?.scheduled
+  if (target) {
+    const matches = order.action === 'renewal' && order.plan === target.plan && order.cycle === target.cycle
+    updateScheduledChange(account, matches ? 'applied' : 'replaced', matches ? order : undefined)
+  }
   const extendsCurrent = order.action === 'renewal' && previous?.status === 'active' && order.effective > account.today && order.effective === previous.end && order.plan === previous.plan && order.cycle === previous.cycle
   const start = previous && (order.action === 'upgrade' || extendsCurrent) ? previous.start : order.effective
   const billingDay = previous && (order.action === 'upgrade' || (order.action === 'renewal' && order.effective === previous.end)) ? previous.billingDay ?? dayOfMonth(previous.start) : dayOfMonth(start)
   const paymentMethod = order.paymentMethod ?? 'card'
-  order.paymentMethod = paymentMethod
-  if (paymentMethod === 'card') order.paymentCardLast4 ??= '4242'
-  const autoRenew = willAutoRenew(order, previous)
+  if (order.charge?.source !== 'stripe') {
+    order.paymentMethod = paymentMethod
+    if (paymentMethod === 'card') order.paymentCardLast4 ??= '4242'
+  }
+  const autoRenew = willAutoRenew(order, previous, paymentMethod)
   const previousRenewalMethod = renewalPaymentMethodFor(previous)
   const keepRenewalMethod = order.action === 'upgrade' && !!previousRenewalMethod
   const useOrderMethod = !keepRenewalMethod && autoRenew && isRenewalPaymentMethod(paymentMethod)
   const renewalPaymentMethod = useOrderMethod ? paymentMethod : previousRenewalMethod
-  const renewalCardLast4 = renewalPaymentMethod === 'card' ? (useOrderMethod ? order.paymentCardLast4 ?? '4242' : previous?.renewalCardLast4) : undefined
+  const renewalCardLast4 = renewalPaymentMethod === 'card' ? (useOrderMethod ? order.paymentCardLast4 : previous?.renewalCardLast4) : undefined
   const authorizedRenewalMethods = [...new Set([...(previous?.authorizedRenewalMethods ?? []), ...(previousRenewalMethod ? [previousRenewalMethod] : []), ...(renewalPaymentMethod ? [renewalPaymentMethod] : [])])]
   account.subscription = {
     plan: order.plan, cycle: order.cycle, status: 'active', start, end: order.end, billingDay,
@@ -237,7 +305,7 @@ export function settle(account: Account, order: Order, outcome: Outcome): void {
   }
   if (!extendsCurrent && order.action !== 'upgrade' && start <= account.today) resetTokens(account, start)
   for (const other of account.orders) {
-    if (other.id !== order.id && ['pending', 'failed'].includes(other.status)) other.status = 'superseded'
+    if (other.id !== order.id && ['pending', 'failed'].includes(other.status)) setOrderIssue(account, other, 'superseded')
   }
 }
 
@@ -269,17 +337,22 @@ export function nextRenewal(account: Account, result: 'paid' | 'failed') {
   if (!subscription || subscription.status !== 'active' || account.orders.some(isAwaitingCompletion)) return
   account.today = subscription.end
   if (!subscription.autoRenew) {
+    updateScheduledChange(account, 'awaitingManualRenewal', undefined, 'manualRenewal')
+    recordSubscriptionEvent(account, { action: 'subscriptionEnded', before: snapshotChoice(subscription), applied: account.today, status: 'applied' })
     subscription.status = 'expired'
     return
   }
   const choice = subscription.scheduled ?? subscription
   if (account.storage > planFor(choice.plan).storage) {
+    updateScheduledChange(account, 'blocked', undefined, 'storage')
+    recordSubscriptionEvent(account, { action: 'subscriptionEnded', before: snapshotChoice(subscription), applied: account.today, status: 'applied' })
     subscription.status = 'expired'
     subscription.renewalBlocked = 'storage'
     return
   }
   const method = renewalPaymentMethodFor(subscription)
   if (!method) {
+    updateScheduledChange(account, 'blocked', undefined, 'noPaymentMethod')
     subscription.status = 'pastDue'
     return
   }
@@ -287,7 +360,10 @@ export function nextRenewal(account: Account, result: 'paid' | 'failed') {
   order.paymentMethod = method
   if (method === 'card') order.paymentCardLast4 = subscription.renewalCardLast4 ?? '4242'
   settle(account, order, result)
-  if (result === 'failed') subscription.status = 'pastDue'
+  if (result === 'failed') {
+    updateScheduledChange(account, 'blocked', order, 'paymentFailed')
+    subscription.status = 'pastDue'
+  }
 }
 
 export function nextTokenResetDate(account: Account) {

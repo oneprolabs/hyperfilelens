@@ -8,15 +8,17 @@ import SubscriptionRecords from './SubscriptionRecords.vue'
 import WebsiteLogin from './WebsiteLogin.vue'
 import StripeCheckoutPreview from './StripeCheckoutPreview.vue'
 import StripeHostedDemo from './StripeHostedDemo.vue'
+import StripeDemoPaymentFields from './StripeDemoPaymentFields.vue'
 import HflToastViewport from '../../components/feedback/HflToastViewport.vue'
 import { notifyError, notifySuccess } from '../../lib/notify'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { ArrowDown, ArrowLeft, ArrowUp, Bell, CalendarX, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Clock, Copy, CreditCard, FlaskConical, Gauge, HardDrive, Layers, Mail, Network, ReceiptText, RefreshCw, ShieldCheck, Sparkles, UserRound, XCircle } from 'lucide-vue-next'
 import logo from '../../../public/brand/images/hyperfilelens-lockup-on-dark.png'
-import { billingRecordFor, confirmDemoRenewalCard, createOrder, isAwaitingCompletion, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, planFor, planPrice, publicPlans, publicGatewayCapacityMb, refreshDemoPayment, renewalPaymentMethodFor, renewalReminderDays, renewalReminderFor, settle, submitDemoPayment, submitDemoRenewalCard, urgentRenewalReminderDays, walletMethods, willAutoRenew, yearlySavings } from './model'
-import type { Account, Choice, Cycle, Order, Outcome, PaymentMethod, PlanId, RenewalCardSetupResult } from './model'
-import { addDays, changePurchaseCycle, demoCheckoutTaxBreakdown, demoRecoveryDays, reconcileDemoPayment, recoveryFor, switchToFree } from './model'
+import { billingRecordFor, checkoutAutoRenewal, confirmDemoRenewalCard, createOrder, isAwaitingCompletion, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, planFor, planPrice, publicPlans, publicGatewayCapacityMb, refreshDemoPayment, renewalPaymentMethodFor, renewalReminderDays, renewalReminderFor, settle, submitDemoPayment, submitDemoRenewalCard, urgentRenewalReminderDays, walletMethods, yearlySavings } from './model'
+import type { Account, Choice, Cycle, Order, Outcome, PaymentMethod, PlanId, RenewalCardSetupResult, StripePreviewCharge } from './model'
+import { addDays, changePurchaseCycle, demoCheckoutTaxBreakdown, demoRecoveryDays, reconcileDemoPayment, recoveryFor, setOrderIssue, setScheduledChange, switchToFree } from './model'
 import { formatRecoveryDeadline } from './recoveryTime'
+import { paymentTimestampLabel } from './subscriptionRecords'
 import { websiteLandingView, websiteSelectionFrom, type WebsiteSelection } from './websiteEntry'
 
 const WebsiteOverview = defineAsyncComponent(() => import('./WebsiteOverview.vue'))
@@ -24,6 +26,15 @@ const { t, locale } = useI18n()
 const stripePreview = import.meta.env.DEV && window.location.origin === 'http://127.0.0.1:5189'
 const stripeSandboxAvailable = ref(false)
 const stripeActive = ref(false)
+const checkoutLayoutOptions = [
+  { id: 'single', label: 'checkoutLayoutSingle' },
+  { id: 'double', label: 'checkoutLayoutDouble' },
+  { id: 'inline', label: 'checkoutLayoutInline' },
+] as const
+type CheckoutLayout = (typeof checkoutLayoutOptions)[number]['id']
+const checkoutLayout = ref<CheckoutLayout>('inline')
+const inlineCheckout = computed(() => checkoutLayout.value === 'inline')
+const inlinePaymentFields = ref<HTMLElement>()
 const websiteHome = computed(() => {
   const url = new URL(import.meta.env.DEV ? window.location.origin : 'https://hyperfilelens.com')
   if (import.meta.env.DEV) url.port = '5188'
@@ -144,7 +155,7 @@ type ProgressReturn = {
   typeFilter: string
   statusFilter: string
 }
-const route = ref<{ view: View; id: string; renewalOnly?: boolean; selectedPlan?: PlanId; fromOrder?: string; fromPayments?: boolean }>({ view: 'home', id: '' })
+const route = ref<{ view: View; id: string; renewalOnly?: boolean; selectedPlan?: PlanId; fromOrder?: string; fromPayments?: boolean; recordId?: string }>({ view: 'home', id: '' })
 const billingPanel = ref<HTMLElement>()
 const progressReturn = ref<ProgressReturn>()
 const paymentBackLabel = computed(() => progressReturn.value?.source === 'bill' ? 'backToBills' : 'back')
@@ -190,9 +201,13 @@ function syncRoute() {
   else if (enteringPlans) cycle.value = (renewalOnly ? subscription.value?.scheduled?.cycle : subscription.value?.cycle) ?? 'yearly'
   const fromOrder = selectedPlan ? params.get('fromOrder') ?? undefined : undefined
   const fromPayments = nextView === 'order' && params.get('return') === 'payments'
-  route.value = { view: nextView, id, renewalOnly, selectedPlan, fromOrder, fromPayments }
+  const recordId = nextView === 'subscription-history' || (nextView === 'order' && params.get('return') === 'subscription-history')
+    ? params.get('record') || undefined
+    : undefined
+  route.value = { view: nextView, id, renewalOnly, selectedPlan, fromOrder, fromPayments, recordId }
   progressReturn.value = nextView === 'payment' && fromCurrentProfile?.orderId === id ? fromCurrentProfile : undefined
-  const orderDrawerTransition = (nextView === 'order' && previous.view === (fromPayments ? 'payments' : 'billing')) || (previous.view === 'order' && nextView === (previous.fromPayments ? 'payments' : 'billing'))
+  const orderDrawerTransition = (nextView === 'order' && previous.view === (recordId ? 'subscription-history' : fromPayments ? 'payments' : 'billing')) ||
+    (previous.view === 'order' && nextView === (previous.recordId ? 'subscription-history' : previous.fromPayments ? 'payments' : 'billing'))
   if (previous.view === 'payment' && fromCurrentProfile && nextView === progressSourceView(fromCurrentProfile.source) && fromCurrentProfile.orderId === previous.id) {
     void restoreProgressSource(fromCurrentProfile)
   } else if (enteringPlans || (previous.view !== nextView && !orderDrawerTransition) || (nextView === 'payment' && previous.id !== id)) {
@@ -239,9 +254,10 @@ onMounted(() => {
       const returnedToken = new URLSearchParams(location.search).get('stripePreview')
       const currentCheckout = new URLSearchParams(location.hash.split('?')[1])
       if (saved?.token && (returnedToken === saved.token || (!returnedToken && currentCheckout.get('view') === 'checkout' && currentCheckout.get('order') === saved.order)) &&
-        saved.variant === 'hosted' && profiles.includes(saved.profile)) {
+        (saved.variant === 'hosted' || saved.variant === 'elements') && profiles.includes(saved.profile)) {
         profile.value = saved.profile
         if (account.value.orders.some(order => order.id === saved.order && order.action === 'purchase' && ['pending', 'failed'].includes(order.status))) {
+          checkoutLayout.value = saved.variant === 'elements' ? 'inline' : 'single'
           history.replaceState(history.state, '', routeHash('checkout', saved.order))
         }
       }
@@ -277,6 +293,28 @@ const showOrders = computed(() => view.value === 'billing' || (view.value === 'o
 const activeBillingTab = computed(() => showPayments.value ? 'payments' : 'billing')
 const orderColumns = ['orderNumber', 'orderDate', 'description', 'amount', 'status', 'action'] as const
 const paymentOrderHref = (id: string) => `${routeHash('order', id)}&return=payments`
+const subscriptionRecordHref = (id: string) => `${routeHash('subscription-history')}${id ? `&record=${encodeURIComponent(id)}` : ''}`
+const subscriptionOrderHref = (id: string, recordId: string) => `${routeHash('order', id)}&return=subscription-history&record=${encodeURIComponent(recordId)}`
+function selectSubscriptionRecord(id: string) {
+  if (view.value !== 'subscription-history' || (route.value.recordId ?? '') === id) return
+  history.replaceState(history.state, '', subscriptionRecordHref(id))
+  syncRoute()
+}
+function openSubscriptionOrder(id: string, recordId: string) {
+  history.pushState({ subscriptionOrderOrigin: location.hash }, '', subscriptionOrderHref(id, recordId))
+  syncRoute()
+}
+function closeOrderDrawer() {
+  const { recordId, fromPayments } = route.value
+  if (!recordId) return go(fromPayments ? 'payments' : 'billing')
+  const origin = subscriptionRecordHref(recordId)
+  if (history.state?.subscriptionOrderOrigin === origin) {
+    history.back()
+    return
+  }
+  history.replaceState(null, '', origin)
+  syncRoute()
+}
 function changeBillingTab(tab: string | number) {
   if (tab !== activeBillingTab.value && (tab === 'billing' || tab === 'payments')) go(tab)
 }
@@ -294,6 +332,7 @@ function progressSourceView(source: ProgressSource) {
 const outcome = ref<Outcome>('paid')
 const statusFilter = ref('')
 const typeFilter = ref('')
+const orderQuery = ref('')
 const cancelledBillId = ref('')
 function progressAnchor(panel: HTMLElement, source: ProgressSource, orderId: string) {
   return panel.querySelector<HTMLElement>(source === 'bill' ? `[data-bill-order="${CSS.escape(orderId)}"]` : `[data-progress-banner="${CSS.escape(orderId)}"]`)
@@ -365,8 +404,8 @@ const current = computed(() => planFor(subscription.value?.plan ?? 'free'))
 const renewalMethod = computed(() => renewalPaymentMethodFor(subscription.value))
 const renewalMethodLabel = computed(() => paymentMethodLabel(renewalMethod.value, subscription.value?.renewalCardLast4))
 const replacementCardLast4 = computed(() => subscription.value?.renewalCardLast4 === '8888' ? '4242' : '8888')
-function paymentMethodLabel(method?: PaymentMethod | null, last4 = '4242') {
-  return method === 'card' ? t('maskedVisa', { last4 }) : t(method ?? 'noRenewalMethod')
+function paymentMethodLabel(method?: PaymentMethod | null, last4?: string) {
+  return method === 'card' && last4 ? t('maskedVisa', { last4 }) : t(method ?? 'noRenewalMethod')
 }
 const renewalChoice = computed(() => subscription.value?.scheduled ?? subscription.value)
 const renewalBlocked = computed(() => subscription.value?.renewalBlocked === 'storage')
@@ -469,9 +508,13 @@ function backFromHostedPreview(order: Order) {
   syncRoute()
   void nextTick(() => hostedContinue.value?.focus())
 }
-function completeStripePreview(order: Order) {
+const stripeInvoices = new WeakMap<Order, string>()
+function completeStripePreview(order: Order, charge: StripePreviewCharge, autoRenew: boolean) {
   if (checkoutOrder.value !== order) return
-  settle(account.value, order, 'paid')
+  const { invoiceUrl, ...payment } = charge
+  order.autoRenewRequested = autoRenew
+  settle(account.value, order, 'paid', payment)
+  if (invoiceUrl && order.charge?.source === 'stripe') stripeInvoices.set(order, invoiceUrl)
   go('payment', order.id)
 }
 const canChangeCheckoutPlan = computed(() => checkoutOrder.value?.status === 'pending' && checkoutOrder.value.action !== 'renewal')
@@ -483,10 +526,10 @@ function changeCheckoutPlan() {
 }
 function replacePendingCheckout(replacement?: Order) {
   const previous = account.value.orders.find(order => order.id === route.value.fromOrder)
-  if (previous?.status === 'pending' && previous.action !== 'renewal' && previous.id !== replacement?.id) previous.status = 'superseded'
+  if (previous?.status === 'pending' && previous.action !== 'renewal' && previous.id !== replacement?.id) setOrderIssue(account.value, previous, 'superseded')
 }
 const standardMethod: PaymentMethod = 'card'
-const standardAutoRenew = computed(() => !!currentOrder.value && willAutoRenew(currentOrder.value, subscription.value, standardMethod))
+const standardAutoRenew = computed(() => !!checkoutOrder.value && checkoutAutoRenewal(checkoutOrder.value, subscription.value, standardMethod))
 const orderPayment = computed(() => {
   if (!currentOrder.value) return null
   const { status } = currentOrder.value
@@ -511,12 +554,19 @@ const paymentResultTitle = computed(() => {
 const orderPeriod = computed(() => {
   const status = currentOrder.value?.status
   if (status === 'paid') return { start: 'effectiveDate', end: 'periodEnd' }
-  if (status === 'pending' || status === 'processing' || status === 'activating') {
+  if (status === 'pending' || status === 'processing' || status === 'activating' || status === 'activationIssue') {
     return { start: 'expectedEffectiveDate', end: 'expectedPeriodEnd' }
   }
   return null
 })
 const inFlight = computed(() => account.value.orders.find(isAwaitingCompletion))
+const checkoutLayoutLocked = computed(() => stripeActive.value || submittingPayment.value || !!inFlight.value)
+
+function selectCheckoutLayout(layout: CheckoutLayout) {
+  if (checkoutLayoutLocked.value) return
+  checkoutLayout.value = layout
+  dialog.value?.close()
+}
 const pending = computed(() => inFlight.value ?? account.value.orders.find(order => ['pending', 'failed'].includes(order.status)))
 const mergedRenewalFailure = computed(() => isFailedRenewalForSubscription(subscription.value, pending.value))
 const orderBannerCopy: Partial<Record<Order['status'], { title: string; action: string; note?: string }>> = {
@@ -534,7 +584,11 @@ const renewalReminderText = computed(() => {
   const when = t('renewalInDays', reminder.days)
   return t(reminder.automatic ? 'autoRenewalSoon' : 'manualRenewalSoon', { when })
 })
-const filteredOrders = computed(() => account.value.orders.filter(order => (!statusFilter.value || order.status === statusFilter.value) && (!typeFilter.value || order.action === typeFilter.value)))
+const filteredOrders = computed(() => {
+  const query = orderQuery.value.trim().toUpperCase()
+  return account.value.orders.filter(order => (!query || order.id.toUpperCase().includes(query)) &&
+    (!statusFilter.value || order.status === statusFilter.value) && (!typeFilter.value || order.action === typeFilter.value))
+})
 function refreshBilling() {
   const dedupeKey = `subscription:refresh-billing:${profile.value}`
   try {
@@ -547,6 +601,7 @@ function refreshBilling() {
   }
 }
 function clearBillingFilters() {
+  orderQuery.value = ''
   statusFilter.value = ''
   typeFilter.value = ''
 }
@@ -588,12 +643,32 @@ const number = (value: number) => new Intl.NumberFormat(locale.value).format(val
 const usd = computed(() => new Intl.NumberFormat(locale.value, { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol' }))
 const money = (value: number) => usd.value.format(value)
 const billingMoney = money
+const orderPaymentAmountIsConfirmed = (order: Order) => billingRecordFor(order.status).amount === 'billAmountPaid'
+function paidAmount(order: Order) {
+  const charge = order.charge
+  return charge?.amount !== undefined && charge.currency
+    ? new Intl.NumberFormat(locale.value, { style: 'currency', currency: charge.currency, currencyDisplay: 'code' }).format(charge.amount)
+    : t('paymentAmountUnavailable')
+}
+const orderIssueReason = computed(() => {
+  const order = currentOrder.value
+  if (order?.issue) return order.issue.reason
+  if (order?.status === 'failed') return 'paymentFailedNote'
+  if (order?.status === 'cancelled') return 'orderCancelledNotice'
+  if (order?.status === 'superseded') return 'supersededNote'
+  return undefined
+})
 const size = (value: number) => value === 0 ? '0 B' : value === 1000 ? '1 TB' : `${number(value)} GB`
 const date = (value: string) => new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${value}T00:00Z`))
 const dateTime = (value: string) => new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium', timeStyle: 'medium', hour12: false, timeZone: 'UTC' }).format(new Date(value))
 const orderCreatedAt = (order: Order) => order.createdAt ? dateTime(order.createdAt) : date(order.date)
 const orderPaidAt = (order: Order) => order.paidAt ? dateTime(order.paidAt) : order.settledOn ? date(order.settledOn) : ''
 const orderTitle = (choice: Choice) => `${t(choice.plan)} · ${t(choice.cycle)}`
+const secondaryCheckoutBenefits = (order: Order) => [
+  { label: 'publicGatewayCapacity', value: `${publicGatewayCapacityMb} MB`, icon: Network },
+  { label: 'planHosts', value: number(planFor(order.plan).hosts), icon: Layers },
+  { label: 'planDownloadAllowance', value: size(planFor(order.plan).downloadGb), icon: ArrowDown },
+]
 const formatCyclePrice = (value: number, cycle: Cycle) => `${billingMoney(value)} ${t(cycle === 'yearly' ? 'yearRate' : 'monthRate')}`
 const checkoutUpgrade = computed(() => checkoutOrder.value?.action === 'upgrade')
 const upgradeComparison = computed(() => {
@@ -631,6 +706,9 @@ const scheduledComparison = computed(() => {
 const renewalSchedule = (order: Order) => t('checkoutRenewalSchedule', {
   date: date(order.end), price: billingMoney(order.price), interval: t(order.cycle === 'yearly' ? 'yearRate' : 'monthRate'),
 })
+const checkoutRenewalNote = (order: Order) => order.action === 'upgrade'
+  ? standardAutoRenew.value ? `${t('checkoutUpgradeKeepsPeriod')} ${renewalSchedule(order)}` : t('checkoutUpgradeKeepsRenewalOff')
+  : standardAutoRenew.value ? renewalSchedule(order) : t('oneTimePayment')
 const meters = computed(() => {
   const { storage, totalTokens, input, output, usageStatus } = view.value === 'usage' ? usageSnapshot.value : account.value
   const tokens = usageStatus === 'complete' || usageStatus === 'partial' ? totalTokens : null
@@ -770,7 +848,7 @@ function reorderCancelledBill(order: Order) {
   else go('plans')
 }
 async function payHostedDemo(order: Order, method: PaymentMethod) {
-  if (view.value !== 'hosted-preview') return false
+  if (view.value !== 'hosted-preview' && !(view.value === 'checkout' && inlineCheckout.value && !stripeSandboxCheckout.value && !demoCheckoutUnavailable.value)) return false
   if (submittingPayment.value || !['pending', 'failed'].includes(order.status)) return false
   if (inFlight.value) {
     openOrder(inFlight.value)
@@ -780,6 +858,7 @@ async function payHostedDemo(order: Order, method: PaymentMethod) {
   try {
     await nextTick()
     if (checkoutOrder.value !== order) return false
+    order.autoRenewRequested = checkoutAutoRenewal(order, subscription.value, method)
     order.paymentMethod = method
     submitDemoPayment(account.value, order, demoMissingPaymentWebhook.value ? 'awaitingReconciliation' : outcome.value)
     go('payment', order.id)
@@ -788,6 +867,7 @@ async function payHostedDemo(order: Order, method: PaymentMethod) {
     submittingPayment.value = false
   }
 }
+
 function switchProfile(value: typeof profiles[number]) {
   if (value === profile.value) return
   subscriptionFeedback.value = ''
@@ -863,7 +943,7 @@ function loadScenario(scene: typeof scenarios[number]) {
         next.usageStatus = scene === 'demoUsageSyncing' ? 'syncing' : 'unknown'
         next.totalTokens = null
       }
-      if (next.subscription && scheduled) next.subscription.scheduled = { plan: 'plus', cycle: 'monthly' }
+      if (scheduled) setScheduledChange(next, { plan: 'plus', cycle: 'monthly' })
       if (scene === 'demoScheduledStorageBlocked') nextRenewal(next, 'paid')
       if (scene === 'demoOverdue') nextRenewal(next, 'failed')
       const recoveryOffset: Partial<Record<typeof scenarios[number], number>> = { demoRecoveryOpen: 0, demoRecoverySoon: 23, demoRecoveryLastDay: 29, demoRecoveryEnded: 30, demoRecoveryProtected: 23, demoRecoveryFreeEligible: 0 }
@@ -889,19 +969,19 @@ function confirmModal() {
     const choice = nextRenewalDialogPlan.value
     if (account.value.storage > planFor(choice.plan).storage) return
     subscriptionFeedback.value = activeSubscription.scheduled ? 'scheduleReplaced' : 'scheduleSaved'
-    activeSubscription.scheduled = choice
+    setScheduledChange(account.value, choice)
     replacePendingCheckout()
   } else if (modal.value === 'manage' && confirmingRenewal.value && activeSubscription?.status === 'active') {
     if (!activeSubscription.autoRenew && !canEnableAutoRenewal.value) return
     activeSubscription.autoRenew = !activeSubscription.autoRenew
     subscriptionFeedback.value = activeSubscription.autoRenew ? 'renewalEnabled' : 'renewalDisabled'
   } else if (modal.value === 'unschedule' && activeSubscription?.scheduled) {
-    delete activeSubscription.scheduled
+    setScheduledChange(account.value)
     subscriptionFeedback.value = ''
     notifySuccess({ message: t('scheduleRemoved'), dedupeKey: `subscription:schedule-removed:${profile.value}` })
   } else if (modal.value === 'cancelOrder' && checkoutOrder.value && !submittingPayment.value) {
     const order = checkoutOrder.value
-    order.status = 'cancelled'
+    setOrderIssue(account.value, order, 'cancelled')
     dialog.value?.close()
     void returnToCancelledBill(order)
     return
@@ -931,7 +1011,7 @@ function confirmModal() {
     :total="billingMoney(checkoutOrder.amount)"
     :subtotal="billingMoney(checkoutTax.subtotal)"
     :tax="billingMoney(checkoutTax.tax)"
-    :renewal="standardAutoRenew ? renewalSchedule(checkoutOrder) : t('oneTimePayment')"
+    :renewal="checkoutRenewalNote(checkoutOrder)"
     :auto-renew="standardAutoRenew"
     :upgrade="checkoutOrder.action === 'upgrade'"
     :busy="submittingPayment"
@@ -1355,11 +1435,12 @@ function confirmModal() {
           </div>
         </section>
 
-        <SubscriptionRecords v-if="view === 'subscription-history'" kind="subscription-history" :account="account" :payment-order-href="paymentOrderHref" />
+        <SubscriptionRecords v-if="view === 'subscription-history'" :key="profile" kind="subscription-history" :account="account" :payment-order-href="paymentOrderHref" :record-id="route.recordId" :order-href="subscriptionOrderHref" @select-record="selectSubscriptionRecord" @open-order="openSubscriptionOrder" />
         <ElTabs v-if="showOrders || showPayments" class="bc-billing-tabs" :model-value="activeBillingTab" @update:model-value="changeBillingTab">
           <ElTabPane name="billing" :label="t('ordersTab')">
           <section v-if="showOrders" class="billing-history" :aria-label="t('ordersTab')" tabindex="-1">
             <div v-if="account.orders.length" class="bc-billing-tools">
+              <input v-model="orderQuery" class="control bc-order-search" type="search" :placeholder="t('orderNumberSearch')" :aria-label="t('orderNumberSearch')" />
               <select v-model="typeFilter" class="control" :aria-label="t('allTypes')"><option value="">{{ t('allTypes') }}</option><option v-for="item in ['purchase', 'upgrade', 'renewal']" :key="item" :value="item">{{ t(item) }}</option></select>
               <select v-model="statusFilter" class="control" :aria-label="t('allStatuses')"><option value="">{{ t('allStatuses') }}</option><option v-for="item in orderStatuses" :key="item" :value="item">{{ t(item) }}</option></select>
               <button type="button" class="btn icon-only" :title="t('refreshBilling')" :aria-label="t('refreshBilling')" @click="refreshBilling">
@@ -1387,7 +1468,7 @@ function confirmModal() {
                     </td>
                     <td>{{ date(order.date) }}</td>
                     <td>{{ orderTitle(order) }} · {{ t(order.action) }}</td>
-                    <td>{{ t(billingRecordFor(order.status).amount, { price: billingMoney(order.amount) }) }}</td>
+                    <td>{{ orderPaymentAmountIsConfirmed(order) ? paidAmount(order) : t(billingRecordFor(order.status).amount, { price: billingMoney(order.amount) }) }}</td>
                     <td>
                       <span class="billing-state" :class="billingRecordFor(order.status).tone">{{ t(order.status) }}</span>
                       <small v-if="order.status === 'activationIssue'" class="billing-record-hint">{{ t('billDoNotPayAgain') }}</small>
@@ -1419,7 +1500,7 @@ function confirmModal() {
               <p v-if="view === 'checkout'">{{ t(checkoutUpgrade ? 'reviewUpgradeNote' : 'review') }}</p>
             </div>
           </div>
-          <div v-if="checkoutOrder" class="billing-card bc-checkout-grid">
+          <div v-if="checkoutOrder && checkoutLayout === 'double'" class="billing-card bc-checkout-grid bc-checkout-grid--historical">
             <section class="bc-checkout-options" aria-labelledby="checkout-plan-title">
               <div v-if="currentOrder.status === 'failed'" class="bc-alert danger" role="alert"><div><strong>{{ t('failedTitle') }}</strong><p>{{ t('unchanged') }}</p></div></div>
               <div class="bc-checkout-plan-heading">
@@ -1478,19 +1559,12 @@ function confirmModal() {
                   <span class="bc-checkout-cycle-note">{{ interval === 'yearly' ? t('annually', { price: billingMoney(planPrice({ plan: currentOrder.plan, cycle: interval })) }) : t('monthlyBill') }}</span>
                 </label>
               </fieldset>
-              <fieldset v-if="currentOrder.action !== 'upgrade'" class="bc-checkout-renewal-choice bc-checkout-renewal-mode" :disabled="stripeActive">
-                <legend>{{ t('renewalSettings') }}</legend>
-                <label><input type="radio" name="checkout-renewal" :checked="!standardAutoRenew" @change="currentOrder.autoRenewRequested = false"><span>{{ t('manualRenewalShort') }}</span></label>
-                <label><input type="radio" name="checkout-renewal" :checked="standardAutoRenew" @change="currentOrder.autoRenewRequested = true"><span>{{ t('checkoutAutoRenewal') }}</span></label>
-              </fieldset>
               <div v-if="checkoutUpgrade" class="bc-upgrade-notes">
                 <i18n-t keypath="checkoutProrationNote" tag="p" class="bc-checkout-note" scope="global">
                   <template #difference><strong>{{ t('checkoutUpgradeDifference') }}</strong></template>
                 </i18n-t>
-                <p class="bc-checkout-note">{{ t('upgradeBillingPeriodNote', { method: t(standardAutoRenew ? 'checkoutAutoRenewal' : 'manualRenewalShort') }) }}</p>
                 <p v-if="subscription?.scheduled" class="bc-checkout-note">{{ t('upgradeClearsSchedule') }}</p>
               </div>
-              <p v-else class="bc-checkout-note bc-review-renewal" aria-live="polite">{{ standardAutoRenew ? renewalSchedule(currentOrder) : t('oneTimePayment') }}</p>
               <p v-if="recovery?.stage === 'ended'" class="bc-checkout-note">{{ t('recoveryNoDataPromise') }}</p>
             </section>
             <section class="bc-checkout-summary" aria-labelledby="checkout-summary-title">
@@ -1510,15 +1584,16 @@ function confirmModal() {
                   <div><dt>{{ t('checkoutSubtotalBeforeTax') }}</dt><dd>{{ billingMoney(checkoutTax.subtotal) }}</dd></div>
                   <div><dt>{{ t('checkoutTax') }}</dt><dd>{{ billingMoney(checkoutTax.tax) }}</dd></div>
                 </dl>
-                <p class="bc-checkout-note bc-checkout-tax">{{ t(stripeSandboxCheckout ? 'stripeTaxAtCheckout' : 'checkoutDemoTaxNote') }}</p>
+                <p v-if="stripeSandboxCheckout" class="bc-checkout-note bc-checkout-tax">{{ t('stripeTaxAtCheckout') }}</p>
                 <div class="bc-checkout-review-actions">
                   <dl class="bc-checkout-total" aria-live="polite">
                     <dt>{{ t(stripeSandboxCheckout ? 'checkoutEstimatedTotal' : checkoutUpgrade ? 'upgradeOrderTotal' : 'checkoutTotalWithTax') }}</dt>
                     <dd><strong>{{ billingMoney(currentOrder.amount) }}</strong></dd>
                   </dl>
-                  <button v-if="!stripeSandboxCheckout" ref="hostedContinue" type="button" class="btn primary" :aria-describedby="checkoutUnavailable ? 'checkout-unavailable-note' : undefined" @click="continueToHostedPayment">{{ t(checkoutUnavailable ? 'checkoutRetryOpening' : 'stripeContinue') }}</button>
+                  <p id="checkout-renewal-note" class="bc-checkout-note bc-review-renewal" aria-live="polite">{{ checkoutRenewalNote(currentOrder) }}</p>
+                  <button v-if="!stripeSandboxCheckout" ref="hostedContinue" type="button" class="btn primary" :aria-describedby="checkoutUnavailable ? 'checkout-renewal-note checkout-unavailable-note' : 'checkout-renewal-note'" @click="continueToHostedPayment">{{ t(checkoutUnavailable ? 'checkoutRetryOpening' : 'stripeContinue') }}</button>
                 </div>
-                <StripeCheckoutPreview v-if="stripeSandboxCheckout" :key="`${profile}:${currentOrder.id}`" :order="currentOrder" variant="hosted" :auto-renew="standardAutoRenew" :profile="profile" @active="stripeActive = $event" @paid="completeStripePreview" />
+                <StripeCheckoutPreview v-if="stripeSandboxCheckout" :key="`${profile}:${currentOrder.id}`" :order="currentOrder" variant="hosted" renewal-note-id="checkout-renewal-note" :auto-renew="standardAutoRenew" :profile="profile" @active="stripeActive = $event" @paid="completeStripePreview" />
                 <div role="status">
                   <p v-if="checkoutUnavailable" id="checkout-unavailable-note" class="bc-checkout-note bc-checkout-unavailable">{{ t('checkoutUnavailableNote') }}</p>
                 </div>
@@ -1533,8 +1608,166 @@ function confirmModal() {
               </div>
             </section>
           </div>
+          <div v-else-if="checkoutOrder" class="billing-card bc-checkout-review" :class="`bc-checkout-review--${checkoutLayout}`">
+            <template v-if="inlineCheckout">
+              <div v-if="stripeSandboxCheckout" ref="inlinePaymentFields" class="bc-inline-payment-fields" />
+              <section v-else class="bc-inline-payment-fields" aria-labelledby="inline-payment-title">
+                <section v-if="availableWallets.length && !demoCheckoutUnavailable" class="bc-inline-express" aria-labelledby="inline-express-title" aria-describedby="inline-payment-demo-note">
+                  <h4 id="inline-express-title">{{ t('checkoutExpressPayment') }}</h4>
+                  <div class="bc-inline-demo-wallets">
+                    <button v-for="wallet in availableWallets" :key="wallet" type="button" class="btn" :disabled="submittingPayment" @click="payHostedDemo(currentOrder, wallet)">{{ t(wallet) }}</button>
+                  </div>
+                  <div class="bc-inline-express-divider">{{ t('checkoutPaymentOr') }}</div>
+                </section>
+                <h4 id="inline-payment-title">{{ t('checkoutBillingInformation') }}</h4>
+                <StripeDemoPaymentFields billing-first />
+                <p id="inline-payment-demo-note" class="bc-checkout-note">{{ t('stripeDemoNoCharge') }}</p>
+              </section>
+            </template>
+            <div class="bc-checkout-order-pane" :class="{ 'billing-card': inlineCheckout }">
+              <div v-if="currentOrder.status === 'failed'" class="bc-alert danger" role="alert"><div><strong>{{ t('failedTitle') }}</strong><p>{{ t('unchanged') }}</p></div></div>
+              <div class="bc-checkout-overview" :class="{ 'bc-inline-order-title': inlineCheckout }">
+                <p v-if="inlineCheckout">{{ t('checkoutPaymentSummary') }}</p>
+                <div v-if="inlineCheckout" class="bc-inline-plan-heading">
+                  <h3>{{ orderTitle(currentOrder) }}</h3>
+                  <button v-if="canChangeCheckoutPlan" type="button" class="bc-checkout-secondary-button bc-checkout-edit" :disabled="submittingPayment || stripeActive" @click="changeCheckoutPlan">{{ t('checkoutChangePlan') }}</button>
+                </div>
+                <h3 v-else>{{ orderTitle(currentOrder) }}</h3>
+              </div>
+              <div class="bc-checkout-settings">
+                <div v-if="!inlineCheckout" class="bc-checkout-review-row">
+                  <span class="bc-checkout-row-label">{{ t('plan') }}</span>
+                  <strong>{{ t(currentOrder.plan) }}</strong>
+                  <button v-if="canChangeCheckoutPlan" type="button" class="bc-checkout-secondary-button bc-checkout-edit" :disabled="submittingPayment || stripeActive" @click="changeCheckoutPlan">{{ t('checkoutChangePlan') }}</button>
+                </div>
+                <component :is="inlineCheckout ? 'section' : 'details'" v-if="!checkoutUpgrade" class="bc-checkout-benefits" :class="inlineCheckout ? 'bc-inline-benefits' : 'bc-checkout-disclosure'">
+                  <h4 v-if="inlineCheckout">{{ t('checkoutBenefits') }}</h4>
+                  <summary v-else>{{ t('checkoutViewBenefits') }} <ChevronDown class="icon" aria-hidden="true" /></summary>
+                  <dl class="billing-summary">
+                    <div class="bc-checkout-quota">
+                      <dt><HardDrive v-if="inlineCheckout" class="icon" aria-hidden="true" />{{ t('planStorageCapacity') }}</dt>
+                      <dd>{{ size(planFor(currentOrder.plan).storage) }}</dd>
+                      <dd v-if="!inlineCheckout" class="bc-checkout-quota-note">{{ t('checkoutStorageNote') }}</dd>
+                    </div>
+                    <div class="bc-checkout-quota">
+                      <dt><Sparkles v-if="inlineCheckout" class="icon" aria-hidden="true" />{{ t('checkoutTokenQuota') }}</dt>
+                      <dd>{{ number(planFor(currentOrder.plan).tokens) }}</dd>
+                      <dd v-if="!inlineCheckout" class="bc-checkout-quota-note">{{ t('checkoutQuotaNote', { noRollover: t('checkoutQuotaNoRollover') }) }}</dd>
+                    </div>
+                    <template v-if="!inlineCheckout">
+                      <div v-for="benefit in secondaryCheckoutBenefits(currentOrder)" :key="benefit.label"><dt>{{ t(benefit.label) }}</dt><dd>{{ benefit.value }}</dd></div>
+                    </template>
+                  </dl>
+                  <details v-if="inlineCheckout" class="bc-inline-benefits-more">
+                    <summary>{{ t('checkoutViewAllBenefits') }} <ChevronDown class="icon" aria-hidden="true" /></summary>
+                    <dl class="billing-summary">
+                      <div v-for="benefit in secondaryCheckoutBenefits(currentOrder)" :key="benefit.label">
+                        <dt><component :is="benefit.icon" class="icon" aria-hidden="true" />{{ t(benefit.label) }}</dt><dd>{{ benefit.value }}</dd>
+                      </div>
+                    </dl>
+                  </details>
+                </component>
+                <component :is="inlineCheckout ? 'div' : 'details'" v-if="currentOrder.action === 'purchase'" class="bc-checkout-edit-setting">
+                  <summary v-if="!inlineCheckout" class="bc-checkout-review-row">
+                    <span class="bc-checkout-row-label">{{ t('interval') }}</span>
+                    <strong>{{ t(currentOrder.cycle) }}</strong>
+                    <span class="bc-checkout-edit">{{ t('checkoutEdit') }} <ChevronDown class="icon" aria-hidden="true" /></span>
+                  </summary>
+                  <fieldset class="bc-checkout-renewal-choice bc-checkout-cycles" :aria-label="t('interval')" :disabled="submittingPayment || stripeActive">
+                    <legend v-if="inlineCheckout">{{ t('interval') }}</legend>
+                    <label v-for="interval in checkoutCycles" :key="interval">
+                      <span class="bc-checkout-cycle-heading">
+                        <input type="radio" name="checkout-cycle" :value="interval" :checked="currentOrder.cycle === interval" @change="selectCheckoutCycle(currentOrder, interval)">
+                        <strong>{{ t(interval) }}</strong>
+                        <small v-if="interval === 'yearly'" class="yearly-savings-badge">{{ t('yearlySavingsBadge') }}</small>
+                      </span>
+                      <span class="bc-checkout-cycle-price"><strong>{{ billingMoney(planPrice({ plan: currentOrder.plan, cycle: interval }) / (interval === 'yearly' ? 12 : 1)) }}</strong> {{ t('monthRate') }}</span>
+                      <span class="bc-checkout-cycle-note">{{ interval === 'yearly' ? t('annually', { price: billingMoney(planPrice({ plan: currentOrder.plan, cycle: interval })) }) : t('monthlyBill') }}</span>
+                    </label>
+                  </fieldset>
+                </component>
+                <template v-if="checkoutUpgrade">
+                  <div class="bc-checkout-review-row bc-review-period">
+                    <span class="bc-checkout-row-label">{{ t('expectedEffectiveDate') }}</span>
+                    <strong>{{ date(currentOrder.effective) }}</strong>
+                  </div>
+                  <div class="bc-checkout-review-row bc-review-period">
+                    <span class="bc-checkout-row-label">{{ t('checkoutCurrentPeriodEnd') }}</span>
+                    <strong>{{ t('checkoutUnchangedPeriodEnd', { date: date(currentOrder.end) }) }}</strong>
+                  </div>
+                </template>
+                <div v-else class="bc-checkout-review-row bc-review-period">
+                  <span class="bc-checkout-row-label">{{ t(currentOrder.action === 'renewal' ? 'checkoutRenewalPeriod' : 'checkoutPurchasePeriod') }}</span>
+                  <strong aria-live="polite">{{ t('checkoutPeriodRange', { start: date(currentOrder.effective), end: date(currentOrder.end) }) }}</strong>
+                </div>
+              </div>
+              <table v-if="checkoutUpgrade && subscription" class="bc-scheduled-comparison bc-upgrade-comparison">
+                <caption>{{ t('upgradeComparisonTitle') }}</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">{{ t('comparisonMetric') }}</th>
+                    <th scope="col"><span>{{ t('current') }}</span>{{ orderTitle(subscription) }}</th>
+                    <th scope="col"><span>{{ t('upgradeTargetPlan') }}</span>{{ orderTitle(currentOrder) }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="row in upgradeComparison" :key="row.label">
+                    <th scope="row">{{ t(row.label) }}</th>
+                    <td>{{ row.previous }}</td>
+                    <td><strong>{{ row.target }}</strong></td>
+                  </tr>
+                </tbody>
+              </table>
+              <div v-if="checkoutUpgrade" class="bc-upgrade-notes">
+                <i18n-t keypath="checkoutProrationNote" tag="p" class="bc-checkout-note" scope="global">
+                  <template #difference><strong>{{ t('checkoutUpgradeDifference') }}</strong></template>
+                </i18n-t>
+                <p v-if="subscription?.scheduled" class="bc-checkout-note">{{ t('upgradeClearsSchedule') }}</p>
+              </div>
+              <p v-if="recovery?.stage === 'ended'" class="bc-checkout-note">{{ t('recoveryNoDataPromise') }}</p>
+              <div class="bc-checkout-payment-actions">
+                <div class="bc-checkout-amount-summary" aria-live="polite">
+                  <dl v-if="!stripeSandboxCheckout" class="billing-summary bc-checkout-tax-breakdown">
+                    <div><dt>{{ t('checkoutSubtotalBeforeTax') }}</dt><dd>{{ billingMoney(checkoutTax.subtotal) }}</dd></div>
+                    <div><dt>{{ t('checkoutTax') }}</dt><dd>{{ billingMoney(checkoutTax.tax) }}</dd></div>
+                  </dl>
+                  <dl class="bc-checkout-total">
+                    <dt>{{ t(stripeSandboxCheckout ? 'checkoutEstimatedTotal' : checkoutUpgrade ? 'upgradeOrderTotal' : 'checkoutTotalWithTax') }}</dt>
+                    <dd><strong>{{ billingMoney(currentOrder.amount) }}</strong></dd>
+                  </dl>
+                  <p v-if="stripeSandboxCheckout" class="bc-checkout-note">{{ t(inlineCheckout ? 'stripeInlineTaxNote' : 'stripeTaxAtCheckout') }}</p>
+                </div>
+                <p id="checkout-renewal-note" class="bc-checkout-note bc-review-renewal" aria-live="polite">{{ checkoutRenewalNote(currentOrder) }}</p>
+                <button v-if="!stripeSandboxCheckout && !inlineCheckout" ref="hostedContinue" type="button" class="btn primary bc-checkout-continue" :aria-describedby="checkoutUnavailable ? 'checkout-renewal-note checkout-unavailable-note' : 'checkout-renewal-note'" @click="continueToHostedPayment">{{ t(checkoutUnavailable ? 'checkoutRetryOpening' : 'stripeContinue') }}</button>
+                <button v-else-if="!stripeSandboxCheckout" type="button" class="btn primary bc-checkout-continue" aria-describedby="checkout-renewal-note" :disabled="submittingPayment || demoCheckoutUnavailable" @click="payHostedDemo(currentOrder, 'card')">{{ t(submittingPayment ? 'paymentSubmitting' : standardAutoRenew && !checkoutUpgrade ? 'stripeSubscribe' : 'stripePay') }}</button>
+                <StripeCheckoutPreview v-else :key="`${profile}:${currentOrder.id}:${inlineCheckout}`" :order="currentOrder" :variant="inlineCheckout ? 'elements' : 'hosted'" :auto-renew="standardAutoRenew" :profile="profile" :fields-target="inlinePaymentFields" renewal-note-id="checkout-renewal-note" @active="stripeActive = $event" @paid="completeStripePreview" />
+                <div role="status">
+                  <p v-if="checkoutUnavailable || (inlineCheckout && demoCheckoutUnavailable)" id="checkout-unavailable-note" class="bc-checkout-note bc-checkout-unavailable">{{ t('checkoutUnavailableNote') }}</p>
+                </div>
+                <p v-if="!inlineCheckout && !stripeSandboxCheckout && !checkoutUnavailable" class="bc-checkout-note bc-review-handoff">{{ t(currentOrder.action === 'upgrade' ? 'stripeUpgradeHandoff' : 'stripeHostedNote') }}</p>
+              </div>
+              <details class="bc-checkout-disclosure bc-checkout-order-breakdown">
+                <summary>{{ t('checkoutViewOrderDetails') }} <ChevronDown class="icon" aria-hidden="true" /></summary>
+                <section class="bc-checkout-order-meta" aria-labelledby="checkout-order-details-title">
+                  <h4 id="checkout-order-details-title">{{ t('orderDetails') }}</h4>
+                  <dl class="billing-summary">
+                    <div><dt>{{ t('orderType') }}</dt><dd>{{ t(currentOrder.action) }}</dd></div>
+                    <div><dt>{{ t('orderNumber') }}</dt><dd>{{ currentOrder.id }}</dd></div>
+                    <div v-if="checkoutUpgrade"><dt>{{ t('upgradeRenewalPrice') }}</dt><dd>{{ formatCyclePrice(currentOrder.price, currentOrder.cycle) }}</dd></div>
+                  </dl>
+                </section>
+              </details>
+              <div class="bc-checkout-secondary-actions">
+                <button type="button" class="bc-checkout-secondary-button" aria-haspopup="dialog" :disabled="submittingPayment || stripeActive" @click="openModal('cancelOrder')">{{ t('cancelOrder') }}</button>
+                <button type="button" class="bc-checkout-secondary-button bc-checkout-support-button" aria-haspopup="dialog" @click="openModal('billingSupport')">
+                  <Mail class="icon" aria-hidden="true" />
+                  <span>{{ t('billingSupport') }}</span>
+                </button>
+              </div>
+            </div>
+          </div>
           <template v-else-if="view === 'order'">
-            <div class="bc-order-drawer-backdrop" aria-hidden="true" @click="go(route.fromPayments ? 'payments' : 'billing')" />
+            <div class="bc-order-drawer-backdrop" aria-hidden="true" @click="closeOrderDrawer" />
             <aside class="bc-order-drawer" aria-labelledby="order-drawer-title" aria-modal="true" role="dialog">
               <header class="bc-order-drawer-header">
                 <div>
@@ -1542,7 +1775,7 @@ function confirmModal() {
                   <h2 id="order-drawer-title">{{ orderTitle(currentOrder) }}</h2>
                   <p>{{ currentOrder.id }}</p>
                 </div>
-                <button type="button" class="btn icon-only" :aria-label="t('close')" @click="go(route.fromPayments ? 'payments' : 'billing')">×</button>
+                <button type="button" class="btn icon-only" :aria-label="t('close')" @click="closeOrderDrawer">×</button>
               </header>
               <div class="bc-order-drawer-content">
                 <div class="bc-order-drawer-status-row">
@@ -1550,7 +1783,7 @@ function confirmModal() {
                 </div>
                 <div class="bc-order-drawer-amount" :class="{ 'is-quoted': !orderPayment?.amountLabel }">
                   <span>{{ t(orderPayment?.amountLabel ?? 'quotedAmount') }}</span>
-                  <strong>{{ billingMoney(currentOrder.amount) }}</strong>
+                  <strong>{{ orderPaymentAmountIsConfirmed(currentOrder) ? paidAmount(currentOrder) : billingMoney(currentOrder.amount) }}</strong>
                   <small v-if="currentOrder.action === 'upgrade'">{{ t('orderProrationNote') }}</small>
                 </div>
                 <section class="bc-order-drawer-section" aria-labelledby="order-info-title">
@@ -1561,9 +1794,13 @@ function confirmModal() {
                     <div><dt>{{ t('orderType') }}</dt><dd>{{ t(currentOrder.action) }}</dd></div>
                     <div><dt>{{ t('orderTime') }}</dt><dd>{{ orderCreatedAt(currentOrder) }}</dd></div>
                     <template v-if="orderPeriod">
-                      <div><dt>{{ t(orderPeriod.start) }}</dt><dd>{{ date(currentOrder.effective) }}</dd></div>
+                      <div v-if="currentOrder.status === 'paid' && currentOrder.appliedOn && currentOrder.appliedOn !== currentOrder.effective"><dt>{{ t('expectedEffectiveDate') }}</dt><dd>{{ date(currentOrder.effective) }}</dd></div>
+                      <div><dt>{{ t(orderPeriod.start) }}</dt><dd>{{ date(currentOrder.status === 'paid' ? currentOrder.appliedOn ?? currentOrder.effective : currentOrder.effective) }}</dd></div>
                       <div><dt>{{ t(orderPeriod.end) }}</dt><dd>{{ date(currentOrder.end) }}</dd></div>
                     </template>
+                    <div v-if="currentOrder.proration"><dt>{{ t('orderProrationPeriod') }}</dt><dd>{{ date(currentOrder.effective) }} – {{ date(currentOrder.end) }}</dd></div>
+                    <div v-if="currentOrder.proration"><dt>{{ t('orderProrationCalculation') }}</dt><dd>{{ t('orderProrationFormula', { before: billingMoney(currentOrder.proration.previousPrice), after: billingMoney(currentOrder.price), remaining: currentOrder.proration.remainingDays, total: currentOrder.proration.totalDays }) }}</dd></div>
+                    <div v-if="currentOrder.issue"><dt>{{ t('orderIssueDate') }}</dt><dd>{{ date(currentOrder.issue.date) }}</dd></div>
                   </dl>
                 </section>
                 <section class="bc-order-drawer-section" aria-labelledby="payment-info-title">
@@ -1571,13 +1808,16 @@ function confirmModal() {
                   <dl class="billing-summary">
                     <div v-if="orderPayment"><dt>{{ t('paymentStatus') }}</dt><dd><span class="billing-state" :class="orderPayment.tone">{{ t(orderPayment.status) }}</span></dd></div>
                     <div v-if="currentOrder.paymentMethod"><dt>{{ t('paymentMethod') }}</dt><dd>{{ paymentMethodLabel(currentOrder.paymentMethod, currentOrder.paymentCardLast4) }}</dd></div>
-                    <div v-if="orderPaidAt(currentOrder)"><dt>{{ t('paymentTime') }}</dt><dd>{{ orderPaidAt(currentOrder) }}</dd></div>
+                    <div v-if="orderPaidAt(currentOrder)"><dt>{{ t(paymentTimestampLabel(currentOrder)) }}</dt><dd>{{ orderPaidAt(currentOrder) }}</dd></div>
+                    <div v-if="currentOrder.charge?.reference"><dt>{{ t('paymentReference') }}</dt><dd class="bc-payment-reference">{{ currentOrder.charge.reference }}</dd></div>
+                    <div v-if="stripeInvoices.has(currentOrder)"><dt>{{ t('paymentDocument') }}</dt><dd><a class="btn link" :href="stripeInvoices.get(currentOrder)" target="_blank" rel="noopener noreferrer">{{ t('paymentViewInvoice') }}</a></dd></div>
                   </dl>
                 </section>
-                <p v-if="currentOrder.status === 'activationIssue'" class="billing-notice">{{ t('activationIssueNote') }}</p>
-                <p v-if="currentOrder.status === 'superseded'" class="billing-notice">{{ t('supersededNote') }}</p>
+                <p v-if="currentOrder.status === 'activationIssue'" class="billing-notice">{{ t('activationIssueProgressNote') }}</p>
+                <p v-if="orderIssueReason" class="billing-notice">{{ t(orderIssueReason) }}</p>
               </div>
               <footer v-if="billingRecordFor(currentOrder.status).action !== 'billViewDetails'" class="bc-order-drawer-footer">
+                <button v-if="currentOrder.status === 'activationIssue'" type="button" class="btn" aria-haspopup="dialog" @click="openModal('billingSupport')">{{ t('billingSupport') }}</button>
                 <button type="button" class="btn primary" @click="openOrder(currentOrder)">{{ t(billingRecordFor(currentOrder.status).action) }}</button>
               </footer>
             </aside>
@@ -1603,7 +1843,7 @@ function confirmModal() {
                 </dd>
               </div>
               <div><dt>{{ t('plan') }}</dt><dd>{{ orderTitle(currentOrder) }}</dd></div>
-              <div><dt>{{ t(orderPayment?.amountLabel ?? 'orderAmount') }}</dt><dd><strong>{{ billingMoney(currentOrder.amount) }}</strong></dd></div>
+              <div><dt>{{ t(orderPayment?.amountLabel ?? 'orderAmount') }}</dt><dd><strong>{{ orderPaymentAmountIsConfirmed(currentOrder) ? paidAmount(currentOrder) : billingMoney(currentOrder.amount) }}</strong></dd></div>
               <div v-if="currentOrder.paymentMethod"><dt>{{ t('paymentMethod') }}</dt><dd>{{ paymentMethodLabel(currentOrder.paymentMethod, currentOrder.paymentCardLast4) }}</dd></div>
               <div v-if="currentOrder.status === 'paid'"><dt>{{ t('periodEnd') }}</dt><dd>{{ date(currentOrder.end) }}</dd></div>
             </dl>
@@ -1629,6 +1869,10 @@ function confirmModal() {
         <fieldset class="scenario-profiles"><legend>{{ t('demoProfile') }}</legend><button v-for="item in profiles" :key="item" type="button" class="btn" :aria-pressed="profile === item" @click="switchProfile(item)">{{ t(item) }}</button></fieldset>
         <p v-if="!personal" class="scenario-profile-note">{{ t('organizationMemberNote') }}</p>
         <template v-if="personal">
+        <fieldset class="scenario-profiles" :disabled="checkoutLayoutLocked">
+          <legend>{{ t('checkoutLayoutCompare') }}</legend>
+          <button v-for="option in checkoutLayoutOptions" :key="option.id" type="button" class="btn" :aria-pressed="checkoutLayout === option.id" @click="selectCheckoutLayout(option.id)">{{ t(option.label) }}</button>
+        </fieldset>
         <p>{{ t('demoHint') }}</p>
         <div v-if="loadedScenario" class="scenario-reload">
           <span>{{ t('demoLoadedScenario', { scenario: t(loadedScenario) }) }}</span>

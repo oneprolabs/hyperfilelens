@@ -10,21 +10,21 @@ The Website preview adds a **Pricing** anchor and Personal Edition pricing cards
 
 The preview follows the local configuration prototype's layout and uses the four tiers in `public/assets/personal-edition-subscription-plans.html`, with fixed, tax-inclusive USD pricing. Free users start on the subscription overview with their current allowances and can open **Compare Plans**, which defaults to yearly. Existing subscribers see their current billing cycle selected when changing plans. Both intervals are always available in the plan picker. The default preview has no backend, real payment, or production route.
 
-### Stripe-hosted full-page checkout preview
+### Checkout layout comparison
 
-On the standard `5187` preview, review a purchase, renewal, or upgrade order and choose **Continue to Payment**. The standalone Stripe-style payment page uses fixed sample payment details and the existing simulated payment outcomes. Upgrade payment shows the one-time prorated invoice for the existing subscription, not a new subscription. Returning without paying keeps the order open. The page approximates Stripe’s layout without sending information to Stripe.
+Checkout opens in **Inline Stripe** by default. To compare versions, open **Billing Scenarios → Checkout Layout** in the top bar and choose **Single Column**, **Two Columns**, or **Inline Stripe**. Switching layouts retains the order and cycle. New subscriptions renew automatically, with the next charge and cancellation instructions shown next to the payment button. Checkout does not change an existing subscription’s renewal setting. Both review layouts continue to the standalone Stripe-style payment page. The inline layout puts payment fields beside the order summary and submits from the same screen. In the standard preview, the demo wallet setting controls simulated Apple Pay and Google Pay buttons on both the inline and standalone payment pages. All three layouts use fixed sample payment details and simulated outcomes; no payment information is sent to Stripe.
 
-### Stripe-hosted checkout (local sandbox)
+### Stripe checkout (local sandbox)
 
 From `src/frontend`, set `HFL_STRIPE_PREVIEW_SECRET_KEY` and `HFL_STRIPE_PREVIEW_PUBLISHABLE_KEY` in your local shell or `.env.local` to test keys from the same Stripe sandbox. Never use live keys or share the secret in chat. Optionally set `HFL_STRIPE_PREVIEW_INCLUSIVE_TAX_RATE` to the ID of an inclusive test tax rate to compare the tax breakdown.
 
 Run `npm run subscription:stripe` and open `http://127.0.0.1:5189/`. As a Free user, open **Compare Plans** and select a paid plan. With test keys configured, **Continue to Payment** opens the actual Stripe-hosted test page. Without them, it opens the simulated payment page and never contacts Stripe. The Stripe sandbox's branding, payment methods, and client/device eligibility determine what appears. Use only Stripe test card values. Wallets won't appear unless Stripe and the browser make them available.
 
-The sandbox covers first purchase, monthly/yearly, and manual/automatic renewal. Going back without paying keeps the local order open; only a Stripe-confirmed payment updates local demo entitlements. Stripe test subscriptions can be cleaned up in the sandbox Dashboard. Upgrade, renewals after purchase, activation failures, and recovery remain local simulations; this is not a production integration or a static portal deployment.
+The sandbox covers first purchase of monthly and yearly auto-renewing subscriptions. **Inline Stripe** mounts Stripe Billing Address and Payment Elements on the review page. Close the active form before editing the order or switching layouts. Going back without paying keeps the local order open; only a Stripe-confirmed payment updates local demo entitlements. Stripe test subscriptions can be cleaned up in the sandbox Dashboard. Upgrade, renewals after purchase, activation failures, and recovery remain local simulations; this is not a production integration or a static portal deployment.
 
 ### Billing scenarios
 
-Under Configuration, the Subscription group links to Current Subscription, Plans & Pricing, Subscription History, and Orders & Payments. Resource Usage stays under Account. The preview shows confirmed demo payments separately from unpaid orders; subscription history is derived from activated orders and any current scheduled change, not a separate audit log.
+Under Configuration, the Subscription group links to Current Subscription, Plans & Pricing, Subscription History, and Orders & Payments. Resource Usage stays under Account. Subscription history combines activated orders with local records of scheduled changes, expiry, and switching to Free. Older accounts retain their existing rows but may lack before/after or actual activation details. The preview lists confirmed charges separately from unpaid orders. For Stripe sandbox payments, checkout confirmation supplies the amount and available reference; a Stripe invoice link is shown only if returned and is not saved to browser storage.
 
 The public pricing catalog lists Free, Plus, and Pro. Max remains in the internal catalog for historical orders and existing subscriptions, but is not offered to new buyers. Download allowances are listed without assuming a reset or overage policy.
 

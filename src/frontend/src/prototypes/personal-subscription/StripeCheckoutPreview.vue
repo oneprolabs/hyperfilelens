@@ -1,28 +1,47 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { Order } from './model'
+import type { Order, StripePreviewCharge } from './model'
 
-type ElementHandle = { mount: (target: HTMLElement) => void; destroy: () => void; on: (event: 'confirm', handler: (event: unknown) => void) => void }
+type ElementHandle = { mount: (target: HTMLElement) => void; destroy: () => void }
+type ExpressElementHandle = ElementHandle & {
+  on(event: 'confirm', handler: (event: unknown) => void): void
+  on(event: 'ready', handler: (event: { availablePaymentMethods?: Record<string, boolean> }) => void): void
+}
 type Actions = { confirm: (options?: { expressCheckoutConfirmEvent: unknown }) => Promise<{ type: string; error?: { message: string } }> }
 type Checkout = {
   loadActions: () => Promise<{ type: 'success'; actions: Actions } | { type: 'error' }>
   createPaymentElement: () => ElementHandle
-  createExpressCheckoutElement: () => ElementHandle
+  createBillingAddressElement: () => ElementHandle
+  createExpressCheckoutElement: () => ExpressElementHandle
 }
-type StripeWindow = Window & { Stripe?: (key: string, options: { locale: string }) => { initCheckoutElementsSdk: (options: { clientSecret: string; elementsOptions: { appearance: { theme: 'stripe' } } }) => Checkout } }
-type Result = { token?: string; url?: string; clientSecret?: string; publishable?: string; configured?: boolean; hasTax?: boolean; paid?: boolean; status?: string }
+const appearance = {
+  theme: 'stripe',
+  variables: {
+    colorPrimary: '#635bff', colorText: '#263044', colorBackground: '#fff',
+    fontFamily: 'system-ui, sans-serif', fontSizeBase: '14px', borderRadius: '7px', spacingUnit: '4px',
+  },
+  rules: {
+    '.Input': { border: '1px solid #d7dbe0', boxShadow: 'none', padding: '12px' },
+    '.Input:focus': { borderColor: '#635bff', boxShadow: '0 0 0 1px #635bff' },
+    '.Label': { marginBottom: '6px' },
+  },
+} as const
+type StripeWindow = Window & { Stripe?: (key: string, options: { locale: string }) => { initCheckoutElementsSdk: (options: { clientSecret: string; elementsOptions: { appearance: typeof appearance } }) => Checkout } }
+type Result = { token?: string; url?: string; clientSecret?: string; publishable?: string; configured?: boolean; hasTax?: boolean; paid?: boolean; status?: string; charge?: StripePreviewCharge; mode?: 'subscription' | 'payment' }
 
-const props = defineProps<{ order: Order; variant: 'hosted' | 'elements'; autoRenew: boolean; profile: string }>()
-const emit = defineEmits<{ paid: [order: Order]; active: [active: boolean] }>()
+const props = defineProps<{ order: Order; variant: 'hosted' | 'elements'; autoRenew: boolean; profile: string; fieldsTarget?: HTMLElement; renewalNoteId: string }>()
+const emit = defineEmits<{ paid: [order: Order, charge: StripePreviewCharge, autoRenew: boolean]; active: [active: boolean] }>()
 const { t, locale } = useI18n()
 const payment = ref<HTMLElement>()
 const express = ref<HTMLElement>()
+const billing = ref<HTMLElement>()
 const configured = ref<boolean>()
 const busy = ref(false)
 const error = ref('')
 const result = ref('')
 const ready = ref(false)
+const expressAvailable = ref(false)
 const checking = ref(false)
 const hasTax = ref(false)
 const token = ref('')
@@ -71,8 +90,9 @@ async function checkStatus() {
   try {
     const status = await request('status', { token: token.value })
     if (status.paid) {
+      if (status.mode !== 'subscription' && status.mode !== 'payment') throw new Error('Unknown checkout mode')
       clearReturn()
-      emit('paid', props.order)
+      emit('paid', props.order, status.charge ?? { source: 'stripe' }, status.mode === 'subscription')
     } else if (status.status === 'expired') {
       clearReturn()
       result.value = 'stripeNotPaid'
@@ -92,10 +112,11 @@ async function checkStatus() {
 }
 
 async function start() {
-  if (busy.value || token.value || !configured.value) return
+  if (busy.value || token.value || !configured.value || (props.variant === 'elements' && !props.fieldsTarget)) return
   busy.value = true
   result.value = ''
   error.value = ''
+  expressAvailable.value = false
   emit('active', true)
   try {
     const session = await request('session', {
@@ -108,19 +129,25 @@ async function start() {
       location.assign(session.url)
       return
     }
-    if (!session.publishable || !session.clientSecret || !payment.value || !express.value) throw new Error('Incomplete session')
+    if (!session.publishable || !session.clientSecret || !payment.value || !express.value || !billing.value) throw new Error('Incomplete session')
     const stripe = (await loadStripe())(session.publishable, { locale: locale.value === 'zh' ? 'zh' : 'en' })
     if (controller.signal.aborted) return
-    const checkout = stripe.initCheckoutElementsSdk({ clientSecret: session.clientSecret, elementsOptions: { appearance: { theme: 'stripe' } } })
+    const checkout = stripe.initCheckoutElementsSdk({ clientSecret: session.clientSecret, elementsOptions: { appearance } })
     const loaded = await checkout.loadActions()
     if (controller.signal.aborted) return
     if (loaded.type !== 'success') throw new Error('Unable to load payment')
     actions = loaded.actions
+    const billingElement = checkout.createBillingAddressElement()
+    mountedElements.push(billingElement)
+    billingElement.mount(billing.value)
     const paymentElement = checkout.createPaymentElement()
     mountedElements.push(paymentElement)
     paymentElement.mount(payment.value)
     const expressElement = checkout.createExpressCheckoutElement()
     mountedElements.push(expressElement)
+    expressElement.on('ready', ({ availablePaymentMethods }) => {
+      expressAvailable.value = Object.values(availablePaymentMethods ?? {}).some(Boolean)
+    })
     expressElement.on('confirm', event => { void confirm(event) })
     expressElement.mount(express.value)
     ready.value = true
@@ -157,6 +184,7 @@ async function close() {
     for (const element of mountedElements.splice(0)) element.destroy()
     actions = undefined
     ready.value = false
+    expressAvailable.value = false
     error.value = ''
     clearReturn()
   } catch {
@@ -177,7 +205,7 @@ onMounted(async () => {
       token.value = saved.token
       emit('active', true)
       await checkStatus()
-    }
+    } else if (configured.value && props.variant === 'elements') await start()
   } catch { configured.value = false }
 })
 
@@ -190,19 +218,29 @@ onUnmounted(() => {
 
 <template>
   <section class="bc-stripe-payment" :aria-busy="busy || checking">
-    <h4>{{ t(variant === 'hosted' ? 'stripeSecurePayment' : 'stripeElements') }}</h4>
+    <h4 v-if="variant === 'hosted'">{{ t('stripeSecurePayment') }}</h4>
     <p v-if="configured === false">{{ t('stripeSetupRequired') }}</p>
-    <p v-else-if="configured">{{ t(variant === 'hosted' ? 'stripeHostedNote' : 'stripeElementsNote') }}</p>
+    <p v-else-if="configured && variant === 'hosted'">{{ t('stripeHostedNote') }}</p>
     <p v-if="configured && !hasTax" class="bc-checkout-note">{{ t('stripeNoTax') }}</p>
-    <div v-if="variant === 'elements'" ref="express" />
-    <div v-if="variant === 'elements'" ref="payment" />
+    <Teleport v-if="variant === 'elements' && fieldsTarget" :to="fieldsTarget">
+      <div class="bc-inline-express" :class="{ 'bc-inline-express--hidden': !expressAvailable || !ready }">
+        <h4>{{ t('checkoutExpressPayment') }}</h4>
+        <div ref="express" />
+        <div class="bc-inline-express-divider">{{ t('checkoutPaymentOr') }}</div>
+      </div>
+      <h4>{{ t('checkoutBillingInformation') }}</h4>
+      <p v-if="busy && !ready" role="status">{{ t('stripeLoading') }}</p>
+      <div ref="billing" />
+      <h4>{{ t('stripeSecurePayment') }}</h4>
+      <div ref="payment" />
+    </Teleport>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="result" role="status">{{ t(result) }}</p>
     <div v-if="configured" class="bc-page-actions">
-      <button v-if="!token" type="button" class="btn primary" :disabled="busy" @click="start">{{ t(busy ? 'stripeLoading' : variant === 'hosted' ? 'stripeContinue' : 'stripeLoadPayment') }}</button>
-      <button v-if="ready" type="button" class="btn primary" :disabled="busy" @click="confirm()">{{ t(busy ? 'paymentSubmitting' : autoRenew ? 'stripeSubscribe' : 'stripePay') }}</button>
+      <button v-if="!token" type="button" class="btn primary" :aria-describedby="renewalNoteId" :disabled="busy" @click="start">{{ t(busy ? 'stripeLoading' : variant === 'hosted' ? 'stripeContinue' : 'stripeLoadPayment') }}</button>
+      <button v-if="ready" type="button" class="btn primary" :aria-describedby="renewalNoteId" :disabled="busy || checking" @click="confirm()">{{ t(busy ? 'paymentSubmitting' : autoRenew ? 'stripeSubscribe' : 'stripePay') }}</button>
       <button v-else-if="token && !busy" type="button" class="btn" :disabled="checking" @click="checkStatus">{{ t('refreshStatus') }}</button>
-      <button v-if="token && result !== 'stripeAwaitingPayment'" type="button" class="btn" :disabled="busy || checking" @click="close">{{ t('stripeBackToOrder') }}</button>
+      <button v-if="token && result !== 'stripeAwaitingPayment'" type="button" class="btn" :disabled="busy || checking" @click="close">{{ t(variant === 'elements' ? 'checkoutCloseInlinePayment' : 'stripeBackToOrder') }}</button>
     </div>
   </section>
 </template>

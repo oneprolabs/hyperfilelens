@@ -2,12 +2,27 @@
 import { useI18n } from 'vue-i18n'
 
 const { t } = useI18n()
-withDefaults(defineProps<{ cardNumber?: string }>(), { cardNumber: '4242 4242 4242 4242' })
+withDefaults(defineProps<{ cardNumber?: string; billingFirst?: boolean }>(), { cardNumber: '4242 4242 4242 4242' })
 </script>
 
 <template>
-  <div class="stripe-demo-fields">
-    <label>
+  <div class="stripe-demo-fields" :class="{ 'stripe-demo-fields--inline': billingFirst }">
+    <template v-if="billingFirst">
+      <label>
+        <span>{{ t('stripeDemoCardholder') }}</span>
+        <input value="Alex Morgan" readonly>
+      </label>
+      <label>
+        <span>{{ t('stripeDemoCountry') }}</span>
+        <input :value="t('stripeDemoUnitedStates')" readonly>
+      </label>
+      <label>
+        <span>{{ t('stripeDemoStreetAddress') }}</span>
+        <input value="123 Market Street" readonly>
+      </label>
+      <h4>{{ t('stripeSecurePayment') }}</h4>
+    </template>
+    <label v-if="!billingFirst">
       <span>{{ t('stripeDemoEmail') }}</span>
       <input value="buyer@example.com" readonly>
     </label>
@@ -24,11 +39,11 @@ withDefaults(defineProps<{ cardNumber?: string }>(), { cardNumber: '4242 4242 42
         </div>
       </div>
     </fieldset>
-    <label>
+    <label v-if="!billingFirst">
       <span>{{ t('stripeDemoCardholder') }}</span>
       <input value="Alex Morgan" readonly>
     </label>
-    <fieldset>
+    <fieldset v-if="!billingFirst">
       <legend>{{ t('stripeDemoRegion') }}</legend>
       <div class="stripe-demo-card stripe-demo-region">
         <input :aria-label="t('stripeDemoCountry')" :value="t('stripeDemoUnitedStates')" readonly>
@@ -55,6 +70,11 @@ withDefaults(defineProps<{ cardNumber?: string }>(), { cardNumber: '4242 4242 42
   margin: 0;
   padding: 0;
   border: 0;
+}
+.stripe-demo-fields--inline h4 {
+  margin: 8px 0 0;
+  color: var(--ink);
+  font-size: 14px;
 }
 .stripe-demo-fields legend {
   margin-block-end: 6px;

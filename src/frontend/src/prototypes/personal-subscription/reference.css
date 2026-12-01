@@ -493,6 +493,25 @@
   animation: order-drawer-in 180ms ease-out;
 }
 
+:where(dialog).bc-order-drawer {
+  left: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+}
+
+:where(dialog).bc-order-drawer:not([open]) {
+  display: none;
+}
+
+:where(dialog).bc-order-drawer::backdrop {
+  background: #10111a52;
+}
+
 .bc-order-drawer-header {
   display: flex;
   align-items: flex-start;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { stripeSandboxParams } from './stripeSandbox.server'
+import { stripeConfirmedCharge, stripeSandboxParams } from './stripeSandbox.server'
 
 const purchase = { plan: 'plus', cycle: 'yearly', automaticRenewal: true, language: 'zh' }
 const price = 'line_items[0][price_data]'
@@ -24,6 +24,8 @@ describe('Stripe comparison session parameters', () => {
     const elements = stripeSandboxParams({ ...input, variant: 'elements' }, 'preview-token')!
     expect(hosted.get('ui_mode')).toBe('hosted_page')
     expect(elements.get('ui_mode')).toBe('elements')
+    expect(hosted.get('billing_address_collection')).toBeNull()
+    expect(elements.get('billing_address_collection')).toBe('required')
     expect(hosted.get('success_url')).toBe(elements.get('return_url'))
     expect(hosted.get('cancel_url')).toBe(hosted.get('success_url'))
     expect(elements.get('success_url')).toBeNull()
@@ -37,5 +39,24 @@ describe('Stripe comparison session parameters', () => {
     expect(stripeSandboxParams({ ...purchase, variant: 'hosted', plan: 'free' }, 'token')).toBeNull()
     expect(stripeSandboxParams({ ...purchase, variant: 'other' }, 'token')).toBeNull()
     expect(stripeSandboxParams({ ...purchase, variant: 'hosted', automaticRenewal: 'true' }, 'token')).toBeNull()
+  })
+})
+
+describe('Stripe sandbox reconciliation', () => {
+  const session = { id: 'cs_test_ABC', status: 'complete', payment_status: 'paid', livemode: false }
+
+  it('uses the confirmed amount and a reference from the checkout session', () => {
+    expect(stripeConfirmedCharge({ ...session, amount_total: 614, currency: 'usd', payment_intent: 'pi_123' }))
+      .toMatchObject({ source: 'stripe', amount: 6.14, currency: 'USD', reference: 'pi_123' })
+  })
+
+  it('omits unsupported, unavailable or untrusted details', () => {
+    expect(stripeConfirmedCharge({ ...session, livemode: true })).toBeUndefined()
+    expect(stripeConfirmedCharge({ ...session, payment_status: 'unpaid' })).toBeUndefined()
+    expect(stripeConfirmedCharge({ ...session, amount_total: 614, currency: 'eur' })?.amount).toBeUndefined()
+    expect(stripeConfirmedCharge({ ...session, invoice: { id: 'in_123', hosted_invoice_url: 'https://invoice.stripe.com.example.com/i/123' } }))
+      .toMatchObject({ reference: 'in_123', invoiceUrl: undefined })
+    expect(stripeConfirmedCharge({ ...session, invoice: { id: 'in_123', hosted_invoice_url: 'https://invoice.stripe.com/i/123' } })?.invoiceUrl)
+      .toBe('https://invoice.stripe.com/i/123')
   })
 })

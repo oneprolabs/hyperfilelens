@@ -1,10 +1,35 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { planPrice } from './model'
+import type { StripePreviewCharge } from './model'
 
 const api = 'https://api.stripe.com/v1/checkout/sessions'
 export const stripePreviewOrigin = 'http://127.0.0.1:5189'
 const sessionLifetime = 30 * 60
+
+type StripeSession = { id: string; status: string; payment_status: string; mode?: 'subscription' | 'payment' | 'setup'; client_secret?: string; url?: string; livemode: boolean; amount_total?: number | null; currency?: string | null; payment_intent?: string | null; invoice?: string | { id?: string; hosted_invoice_url?: string | null } | null }
+
+export function stripeConfirmedCharge(session: StripeSession): StripePreviewCharge | undefined {
+  if (session.livemode || session.status !== 'complete' || session.payment_status !== 'paid') return
+  const { amount_total: amount, currency, payment_intent: intent, invoice } = session
+  const invoiceId = typeof invoice === 'string' ? invoice : invoice?.id
+  const reference = intent && /^pi_[A-Za-z0-9]+$/.test(intent) ? intent : invoiceId && /^in_[A-Za-z0-9]+$/.test(invoiceId) ? invoiceId : undefined
+  const invoiceUrl = typeof invoice === 'object' ? invoice?.hosted_invoice_url : undefined
+  return {
+    source: 'stripe',
+    ...(currency === 'usd' && typeof amount === 'number' && Number.isSafeInteger(amount) && amount >= 0 ? { amount: amount / 100, currency: 'USD' } : {}),
+    reference,
+    invoiceUrl: safeStripeInvoiceUrl(invoiceUrl),
+  }
+}
+
+function safeStripeInvoiceUrl(value?: string | null) {
+  if (!value) return
+  try {
+    const url = new URL(value)
+    if (url.origin === 'https://invoice.stripe.com' && !url.username && !url.password) return url.href
+  } catch { return undefined }
+}
 
 export function stripeSandboxParams(value: Record<string, unknown>, token: string, taxRate?: string) {
   const { plan, cycle, variant, automaticRenewal, language } = value
@@ -31,7 +56,10 @@ export function stripeSandboxParams(value: Record<string, unknown>, token: strin
   if (variant === 'hosted') {
     params.set('success_url', returnUrl)
     params.set('cancel_url', returnUrl)
-  } else params.set('return_url', returnUrl)
+  } else {
+    params.set('return_url', returnUrl)
+    params.set('billing_address_collection', 'required')
+  }
   return params
 }
 
@@ -60,7 +88,7 @@ export function stripeSandboxMiddleware(env: Record<string, string | undefined>)
       signal: AbortSignal.timeout(12_000),
     })
     if (!result.ok) throw new Error('Stripe request failed')
-    return await result.json() as { id: string; status: string; payment_status: string; client_secret?: string; url?: string; livemode: boolean }
+    return await result.json() as StripeSession
   }
   return async (request: IncomingMessage, response: ServerResponse, next: () => void) => {
     const route = request.url?.split('?')[0]
@@ -90,10 +118,10 @@ export function stripeSandboxMiddleware(env: Record<string, string | undefined>)
       }
       const saved = typeof input.token === 'string' ? sessions.get(input.token) : undefined
       if (!saved) return send(404, {})
-      const session = await stripe(`/${saved.id}`)
+      const session = await stripe(`/${saved.id}${route === '/__stripe-preview/status' ? '?expand%5B%5D=invoice' : ''}`)
       if (session.livemode) return send(502, {})
       const paid = session.status === 'complete' && session.payment_status === 'paid'
-      if (route === '/__stripe-preview/status') return send(200, { paid, status: session.status })
+      if (route === '/__stripe-preview/status') return send(200, { paid, status: session.status, mode: session.mode, charge: stripeConfirmedCharge(session) })
       if (route === '/__stripe-preview/close') {
         if (session.status === 'open') await stripe(`/${saved.id}/expire`, new URLSearchParams())
         else if (session.status !== 'expired') return send(409, { paid })
