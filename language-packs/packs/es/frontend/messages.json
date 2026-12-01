@@ -418,6 +418,8 @@
     "managedStorageUsageHint": "El uso de almacenamiento incluye los metadatos del repositorio. Los repositorios nuevos pueden ocupar una pequeña cantidad de espacio antes de la primera copia de seguridad.",
     "noRepos": "No hay repositorios configurados.",
     "quotaTitle": "Límites de recursos",
+    "personalPipelineSubtitle": "Origen de producción → Almacenamiento de copias de seguridad → Simulacro de recuperación",
+    "personalStorageLimit": "Límite",
     "quotaAllUnlimited": "Todos los límites actuales de recursos son ilimitados.",
     "quotaUnavailable": "La información de cuotas no está disponible temporalmente.",
     "taskStatisticsUnavailable": "Las estadísticas de tareas no están disponibles temporalmente. Actualice la página para volver a intentarlo.",

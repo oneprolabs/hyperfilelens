@@ -5,7 +5,10 @@ import { beginRouteRequestScope } from './routeRequestAbort'
 import type { DashboardTaskStatistics, TaskStatistics } from './taskApi'
 
 vi.mock('./api', () => ({ api: vi.fn() }))
-vi.mock('../composables/useAuth', () => ({ getEffectiveOrgKey: () => 'test-org' }))
+vi.mock('../composables/useAuth', () => ({
+  getEffectiveOrgKey: () => 'test-org',
+  currentUser: { value: { id: 7, access_profile: { org_key: 'test-org', organization_mode: 'standard' } } },
+}))
 
 const apiMock = vi.mocked(api)
 const stats = (overrides: Partial<TaskStatistics> = {}): TaskStatistics => ({

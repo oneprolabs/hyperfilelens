@@ -392,6 +392,8 @@
   "dashboard.storageTitle": "4589f856f36a77d1f6545c0bc34388f1a1b2f5253c630d019f0d54b98f64cff9",
   "dashboard.noRepos": "a78433cfcdc579a300064013e031dd8c98c8500791086aec13c2b9612eaadc5d",
   "dashboard.quotaTitle": "013cfe3db83ba4b66065b5d233be390ed76764be78d259d18fc87c1af854102b",
+  "dashboard.personalPipelineSubtitle": "7748ee49063db72ff6cd60f1af3785c63f30d4d9d4a638e0a2ad1659b83ba7ca",
+  "dashboard.personalStorageLimit": "b663de8ac40f928cf87f61293bfbb44e140f2c2e5ebfa44a673b3896481ab415",
   "dashboard.quotaAllUnlimited": "050fe92123d149c5456b68a661dc8301a98342de8e198d6ab6633f4ce803b19f",
   "dashboard.quotaUnavailable": "4a5c70743e5437ae5ed09e27e233e283dea5e9b90a84d424b57db31e6c09d602",
   "dashboard.taskStatisticsUnavailable": "764e199aa3e077083894891b8460cf0c023e7bdb865dd0fc13e5ce35ab2d6598",
