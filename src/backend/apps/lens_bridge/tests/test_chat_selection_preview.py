@@ -313,149 +313,67 @@ class ChatSelectionPreviewTests(TestCase):
 
         self.assertEqual(response.status_code, 404)
 
-    @patch(
-        "apps.lens_bridge.services.public_gateway_capacity."
-        "org_public_gateway_used_bytes",
-        return_value=(20, False),
-    )
-    @patch(
-        "apps.lens_bridge.services.chat_selection_preview._effective_limits",
-        return_value={
-            "gateway_select_max_files": 100,
-            "gateway_select_max_bytes": 1_000,
-            "max_public_gateway_capacity_bytes": 100,
-        },
-    )
-    @patch(
-        "apps.lens_bridge.services.chat_selection_preview."
-        "gateway_readiness.require_copilot_gateway"
-    )
-    @patch(
-        "apps.lens_bridge.services.chat_selection_preview."
-        "_configured_gateway_link_for_chat"
-    )
-    @patch("apps.lens_bridge.services.chat_selection_preview.get_quota_provider")
-    def test_public_preview_returns_only_org_capacity(
-        self,
-        get_quota_provider,
-        configured_gateway,
-        _require_gateway,
-        _limits,
-        _used,
-    ):
-        get_quota_provider.return_value = SimpleNamespace()
-        configured_gateway.return_value = SimpleNamespace(
-            scope=LensGatewayLink.GatewayScope.PLATFORM,
-        )
+    def _admission(self, *, provider=None, scope="platform", size_bytes=30):
+        with (
+            patch.object(chat_selection_preview, "get_quota_provider", return_value=provider),
+            patch.object(chat_selection_preview, "_effective_limits", return_value={}),
+            patch.object(chat_selection_preview, "_configured_gateway_link_for_chat",
+                         return_value=SimpleNamespace(scope=scope)),
+            patch.object(chat_selection_preview.gateway_readiness, "require_copilot_gateway"),
+        ):
+            return chat_selection_preview.admission_preview(
+                organization=self.organization, user=self.user, gateway_mode="auto",
+                file_count=20, size_bytes=size_bytes,
+            )
 
-        payload = chat_selection_preview.admission_preview(
-            organization=self.organization,
-            user=self.user,
-            gateway_mode="auto",
-            gateway_link_id=None,
-            file_count=20,
-            size_bytes=30,
-        )
+    def test_public_preview_delegates_to_current_actor_without_org_totals(self):
+        from unittest.mock import Mock
+        from apps.lens_bridge.services.chat_capacity import project_public_capacity
 
+        capacity = project_public_capacity(
+            usage={"used": 20, "status": "complete"},
+            constraints=[(100, 20), (1000, 500)], requested_bytes=30,
+        )
+        preview = Mock(return_value=capacity)
+        payload = self._admission(provider=SimpleNamespace(chat_capacity_preview=preview))
+        preview.assert_called_once_with(self.organization, self.user.pk, 30)
         self.assertTrue(payload["admission"]["allowed"])
-        self.assertEqual(payload["organization_capacity"]["used_bytes"], 20)
-        self.assertEqual(payload["organization_capacity"]["remaining_bytes"], 80)
-        self.assertEqual(payload["organization_capacity"]["after_create_bytes"], 50)
+        self.assertEqual(payload["capacity"]["used_bytes"], 20)
+        self.assertEqual(payload["capacity"]["remaining_bytes"], 80)
+        self.assertEqual(payload["capacity"]["after_create_bytes"], 50)
+        self.assertNotIn("organization_capacity", payload)
         self.assertNotIn("gateway_capacity", payload)
         self.assertNotIn("instance", str(payload))
 
-    @patch(
-        "apps.lens_bridge.services.public_gateway_capacity."
-        "org_public_gateway_used_bytes",
-        return_value=(100, False),
-    )
-    @patch(
-        "apps.lens_bridge.services.chat_selection_preview._effective_limits",
-        return_value={"max_public_gateway_capacity_bytes": 100},
-    )
-    @patch(
-        "apps.lens_bridge.services.chat_selection_preview."
-        "gateway_readiness.require_copilot_gateway"
-    )
-    @patch(
-        "apps.lens_bridge.services.chat_selection_preview."
-        "_configured_gateway_link_for_chat"
-    )
-    @patch("apps.lens_bridge.services.chat_selection_preview.get_quota_provider")
-    def test_public_preview_matches_zero_byte_hard_capacity_semantics(
-        self,
-        get_quota_provider,
-        configured_gateway,
-        _require_gateway,
-        _limits,
-        _used,
-    ):
-        get_quota_provider.return_value = SimpleNamespace()
-        configured_gateway.return_value = SimpleNamespace(
-            scope=LensGatewayLink.GatewayScope.PLATFORM,
-        )
-
-        payload = chat_selection_preview.admission_preview(
-            organization=self.organization,
-            user=self.user,
-            gateway_mode="auto",
-            gateway_link_id=None,
-            file_count=1,
-            size_bytes=0,
-        )
-
+    def test_public_preview_fails_closed_for_an_outdated_installed_provider(self):
+        payload = self._admission(provider=SimpleNamespace())
         self.assertFalse(payload["admission"]["allowed"])
-        self.assertIn(
-            "organization_capacity",
-            payload["admission"]["reasons"],
-        )
+        self.assertFalse(payload["capacity"]["available"])
+        self.assertFalse(payload["capacity"]["unlimited"])
+        self.assertIsNone(payload["capacity"]["used_bytes"])
+        self.assertEqual(payload["admission"]["reasons"], ["capacity_unavailable"])
 
-    @patch(
-        "apps.lens_bridge.services.public_gateway_capacity."
-        "org_public_gateway_used_bytes",
-        return_value=(0, False),
-    )
-    @patch(
-        "apps.lens_bridge.services.chat_selection_preview._effective_limits",
-        return_value={},
-    )
-    @patch(
-        "apps.lens_bridge.services.chat_selection_preview."
-        "gateway_readiness.require_copilot_gateway"
-    )
-    @patch(
-        "apps.lens_bridge.services.chat_selection_preview."
-        "_configured_gateway_link_for_chat"
-    )
-    @patch("apps.lens_bridge.services.chat_selection_preview.get_quota_provider")
-    def test_public_preview_fails_closed_when_org_capacity_limit_is_unavailable(
-        self,
-        get_quota_provider,
-        configured_gateway,
-        _require_gateway,
-        _limits,
-        _used,
-    ):
-        get_quota_provider.return_value = SimpleNamespace()
-        configured_gateway.return_value = SimpleNamespace(
-            scope=LensGatewayLink.GatewayScope.PLATFORM,
-        )
+    def test_community_public_preview_measures_actor_without_enterprise_dependency(self):
+        with patch(
+            "apps.lens_bridge.services.public_gateway_capacity.user_public_gateway_usage",
+            return_value={"used": 17, "status": "complete"},
+        ) as usage:
+            payload = self._admission()
+        usage.assert_called_once_with(organization_id=self.organization.pk, user_id=self.user.pk)
+        self.assertEqual(payload["capacity"]["used_bytes"], 17)
+        self.assertTrue(payload["capacity"]["unlimited"])
+        self.assertTrue(payload["admission"]["allowed"])
 
-        payload = chat_selection_preview.admission_preview(
-            organization=self.organization,
-            user=self.user,
-            gateway_mode="auto",
-            gateway_link_id=None,
-            file_count=0,
-            size_bytes=0,
-        )
+    def test_private_preview_never_reads_public_capacity(self):
+        from unittest.mock import Mock
 
-        self.assertFalse(payload["admission"]["allowed"])
-        self.assertFalse(payload["organization_capacity"]["limit_available"])
-        self.assertIn(
-            "organization_capacity_unavailable",
-            payload["admission"]["reasons"],
+        preview = Mock()
+        payload = self._admission(
+            provider=SimpleNamespace(chat_capacity_preview=preview), scope="organization",
         )
+        preview.assert_not_called()
+        self.assertEqual(payload["capacity"], {"applicable": False})
+        self.assertTrue(payload["admission"]["allowed"])
 
 
 class ChatScopeDeduplicationTests(SimpleTestCase):

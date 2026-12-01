@@ -327,44 +327,35 @@ def admission_preview(
 
     capacity: dict[str, Any] = {"applicable": False}
     if gateway_link.scope == LensGatewayLink.GatewayScope.PLATFORM:
+        from apps.lens_bridge.services.chat_capacity import (
+            project_public_capacity, public_capacity_admission_reasons,
+        )
         from apps.lens_bridge.services.public_gateway_capacity import (
-            org_public_gateway_used_bytes,
+            user_public_gateway_usage,
         )
 
-        used_bytes, usage_incomplete = org_public_gateway_used_bytes(
-            organization_id=int(organization.id)
-        )
-        limit_available = provider is None or "max_public_gateway_capacity_bytes" in limits
-        limit_bytes = int(
-            limits.get("max_public_gateway_capacity_bytes", UNLIMITED)
-        )
-        remaining_bytes = (
-            None
-            if limit_bytes < 0 or usage_incomplete
-            else max(0, limit_bytes - int(used_bytes))
-        )
-        after_create_bytes = (
-            None
-            if remaining_bytes is None
-            else max(0, remaining_bytes - int(size_bytes))
-        )
-        capacity = {
-            "applicable": True,
-            "limit_available": limit_available,
-            "limit_bytes": limit_bytes,
-            "used_bytes": int(used_bytes),
-            "remaining_bytes": remaining_bytes,
-            "after_create_bytes": after_create_bytes,
-            "usage_incomplete": bool(usage_incomplete),
-        }
-        if not limit_available or (usage_incomplete and limit_bytes >= 0):
-            reasons.append("organization_capacity_unavailable")
-        elif remaining_bytes is not None:
-            requested_bytes = max(0, int(size_bytes))
-            if requested_bytes > remaining_bytes or (
-                requested_bytes == 0 and int(used_bytes) >= limit_bytes
-            ):
-                reasons.append("organization_capacity")
+        preview = getattr(provider, "chat_capacity_preview", None)
+        if callable(preview):
+            capacity = preview(organization, int(user.pk), int(size_bytes))
+        elif provider is None:
+            capacity = project_public_capacity(
+                usage=user_public_gateway_usage(
+                    organization_id=int(organization.pk), user_id=int(user.pk),
+                ),
+                constraints=[],
+                requested_bytes=int(size_bytes),
+            )
+        else:
+            # An installed provider without the user-aware contract cannot
+            # safely advertise Unlimited. Paired Host/EE upgrades restore it.
+            capacity = project_public_capacity(
+                usage={"used": None, "status": "unknown"},
+                constraints=[(None, None)],
+                requested_bytes=int(size_bytes),
+            )
+        reasons.extend(public_capacity_admission_reasons(
+            capacity=capacity, requested_bytes=int(size_bytes),
+        ))
 
     from apps.lens_bridge.services.gateway_ownership import external_gateway_scope
 
@@ -378,7 +369,7 @@ def admission_preview(
             "max_files": max_files,
             "max_bytes": max_bytes,
         },
-        "organization_capacity": capacity,
+        "capacity": capacity,
         "admission": {
             "allowed": not reasons,
             "reasons": reasons,

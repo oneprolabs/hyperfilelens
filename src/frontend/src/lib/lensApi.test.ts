@@ -12,6 +12,7 @@ import {
   fetchSharedCopilotQA,
   listLensGatewayDirectory,
   patchKnowledgeSource,
+  previewCopilotAdmission,
   refreshLensGatewayDirectoryStatus,
   setLensApiScope,
   setLensDefaultAgentModel,
@@ -53,6 +54,71 @@ vi.mock('../composables/useAuth', () => ({
 afterEach(() => {
   setLensApiScope('tenant')
   vi.clearAllMocks()
+})
+
+describe('user-scoped Chat capacity admission', () => {
+  const body = { gateway_mode: 'auto' as const, file_count: 11, size_bytes: 30 }
+  const payload = () => ({
+    gateway_scope: 'platform',
+    selection: { file_count: 11, size_bytes: 30 },
+    selection_limits: { max_files: -1, max_bytes: -1 },
+    capacity: {
+      applicable: true, scope: 'organization_user',
+      available: true, unlimited: false, used_bytes: 20, usage_incomplete: false,
+      remaining_bytes: 80, after_create_bytes: 50,
+    },
+    admission: { allowed: true, reasons: [] as string[] },
+  })
+
+  it('preserves actor capacity and the current tenant header', async () => {
+    const data = payload()
+    vi.mocked(api).mockResolvedValueOnce({ code: 0, data })
+    await expect(previewCopilotAdmission(body)).resolves.toEqual(data)
+    expect(api).toHaveBeenCalledWith('/api/v1/lens/copilot/admission-preview/', {
+      method: 'POST', headers: { 'X-Org-Key': 'tenant-a' }, signal: undefined,
+      body: JSON.stringify(body),
+    })
+  })
+
+  it.each([
+    (data: ReturnType<typeof payload>) => { data.capacity.scope = 'organization' },
+    (data: ReturnType<typeof payload>) => { data.capacity.applicable = false },
+    (data: ReturnType<typeof payload>) => { delete (data as Partial<typeof data>).capacity },
+    (data: ReturnType<typeof payload>) => { data.selection.size_bytes = 31 },
+    (data: ReturnType<typeof payload>) => { data.capacity.available = false },
+    (data: ReturnType<typeof payload>) => { data.capacity.remaining_bytes = -1 },
+    (data: ReturnType<typeof payload>) => { data.capacity.after_create_bytes = 80 },
+    (data: ReturnType<typeof payload>) => { data.admission.reasons = ['capacity_exceeded'] },
+    (data: ReturnType<typeof payload>) => { data.capacity.usage_incomplete = true },
+  ])('fails closed for an incompatible or malformed preview (%#)', async mutate => {
+    const data = payload()
+    mutate(data)
+    vi.mocked(api).mockResolvedValueOnce(data)
+    await expect(previewCopilotAdmission(body)).rejects.toThrow('Invalid Chat capacity preview.')
+  })
+
+  it('accepts a private Gateway without public capacity fields', async () => {
+    vi.mocked(api).mockResolvedValueOnce({
+      ...payload(), gateway_scope: 'organization', capacity: { applicable: false },
+    })
+    await expect(previewCopilotAdmission(body)).resolves.toMatchObject({
+      capacity: { applicable: false },
+    })
+  })
+
+  it.each([true, false])('accepts explicit unlimited capacity with usage completeness %s', async complete => {
+    vi.mocked(api).mockResolvedValueOnce({
+      ...payload(),
+      capacity: {
+        applicable: true, scope: 'organization_user', available: true, unlimited: true,
+        used_bytes: complete ? 20 : null, usage_incomplete: !complete,
+        remaining_bytes: null, after_create_bytes: null,
+      },
+    })
+    await expect(previewCopilotAdmission(body)).resolves.toMatchObject({
+      capacity: { unlimited: true },
+    })
+  })
 })
 
 describe('personal Usage request detail API', () => {

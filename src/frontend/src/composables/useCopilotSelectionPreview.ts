@@ -31,6 +31,7 @@ export type CopilotSelectionScopeState = {
 }
 
 type PreviewOptions = {
+  contextKey?: ComputedRef<string>
   snapshotId: Ref<number | null>
   gatewayLinkId: ComputedRef<number | null>
   gatewayMode: Ref<'auto' | 'manual'>
@@ -178,6 +179,7 @@ export function useCopilotSelectionPreview(options: PreviewOptions) {
 
   function scopeDataCacheKey(scope: CopilotSelectionScope): string {
     return [
+      options.contextKey?.value || '',
       options.snapshotId.value || 0,
       scope.directoryId,
       normalizedPath(scope.path),
@@ -553,7 +555,7 @@ export function useCopilotSelectionPreview(options: PreviewOptions) {
     return calculationStatus.value === 'waiting'
       || admissionRetryable.value
       || Boolean(
-        admission.value?.admission.reasons.includes('organization_capacity_unavailable'),
+        admission.value?.admission.reasons.includes('capacity_unavailable'),
       )
   }
 
@@ -590,7 +592,7 @@ export function useCopilotSelectionPreview(options: PreviewOptions) {
       recoverOnExternalSignal = true
       admission.value = null
       admissionRetryable.value = false
-      admissionError.value = translate('insight.copilot.organizationCapacityRecoveryFailed')
+      admissionError.value = translate('insight.copilot.capacityRecoveryFailed')
     }
   }
 
@@ -635,6 +637,7 @@ export function useCopilotSelectionPreview(options: PreviewOptions) {
   }
 
   const fingerprint = computed(() => JSON.stringify({
+    contextKey: options.contextKey?.value,
     snapshotId: options.snapshotId.value,
     gatewayLinkId: options.gatewayLinkId.value,
     gatewayMode: options.gatewayMode.value,

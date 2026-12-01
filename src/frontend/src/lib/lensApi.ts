@@ -1557,11 +1557,12 @@ export type LensAdmissionPreview = {
     max_files: number
     max_bytes: number
   }
-  organization_capacity: {
+  capacity: {
     applicable: boolean
-    limit_available?: boolean
-    limit_bytes?: number
-    used_bytes?: number
+    scope?: 'organization_user'
+    available?: boolean
+    unlimited?: boolean
+    used_bytes?: number | null
     remaining_bytes?: number | null
     after_create_bytes?: number | null
     usage_incomplete?: boolean
@@ -1585,7 +1586,44 @@ export async function previewCopilotAdmission(body: {
     signal,
     body: JSON.stringify(body),
   })
-  return lensPayload<LensAdmissionPreview>(raw)
+  const result = lensPayload<LensAdmissionPreview>(raw)
+  const capacity = result?.capacity
+  const nonnegative = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 0
+  const validLimit = (value: unknown) => value === -1 || nonnegative(value)
+  if (
+    !capacity || typeof capacity.applicable !== 'boolean'
+    || !['platform', 'organization', 'user'].includes(result.gateway_scope)
+    || capacity.applicable !== (result.gateway_scope === 'platform')
+    || result.selection?.file_count !== body.file_count
+    || result.selection?.size_bytes !== body.size_bytes
+    || !validLimit(result.selection_limits?.max_files)
+    || !validLimit(result.selection_limits?.max_bytes)
+    || typeof result.admission?.allowed !== 'boolean'
+    || !Array.isArray(result.admission?.reasons)
+    || !result.admission.reasons.every((reason) => typeof reason === 'string')
+    || result.admission.allowed !== (result.admission.reasons.length === 0)
+    || (capacity.applicable && (
+      capacity.scope !== 'organization_user'
+      || typeof capacity.available !== 'boolean'
+      || typeof capacity.unlimited !== 'boolean'
+      || typeof capacity.usage_incomplete !== 'boolean'
+      || (capacity.usage_incomplete ? capacity.used_bytes !== null : !nonnegative(capacity.used_bytes))
+      || (capacity.available && !capacity.unlimited
+        ? !nonnegative(capacity.remaining_bytes) || !nonnegative(capacity.after_create_bytes)
+          || capacity.after_create_bytes !== Math.max(0, capacity.remaining_bytes! - body.size_bytes)
+          || (result.admission.allowed && (
+            body.size_bytes > capacity.remaining_bytes!
+            || (body.size_bytes === 0 && capacity.remaining_bytes === 0)
+          ))
+        : capacity.remaining_bytes !== null || capacity.after_create_bytes !== null)
+      || (!capacity.available && (capacity.unlimited || result.admission.allowed))
+    ))
+  ) {
+    // An old/malformed deployment response must never become an implicit
+    // Unlimited grant or enable creation without user-aware admission.
+    throw new Error('Invalid Chat capacity preview.')
+  }
+  return result
 }
 
 export async function retryCopilotSession(sessionId: number): Promise<LensSessionLink> {

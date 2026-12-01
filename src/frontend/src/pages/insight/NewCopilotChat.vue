@@ -232,6 +232,9 @@ const {
   stateForScope: selectionStateForScope,
   totals: selectionTotals,
 } = useCopilotSelectionPreview({
+  contextKey: computed(() => JSON.stringify([
+    getEffectiveOrgKey(), currentUser.value?.id, currentUser.value?.access_profile?.org_key,
+  ])),
   snapshotId: effectiveSnapshotId,
   gatewayLinkId: snapshotGatewayLinkId,
   gatewayMode,
@@ -376,16 +379,16 @@ const submitBlocker = computed<SubmitBlocker | null>(() => {
       message: t('insight.copilot.selectionSizeLimitExceeded'),
     }
   }
-  if (reasons.includes('organization_capacity')) {
+  if (reasons.includes('capacity_exceeded')) {
     return {
       code: 'selection_preview',
-      message: t('insight.copilot.organizationCapacityExceeded'),
+      message: t('insight.copilot.capacityExceeded'),
     }
   }
-  if (reasons.includes('organization_capacity_unavailable')) {
+  if (reasons.includes('capacity_unavailable')) {
     return {
       code: 'selection_preview',
-      message: t('insight.copilot.organizationCapacityUnavailable'),
+      message: t('insight.copilot.capacityUnavailable'),
     }
   }
   return null
@@ -447,20 +450,19 @@ function quotaBytes(value: number | undefined): string {
   return value < 0 ? t('insight.copilot.unlimited') : formatBytes(value)
 }
 
-function organizationCapacityBytes(
+function availableCapacityBytes(
   value: number | null | undefined,
-  capacity: LensAdmissionPreview['organization_capacity'] | undefined,
+  capacity: LensAdmissionPreview['capacity'] | undefined,
 ): string {
-  if (!capacity || capacity.limit_available === false) return t('insight.copilot.unavailable')
-  if (capacity.limit_bytes == null || capacity.limit_bytes < 0) return t('insight.copilot.unlimited')
-  if (capacity.usage_incomplete) return t('insight.copilot.unavailable')
+  if (capacity?.available !== true) return t('insight.copilot.unavailable')
+  if (capacity.unlimited) return t('insight.copilot.unlimited')
   return value == null ? t('insight.copilot.unavailable') : formatBytes(value)
 }
 
-function organizationUsedBytes(
-  capacity: LensAdmissionPreview['organization_capacity'] | undefined,
+function usedCapacityBytes(
+  capacity: LensAdmissionPreview['capacity'] | undefined,
 ): string {
-  if (!capacity || capacity.limit_available === false || capacity.usage_incomplete) {
+  if (!capacity || capacity.usage_incomplete) {
     return t('insight.copilot.unavailable')
   }
   return capacity.used_bytes == null ? t('insight.copilot.unavailable') : formatBytes(capacity.used_bytes)
@@ -1049,41 +1051,53 @@ onBeforeUnmount(() => {
                         <dt>{{ t('insight.copilot.files') }}</dt>
                         <dd>
                           {{ selectionTotals ? n(selectionTotals.fileCount) : (selectionCalculationStatus === 'error' ? t('insight.copilot.unavailable') : t('insight.copilot.calculating')) }}
-                          <span class="new-chat-selection-summary__limit">/ {{ quotaCount(selectionAdmission?.selection_limits.max_files) }}</span>
+                          <span
+                            v-if="selectionAdmission && selectionAdmission.selection_limits.max_files >= 0"
+                            class="new-chat-selection-summary__limit"
+                          >/ {{ quotaCount(selectionAdmission.selection_limits.max_files) }}</span>
                         </dd>
                       </div>
                       <div>
                         <dt>{{ t('insight.copilot.selectedSize') }}</dt>
                         <dd>
                           {{ selectionTotals ? formatBytes(selectionTotals.sizeBytes) : (selectionCalculationStatus === 'error' ? t('insight.copilot.unavailable') : t('insight.copilot.calculating')) }}
-                          <span class="new-chat-selection-summary__limit">/ {{ quotaBytes(selectionAdmission?.selection_limits.max_bytes) }}</span>
+                          <span
+                            v-if="selectionAdmission && selectionAdmission.selection_limits.max_bytes >= 0"
+                            class="new-chat-selection-summary__limit"
+                          >/ {{ quotaBytes(selectionAdmission.selection_limits.max_bytes) }}</span>
                         </dd>
                       </div>
-                      <template v-if="selectionAdmission?.organization_capacity.applicable">
+                      <template v-if="selectionAdmission?.capacity.applicable">
                         <div>
-                          <dt>{{ t('insight.copilot.organizationUsed') }}</dt>
-                          <dd>{{ organizationUsedBytes(selectionAdmission.organization_capacity) }}</dd>
+                          <dt>{{ t('insight.copilot.usedCapacity') }}</dt>
+                          <dd>{{ usedCapacityBytes(selectionAdmission.capacity) }}</dd>
                         </div>
                         <div>
                           <dt>{{ t('insight.copilot.availableNow') }}</dt>
                           <dd>
-                            {{ organizationCapacityBytes(
-                              selectionAdmission.organization_capacity.remaining_bytes,
-                              selectionAdmission.organization_capacity,
+                            {{ availableCapacityBytes(
+                              selectionAdmission.capacity.remaining_bytes,
+                              selectionAdmission.capacity,
                             ) }}
                           </dd>
                         </div>
-                        <div>
+                        <div class="new-chat-selection-summary__after">
                           <dt>{{ t('insight.copilot.availableAfterCreation') }}</dt>
                           <dd>
-                            {{ organizationCapacityBytes(
-                              selectionAdmission.organization_capacity.after_create_bytes,
-                              selectionAdmission.organization_capacity,
+                            {{ availableCapacityBytes(
+                              selectionAdmission.capacity.after_create_bytes,
+                              selectionAdmission.capacity,
                             ) }}
                           </dd>
                         </div>
                       </template>
                     </dl>
+                    <p
+                      v-if="selectionAdmission?.capacity.applicable"
+                      class="new-chat-selection-summary__hint"
+                    >
+                      {{ t('insight.copilot.capacityEstimateHint') }}
+                    </p>
                     <p
                       v-if="submitBlocker?.code === 'selection_preview'"
                       class="new-chat-selection-summary__status"
@@ -1441,6 +1455,8 @@ onBeforeUnmount(() => {
 .new-chat-selection-summary dt { color: rgb(71 85 105); font-size: 12px; font-weight: 400; }
 .new-chat-selection-summary dd { margin: 0; overflow: hidden; color: #1d2129; font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .new-chat-selection-summary__limit { margin-left: 3px; color: var(--color-text-tertiary, #86909c); font-size: 12px; font-weight: 400; }
+.new-chat-selection-summary dl .new-chat-selection-summary__after { grid-column: 1 / -1; }
+.new-chat-selection-summary__hint { margin: 8px 0 0; color: #64748b; font-size: 12px; line-height: 1.5; }
 .new-chat-selection-summary__status { margin: 10px 0 0; color: #4e5969; font-size: 12px; line-height: 1.5; }
 .new-chat-selection-summary__status:not(.is-error) {
   color: var(--el-color-primary, #409eff);
