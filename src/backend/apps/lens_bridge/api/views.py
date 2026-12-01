@@ -325,7 +325,7 @@ class LensCopilotScopePreviewTaskView(OrgScopedMixin, APIView):
 
 
 class LensCopilotAdmissionPreviewView(OrgScopedMixin, APIView):
-    """Return the current organization's safe Chat quota projection."""
+    """Return the current actor's Chat capacity within the active organization."""
 
     permission_classes = [IsAuthenticated, IsOrgAuthorizedMember]
 

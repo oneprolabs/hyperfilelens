@@ -589,6 +589,78 @@ def bulk_org_public_gateway_used_bytes(
     }
 
 
+def user_public_gateway_usage(*, organization_id: int, user_id: int) -> dict:
+    """Count exclusive workspaces once, plus the user's provisioning reservations.
+
+    Shared or unassigned workspaces remain unknown, not charged to every viewer.
+    Reuse the organization meter's lifecycle and reservation de-duplication.
+    """
+    from django.db.models import Count, Exists, OuterRef, Q, Sum
+
+    from apps.lens_bridge.models import LensSessionLink, LensWorkspaceBinding
+    from apps.lens_bridge.services.platform_lens import platform_gateway_links
+
+    gateways = list(platform_gateway_links().values_list("id", flat=True))
+    if not gateways:
+        return {"used": 0, "known_used": 0, "status": "complete", "reason": ""}
+    sessions = LensSessionLink.objects.filter(
+        organization_id=organization_id, knowledge_source_id=OuterRef("knowledge_source_id"),
+    )
+    bindings = _metered_managed_restore_bindings(
+        gateway_link_ids=gateways, organization_id=organization_id,
+        include_reservation_backed=True,
+    ).select_related(None).exclude(knowledge_source__lifecycle_status="deleted").alias(
+        _own=Exists(sessions.filter(hfl_user_id=user_id)),
+        _other=Exists(sessions.filter(~Q(hfl_user_id=user_id))),
+        _any=Exists(sessions),
+    ).filter(Q(_own=True) | Q(_any=False))
+    exclusive_unreserved = Q(_own=True, _other=False, has_chat_reservation=False)
+    status = LensWorkspaceBinding.CapacityAccountingStatus
+    complete = Q(
+        capacity_accounting_status__in=(status.EXACT, status.CONSERVATIVE),
+        capacity_accounted_bytes__gte=0,
+    )
+    measured = Q(
+        capacity_accounting_status__in=(status.EXACT, status.CONSERVATIVE, status.UNKNOWN),
+        capacity_accounted_bytes__gte=0,
+    )
+    # Attribution is independent of reservation de-duplication. In particular,
+    # another user's reservation cannot turn a mixed workspace into a known
+    # zero for this user. Only scalar results leave the database; never hydrate
+    # all tenant workspaces/Knowledge Sources for a personal overview.
+    facts = bindings.aggregate(
+        total=Sum("capacity_accounted_bytes", filter=exclusive_unreserved & measured),
+        incomplete=Count("pk", filter=(
+            Q(_other=True) | Q(_any=False)
+            | (exclusive_unreserved & ~complete)
+        )),
+    )
+    reservations = LensSessionLink.objects.filter(
+        Q(lifecycle_status__in=("provisioning", "deleting"))
+        | Q(
+            lifecycle_status="failed", cleanup_intent="none",
+            knowledge_source__isnull=False,
+            knowledge_source__workspace_binding__isnull=True,
+        ),
+        organization_id=organization_id, hfl_user_id=user_id, gateway_link_id__in=gateways,
+        capacity_reservation_status="reserved",
+    )
+    reserved = reservations.aggregate(
+        total=Sum("capacity_reserved_bytes", filter=Q(capacity_reserved_bytes__gte=0)),
+        incomplete=Count("pk", filter=(
+            Q(capacity_reserved_bytes__lt=0) | Q(capacity_reserved_bytes__isnull=True)
+        )),
+    )
+    total = int((facts["total"] or 0) + (reserved["total"] or 0))
+    incomplete = bool(facts["incomplete"] or reserved["incomplete"])
+    return {
+        "used": None if incomplete else total,
+        "known_used": total,
+        "status": ("partial" if total else "unknown") if incomplete else "complete",
+        "reason": "workspace_attribution" if incomplete else "",
+    }
+
+
 def org_public_gateway_capacity_used_bytes(*, organization_id: int) -> int:
     """Bytes used by one organization across Public Gateways."""
     used_bytes, _unknown = org_public_gateway_used_bytes(
@@ -709,6 +781,7 @@ __all__ = [
     "public_gateway_used_bytes",
     "session_scope_occupancy",
     "set_public_gateway_capacity_bytes",
+    "user_public_gateway_usage",
     "workspace_binding_occupancy",
     "workspace_capacity_accounting",
 ]

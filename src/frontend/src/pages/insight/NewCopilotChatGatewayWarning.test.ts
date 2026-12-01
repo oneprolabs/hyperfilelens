@@ -3,15 +3,17 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { defineComponent, h, nextTick, ref } from 'vue'
-import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '../../locales/en'
-import type { LensCopilotGatewayOption } from '../../lib/lensApi'
+import type { LensAdmissionPreview, LensCopilotGatewayOption } from '../../lib/lensApi'
 import NewCopilotChat from './NewCopilotChat.vue'
 import { currentUser } from '../../composables/useAuth'
+
+enableAutoUnmount(afterEach)
 
 const zhHans = JSON.parse(readFileSync(
   resolve(process.cwd(), '../../language-packs/packs/zh-hans/frontend/messages.json'),
@@ -122,13 +124,7 @@ type MountScenario = FormScenario & {
   selectionStatus?: 'idle' | 'calculating' | 'waiting' | 'error' | 'ready'
   selectionReasons?: string[]
   selectionLimits?: { max_files: number; max_bytes: number }
-  organizationCapacity?: {
-    applicable: boolean
-    used_bytes?: number
-    limit_bytes?: number
-    remaining_bytes?: number | null
-    after_create_bytes?: number | null
-  }
+  capacity?: LensAdmissionPreview['capacity']
 }
 
 function formState({
@@ -201,10 +197,13 @@ async function mountNewChat({
   selectionStatus = scopeReady ? 'ready' : 'idle',
   selectionReasons = [],
   selectionLimits = { max_files: -1, max_bytes: -1 },
-  organizationCapacity = {
+  capacity = {
     applicable: true,
+    scope: 'organization_user',
+    available: true,
+    unlimited: true,
+    usage_incomplete: false,
     used_bytes: 0,
-    limit_bytes: -1,
     remaining_bytes: null,
     after_create_bytes: null,
   },
@@ -219,7 +218,7 @@ async function mountNewChat({
       gateway_scope: 'platform',
       selection: { file_count: 4, size_bytes: 1024 },
       selection_limits: selectionLimits,
-      organization_capacity: organizationCapacity,
+      capacity,
       admission: { allowed: selectionReasons.length === 0, reasons: selectionReasons },
     }),
     admissionError: ref(''),
@@ -654,7 +653,7 @@ describe('New Chat Public Data Gateway warning', () => {
   it.each([
     ['selection_file_limit', 'per-Chat file limit'],
     ['selection_size_limit', 'per-Chat size limit'],
-    ['organization_capacity', 'organization does not have enough'],
+    ['capacity_exceeded', 'You do not have enough'],
   ])('disables Start Chat when admission reports %s', async (reason, message) => {
     const wrapper = await mountNewChat({
       gatewayResponse: [publicGateway],
@@ -666,24 +665,66 @@ describe('New Chat Public Data Gateway warning', () => {
     wrapper.unmount()
   })
 
-  it('shows Unlimited for unconfigured per-Chat limits without exposing Gateway capacity', async () => {
+  it('hides unlimited per-Chat denominators without exposing organization usage', async () => {
     const wrapper = await mountNewChat({ gatewayResponse: [publicGateway] })
     const summary = wrapper.get('.new-chat-selection-summary')
 
-    expect(summary.text().match(/Unlimited/g)).toHaveLength(4)
+    expect(summary.text().match(/Unlimited/g)).toHaveLength(2)
+    expect(summary.findAll('.new-chat-selection-summary__limit')).toHaveLength(0)
+    expect(summary.text()).toContain('Used Capacity')
+    expect(summary.text()).not.toContain('Organization Usage')
     expect(summary.text()).not.toContain('Gateway capacity')
     expect(summary.text()).not.toContain('Instance')
     wrapper.unmount()
   })
 
-  it('does not label temporarily unknown organization capacity as Unlimited', async () => {
+  it.each(['standard', 'personal'] as const)('shows actor capacity in %s organizations', async mode => {
+    currentUser.value!.access_profile!.organization_mode = mode
     const wrapper = await mountNewChat({
       gatewayResponse: [publicGateway],
-      selectionReasons: ['organization_capacity_unavailable'],
-      organizationCapacity: {
+      selectionLimits: { max_files: 100, max_bytes: 10240 },
+      capacity: {
+        applicable: true, scope: 'organization_user', available: true, unlimited: false,
+        used_bytes: 1024, usage_incomplete: false, remaining_bytes: 4096, after_create_bytes: 3072,
+      },
+    })
+    try {
+      const summary = wrapper.get('.new-chat-selection-summary')
+      expect(summary.findAll('.new-chat-selection-summary__limit').map(node => node.text()))
+        .toEqual(['/ 100', '/ 10.0 KB'])
+      expect(summary.text()).toContain('Used Capacity')
+      expect(summary.text()).not.toContain('Organization Usage')
+      expect(summary.text()).not.toContain('Unlimited')
+      expect(summary.get('.new-chat-selection-summary__after').text()).toContain('3.00 KB')
+      expect(summary.text()).toContain('estimated')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('omits public capacity for a private Gateway', async () => {
+    const wrapper = await mountNewChat({
+      gatewayResponse: [publicGateway], capacity: { applicable: false },
+    })
+    const summary = wrapper.get('.new-chat-selection-summary')
+    expect(summary.text()).toContain('Selected Files')
+    expect(summary.text()).not.toContain('Used Capacity')
+    expect(summary.text()).not.toContain('Available Now')
+    expect(summary.find('.new-chat-selection-summary__hint').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('does not label temporarily unknown available capacity as Unlimited', async () => {
+    const wrapper = await mountNewChat({
+      gatewayResponse: [publicGateway],
+      selectionReasons: ['capacity_unavailable'],
+      capacity: {
         applicable: true,
+        scope: 'organization_user',
+        available: false,
+        unlimited: false,
         used_bytes: 1024,
-        limit_bytes: 10 * 1024,
+        usage_incomplete: false,
         remaining_bytes: null,
         after_create_bytes: null,
       },
@@ -696,15 +737,16 @@ describe('New Chat Public Data Gateway warning', () => {
     wrapper.unmount()
   })
 
-  it('does not present partial organization usage as an exact value', async () => {
+  it('does not present partial user usage as an exact value', async () => {
     const wrapper = await mountNewChat({
       gatewayResponse: [publicGateway],
-      selectionReasons: ['organization_capacity_unavailable'],
-      organizationCapacity: {
+      selectionReasons: ['capacity_unavailable'],
+      capacity: {
         applicable: true,
-        limit_available: true,
+        scope: 'organization_user',
+        available: false,
+        unlimited: false,
         used_bytes: 1024,
-        limit_bytes: 10 * 1024,
         remaining_bytes: null,
         after_create_bytes: null,
         usage_incomplete: true,
@@ -718,14 +760,15 @@ describe('New Chat Public Data Gateway warning', () => {
     wrapper.unmount()
   })
 
-  it('keeps unlimited organization capacity clear when usage is incomplete', async () => {
+  it('keeps explicit unlimited capacity clear when usage is incomplete', async () => {
     const wrapper = await mountNewChat({
       gatewayResponse: [publicGateway],
-      organizationCapacity: {
+      capacity: {
         applicable: true,
-        limit_available: true,
-        used_bytes: 1024,
-        limit_bytes: -1,
+        scope: 'organization_user',
+        available: true,
+        unlimited: true,
+        used_bytes: null,
         remaining_bytes: null,
         after_create_bytes: null,
         usage_incomplete: true,
@@ -733,7 +776,7 @@ describe('New Chat Public Data Gateway warning', () => {
     })
     const summary = wrapper.get('.new-chat-selection-summary')
 
-    expect(summary.text().match(/Unlimited/g)).toHaveLength(4)
+    expect(summary.text().match(/Unlimited/g)).toHaveLength(2)
     expect(summary.text().match(/Unavailable/g)).toHaveLength(1)
     expect(startChatButton(wrapper).attributes('disabled')).toBeUndefined()
     wrapper.unmount()
@@ -808,6 +851,7 @@ describe('New Chat Public Data Gateway warning', () => {
       expect(formOptions.snapshotGatewayLinkId.value).toBe(22)
       expect(formOptions.snapshotGatewaySelectionToken.value).toBe('signed-chat-context')
       expect(previewOptions.gatewaySelectionToken.value).toBe('signed-chat-context')
+      await vi.waitFor(() => expect(startChatButton(wrapper).attributes('disabled')).toBeUndefined())
       await startChatButton(wrapper).trigger('click')
       await flushPromises()
       expect(mocks.createCopilotSession).toHaveBeenCalledWith(expect.objectContaining({

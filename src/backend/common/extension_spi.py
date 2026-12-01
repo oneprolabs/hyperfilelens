@@ -219,6 +219,17 @@ class QuotaProvider(Protocol):
         """Authoritative org limits map for UI / gateway select caps."""
         ...
 
+    def chat_capacity_preview(
+        self, organization: Any, user_id: int, requested_bytes: int,
+    ) -> dict:
+        """Read-only user capacity intersected with org and instance ceilings.
+
+        Return no organization or instance usage totals. Hosts discover this
+        hook with getattr; an older installed provider is unavailable, not an
+        implicit user-level Unlimited grant.
+        """
+        ...
+
     def organization_usage_display(self, organization: Any) -> dict:
         """Optional presentation metadata and supported inventory; not a grant.
 

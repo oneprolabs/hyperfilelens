@@ -41,6 +41,52 @@ afterEach(() => {
 })
 
 describe('managed gateway preview recovery', () => {
+  it('discards late capacity results after the organization-user context changes', async () => {
+    vi.useFakeTimers()
+    const context = ref('org-a:user-1')
+    let resolveOld!: (value: unknown) => void
+    const oldRequest = new Promise(resolve => { resolveOld = resolve })
+    const fresh = {
+      gateway_scope: 'platform', selection: { file_count: 1, size_bytes: 256 },
+      selection_limits: { max_files: -1, max_bytes: -1 },
+      capacity: {
+        applicable: true, scope: 'organization_user', available: true, unlimited: false,
+        used_bytes: 10, usage_incomplete: false, remaining_bytes: 90, after_create_bytes: 0,
+      },
+      admission: { allowed: false, reasons: ['capacity_exceeded'] },
+    }
+    mocks.previewCopilotAdmission.mockReturnValueOnce(oldRequest).mockResolvedValueOnce(fresh)
+    const selected = scope('known', '/file.txt')
+    selected.pathType = 'file'
+    selected.knownFileCount = 1
+    selected.knownSizeBytes = 256
+    const vueScope = effectScope()
+    const preview = vueScope.run(() => useCopilotSelectionPreview({
+      contextKey: computed(() => context.value),
+      snapshotId: ref(17), gatewayLinkId: computed(() => 23), gatewayMode: ref('auto'),
+      scopes: computed(() => [selected]),
+    }))!
+    try {
+      await vi.advanceTimersByTimeAsync(500)
+      context.value = 'org-b:user-2'
+      await nextTick()
+      expect(preview.admission.value).toBeNull()
+      expect(preview.ready.value).toBe(false)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(preview.admission.value).toEqual(fresh)
+      resolveOld({
+        ...fresh,
+        capacity: { ...fresh.capacity, unlimited: true, remaining_bytes: null, after_create_bytes: null },
+        admission: { allowed: true, reasons: [] },
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(preview.admission.value).toEqual(fresh)
+      expect(preview.ready.value).toBe(false)
+    } finally {
+      vueScope.stop()
+    }
+  })
+
   it.each(['scope', 'admission', 'async-task'])('reports %s failure with the original context and blocks creation', async phase => {
     vi.useFakeTimers()
     const error = { status: 409, code: 'INSIGHT.CHAT_GATEWAY_RESELECT_REQUIRED' }
@@ -140,7 +186,7 @@ describe('useCopilotSelectionPreview', () => {
       gateway_scope: 'platform',
       selection: { file_count: 2, size_bytes: 512 },
       selection_limits: { max_files: -1, max_bytes: -1 },
-      organization_capacity: { applicable: false },
+      capacity: { applicable: false },
       admission: { allowed: true, reasons: [] },
     })
     const scopes = ref([scope('nested', '/documents/old')])
@@ -233,7 +279,7 @@ describe('useCopilotSelectionPreview', () => {
       gateway_scope: 'platform',
       selection: { file_count: 2, size_bytes: 512 },
       selection_limits: { max_files: -1, max_bytes: -1 },
-      organization_capacity: { applicable: false },
+      capacity: { applicable: false },
       admission: { allowed: true, reasons: [] },
     })
     const vueScope = effectScope()
@@ -266,32 +312,34 @@ describe('useCopilotSelectionPreview', () => {
     vueScope.stop()
   })
 
-  it('automatically rechecks temporarily unavailable organization capacity', async () => {
+  it('automatically rechecks temporarily unavailable capacity', async () => {
     vi.useFakeTimers()
     mocks.previewCopilotAdmission
       .mockResolvedValueOnce({
         gateway_scope: 'platform',
         selection: { file_count: 1, size_bytes: 256 },
         selection_limits: { max_files: -1, max_bytes: -1 },
-        organization_capacity: {
+        capacity: {
           applicable: true,
-          limit_available: true,
-          limit_bytes: 1024,
-          used_bytes: 0,
+          scope: 'organization_user',
+          available: false,
+          unlimited: false,
+          used_bytes: null,
           remaining_bytes: null,
           after_create_bytes: null,
           usage_incomplete: true,
         },
-        admission: { allowed: false, reasons: ['organization_capacity_unavailable'] },
+        admission: { allowed: false, reasons: ['capacity_unavailable'] },
       })
       .mockResolvedValueOnce({
         gateway_scope: 'platform',
         selection: { file_count: 1, size_bytes: 256 },
         selection_limits: { max_files: -1, max_bytes: -1 },
-        organization_capacity: {
+        capacity: {
           applicable: true,
-          limit_available: true,
-          limit_bytes: 1024,
+          scope: 'organization_user',
+          available: true,
+          unlimited: false,
           used_bytes: 0,
           remaining_bytes: 1024,
           after_create_bytes: 768,
@@ -357,9 +405,12 @@ describe('useCopilotSelectionPreview', () => {
       gateway_scope: 'platform',
       selection: { file_count: 4, size_bytes: 1024 },
       selection_limits: { max_files: -1, max_bytes: -1 },
-      organization_capacity: {
+      capacity: {
         applicable: true,
-        limit_bytes: -1,
+        scope: 'organization_user',
+        available: true,
+        unlimited: true,
+        usage_incomplete: false,
         used_bytes: 0,
         remaining_bytes: null,
         after_create_bytes: null,
@@ -401,7 +452,7 @@ describe('useCopilotSelectionPreview', () => {
         gateway_scope: 'platform',
         selection: { file_count: 1, size_bytes: 256 },
         selection_limits: { max_files: -1, max_bytes: -1 },
-        organization_capacity: { applicable: false },
+        capacity: { applicable: false },
         admission: { allowed: true, reasons: [] },
       })
     const known = scope('known', '/documents/file.txt')
@@ -474,7 +525,7 @@ describe('useCopilotSelectionPreview', () => {
       gateway_scope: 'platform',
       selection: { file_count: 8, size_bytes: 2048 },
       selection_limits: { max_files: -1, max_bytes: -1 },
-      organization_capacity: { applicable: false },
+      capacity: { applicable: false },
       admission: { allowed: true, reasons: [] },
     })
     const scopes = ref([scope('nested', '/documents/contracts')])
@@ -512,7 +563,7 @@ describe('useCopilotSelectionPreview', () => {
       gateway_scope: 'platform',
       selection: { file_count: 2, size_bytes: 512 },
       selection_limits: { max_files: -1, max_bytes: -1 },
-      organization_capacity: { applicable: false },
+      capacity: { applicable: false },
       admission: { allowed: true, reasons: [] },
     })
     const vueScope = effectScope()
