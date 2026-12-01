@@ -55,7 +55,7 @@ x-api: &api
     test:
       [
         "CMD-SHELL",
-        "curl -fsS http://127.0.0.1:8000/health/ready >/dev/null && python -c \"import socket; s=socket.socket(); s.settimeout(1); s.connect(('127.0.0.1',8001)); s.close()\"",
+        "curl --noproxy '*' --max-time 1.5 -fsS http://127.0.0.1:8000/health/ready >/dev/null && ws_probe=$$(curl --noproxy '*' --max-time 1 -fsS \"http://127.0.0.1:$${WS_BIND_PORT:-8001}/_internal/ws-live\") && [ \"$$ws_probe\" = ws-ok ]",
       ]
     interval: 5s
     timeout: 3s

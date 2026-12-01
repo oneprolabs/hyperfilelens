@@ -214,22 +214,54 @@ run_api_stack() {
   WS_BIND_PORT="${WS_BIND_PORT:-8001}"
   DAPHNE_PID=""
   GUNICORN_PID=""
+  WATCHDOG_PID=""
+  API_STACK_CLEANED=0
 
   api_stack_cleanup() {
-    if [ -n "${DAPHNE_PID}" ]; then
-      kill -TERM "${DAPHNE_PID}" 2>/dev/null || true
-      wait "${DAPHNE_PID}" 2>/dev/null || true
-    fi
-    if [ -n "${GUNICORN_PID}" ]; then
-      kill -TERM "${GUNICORN_PID}" 2>/dev/null || true
-      wait "${GUNICORN_PID}" 2>/dev/null || true
-    fi
+    [ "${API_STACK_CLEANED}" -eq 0 ] || return 0
+    API_STACK_CLEANED=1
+    trap '' INT TERM
+    api_cleanup_budget="$1"
+    # Signal every child before waiting: a wedged Daphne must not prevent
+    # Gunicorn from receiving its shutdown request.
+    for api_child in ${WATCHDOG_PID} ${DAPHNE_PID} ${GUNICORN_PID}; do
+      kill -TERM "${api_child}" 2>/dev/null || true
+    done
+    while [ "${api_cleanup_budget}" -gt 0 ]; do
+      api_children_alive=0
+      for api_child in ${WATCHDOG_PID} ${DAPHNE_PID} ${GUNICORN_PID}; do
+        if kill -0 "${api_child}" 2>/dev/null; then
+          api_children_alive=1
+        fi
+      done
+      [ "${api_children_alive}" -eq 1 ] || break
+      sleep 1
+      api_cleanup_budget=$((api_cleanup_budget - 1))
+    done
+    for api_child in ${WATCHDOG_PID} ${DAPHNE_PID} ${GUNICORN_PID}; do
+      if kill -0 "${api_child}" 2>/dev/null; then
+        echo "[entrypoint] child ${api_child} did not stop; forcing exit" >&2
+        kill -KILL "${api_child}" 2>/dev/null || true
+      fi
+      # Do not introduce another unbounded wait after SIGKILL (for example,
+      # a process stuck in kernel I/O). PID 1 exiting closes the container.
+      if ! kill -0 "${api_child}" 2>/dev/null; then
+        wait "${api_child}" 2>/dev/null || true
+      fi
+    done
   }
 
-  trap api_stack_cleanup INT TERM
+  api_stack_stop() {
+    # Match the existing container stop grace; fault recovery has its own,
+    # shorter bound and must not shorten ordinary deployment shutdown.
+    api_stack_cleanup 90
+    exit 0
+  }
+
+  trap api_stack_stop INT TERM
 
   echo "[entrypoint] start daphne on ${WS_BIND_HOST}:${WS_BIND_PORT}"
-  daphne -b "${WS_BIND_HOST}" -p "${WS_BIND_PORT}" project.asgi_ws:application &
+  python -m project.ws_server -b "${WS_BIND_HOST}" -p "${WS_BIND_PORT}" project.asgi_ws:application &
   DAPHNE_PID=$!
 
   echo "[entrypoint] wait for websocket delivery route"
@@ -237,7 +269,7 @@ run_api_stack() {
     --host 127.0.0.1 \
     --port "${WS_BIND_PORT}" \
     --timeout "${WS_READY_TIMEOUT_SECONDS:-60}"; then
-    api_stack_cleanup
+    api_stack_cleanup 15
     exit 1
   fi
 
@@ -250,17 +282,26 @@ run_api_stack() {
     project.asgi_http:application &
   GUNICORN_PID=$!
 
-  while kill -0 "${GUNICORN_PID}" 2>/dev/null && kill -0 "${DAPHNE_PID}" 2>/dev/null; do
+  echo "[entrypoint] start websocket event-loop watchdog"
+  python -m project.ws_health --port "${WS_BIND_PORT}" &
+  WATCHDOG_PID=$!
+
+  while kill -0 "${GUNICORN_PID}" 2>/dev/null \
+    && kill -0 "${DAPHNE_PID}" 2>/dev/null \
+    && kill -0 "${WATCHDOG_PID}" 2>/dev/null; do
     sleep 1
   done
   if ! kill -0 "${DAPHNE_PID}" 2>/dev/null; then
     echo "[entrypoint] daphne exited; closing API stack" >&2
     EXIT=1
+  elif ! kill -0 "${WATCHDOG_PID}" 2>/dev/null; then
+    echo "[entrypoint] websocket watchdog exited; closing API stack" >&2
+    EXIT=1
   else
     wait "${GUNICORN_PID}" || EXIT=$?
     EXIT=${EXIT:-0}
   fi
-  api_stack_cleanup
+  api_stack_cleanup 15
   exit "${EXIT}"
 }
 
