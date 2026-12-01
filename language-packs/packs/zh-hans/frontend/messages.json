@@ -418,6 +418,8 @@
     "managedStorageUsageHint": "存储用量包含仓库元数据。新仓库在首次备份前也可能占用少量空间。",
     "noRepos": "暂无存储仓库",
     "quotaTitle": "资源限制",
+    "personalPipelineSubtitle": "生产源 → 备份存储 → 恢复演练",
+    "personalStorageLimit": "限额",
     "quotaAllUnlimited": "当前资源均不设上限。",
     "quotaUnavailable": "暂时无法获取额度信息。",
     "taskStatisticsUnavailable": "暂时无法获取任务统计，请刷新重试。",

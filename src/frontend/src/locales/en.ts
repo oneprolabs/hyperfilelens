@@ -522,6 +522,8 @@ export const en = {
     managedStorageUsageHint: 'Storage usage includes repository metadata. New repositories may use a small amount of storage before the first backup.',
     noRepos: 'No repositories configured.',
     quotaTitle: 'Resource Limits',
+    personalPipelineSubtitle: 'Production Source → Backup Storage → Recovery Drill',
+    personalStorageLimit: 'Limit',
     quotaAllUnlimited: 'No resource limits apply.',
     quotaUnavailable: 'Quota information is temporarily unavailable.',
     taskStatisticsUnavailable: 'Task statistics are temporarily unavailable. Refresh to try again.',

@@ -1,6 +1,6 @@
 import { api } from './api'
 import { unwrapApiPayload, asList } from './parse'
-import { getEffectiveOrgKey } from '../composables/useAuth'
+import { currentUser, getEffectiveOrgKey } from '../composables/useAuth'
 import { listRecords, type AlertRecord } from './alertApi'
 import { dashboardTaskStatistics, listTasks, type TaskRow, type TaskStatistics } from './taskApi'
 import { getRouteRequestSignal } from './routeRequestAbort'
@@ -12,6 +12,8 @@ import { productionSourceSummary, type ProductionSourceSummary } from './sourceA
 import { listBackupConfigs } from './protectionBackupConfigApi'
 import { listBackupPolicies } from './protectionPolicyApi'
 import { listRestorePlans } from './restoreApi'
+import { fetchUserUsage, validUserUsage, type UserUsage } from './userUsageApi'
+import { PERSONAL_USER_QUOTA_METERS } from './personalUserQuota'
 
 export type StorageSummary = {
   /** Backup data stored across every repository. */
@@ -123,6 +125,8 @@ export type DashboardOverview = {
   /** Whether the quota source responded; false is shown as an inline card error. */
   quotaAvailable: boolean
   quotaRows: QuotaUsageRow[]
+  /** Personal Overview uses the same organization-user measurements as Account. */
+  personalUsage?: UserUsage
   taskStatisticsState: 'loading' | 'ready' | 'unavailable'
   taskStats: {
     total: number
@@ -454,6 +458,26 @@ export async function loadDashboardOverview(
   options: { signal?: AbortSignal; section?: DashboardSection; previous?: DashboardOverview } = {},
 ): Promise<DashboardOverview> {
   const signal = options.signal ?? getRouteRequestSignal()
+  const orgKey = getEffectiveOrgKey()
+  const user = __HFL_EXTENSIONS_FRONTEND__ ? currentUser.value : null
+  const personal = user?.access_profile?.organization_mode === 'personal'
+  const userId = user?.id
+  let personalUsageRequest: Promise<UserUsage> | undefined
+  const personalUsage = () => {
+    personalUsageRequest ??= withRequestDeadline(async requestSignal => {
+      const data = await fetchUserUsage(undefined, requestSignal)
+      if (!userId || !validUserUsage(data, orgKey, userId)
+        || data.usage_display.profile !== 'personal'
+        || PERSONAL_USER_QUOTA_METERS.some(key => {
+          const item = data.items.find(item => item.key === key)!
+          return item.limit_source === 'default_unlimited'
+        })) {
+        throw new Error('Invalid Personal Overview usage response.')
+      }
+      return data
+    }, signal)
+    return personalUsageRequest
+  }
   const taskOutcomeRanges = taskOutcomeDayRanges()
   const statuses = Object.fromEntries(dashboardSections.map(section => [section, 'loading'])) as DashboardOverview['sections']
   let result: DashboardOverview = options.previous ?? {
@@ -491,7 +515,10 @@ export async function loadDashboardOverview(
       ...(section === 'statistics' ? { taskStatisticsState: state === 'forbidden' ? 'unavailable' : state } : {}),
     }
     result.isEmpty = (['sources', 'storage', 'recovery', 'statistics'] as const).every(key => result.sections[key] === 'ready')
-      && !result.productionSources.total && !result.storage.repoCount
+      && !result.productionSources.total
+      && (personal
+        ? result.personalUsage?.items.find(item => item.key === 'max_storage_bytes')?.used === 0
+        : !result.storage.repoCount)
       && !result.recovery.backupPoliciesEnabled && !result.taskStats.total
     if (!signal.aborted) onProgress?.(result, section, patch)
   }
@@ -567,14 +594,24 @@ export async function loadDashboardOverview(
   const load = async (section: DashboardSection) => {
     if (options.section) publish(section, 'loading')
     try {
-      const patch = await withRequestDeadline(requestSignal => loaders[section]({ signal: requestSignal }), signal)
+      // Never require repository-management or organization-subscription grants
+      // to read a Personal member's own consumption. Both cards share a snapshot.
+      const patch = personal && (section === 'storage' || section === 'quota')
+        ? { personalUsage: await personalUsage(), quotaAvailable: true }
+        : personal && section === 'repositories'
+          ? { repositories: [], topRepos: [] }
+          : await withRequestDeadline(requestSignal => loaders[section]({ signal: requestSignal }), signal)
       publish(section, 'ready', patch)
     } catch (error) {
       publish(section, toApiError(error).status === 403 ? 'forbidden' : 'unavailable')
     }
   }
   if (options.section) {
-    await load(options.section)
+    if (personal && (options.section === 'storage' || options.section === 'quota')) {
+      await Promise.all([load('storage'), load('quota')])
+    } else {
+      await load(options.section)
+    }
   } else {
     const core = sections.slice(0, 3).map(load)
     await Promise.race(core)

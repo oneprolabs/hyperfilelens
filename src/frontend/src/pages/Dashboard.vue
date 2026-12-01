@@ -30,9 +30,14 @@ import {
   type TaskDayBucket,
 } from '../lib/dashboardApi'
 import type { TaskRow } from '../lib/taskApi'
+import type { UserUsageItem } from '../lib/userUsageApi'
+import { PERSONAL_USER_QUOTA_METERS } from '../lib/personalUserQuota'
+import { quotaMeterLabelKey } from '../lib/licenseQuotaDisplay'
 
 const { t, te, locale } = useI18n()
 const router = useRouter()
+const isPersonal = computed(() => __HFL_EXTENSIONS_FRONTEND__
+  && currentUser.value?.access_profile?.organization_mode === 'personal')
 
 const overview = ref<DashboardOverview | null>(null)
 const displayEvents = computed(() => (overview.value?.events || []).map((event) => {
@@ -91,7 +96,59 @@ const routes = {
   alerts: '/ops/alerts',
   audit: '/ops/audit-logs',
   subscription: '/node/subscription',
+  userUsage: '/account/usage',
 } as const
+
+const storagePath = computed(() => isPersonal.value ? routes.userUsage : routes.repositories)
+const quotaPath = computed(() => isPersonal.value ? routes.userUsage : routes.subscription)
+const personalQuotaItems = computed(() => PERSONAL_USER_QUOTA_METERS.flatMap(key => {
+  const item = overview.value?.personalUsage?.items.find(item => item.key === key)
+  return item ? [item] : []
+}))
+const personalStorage = computed(() => personalQuotaItems.value.find(item => item.key === 'max_storage_bytes'))
+
+function personalUsageValue(item?: UserUsageItem, value: number | null | undefined = item?.used): string {
+  if (value == null) return '—'
+  if (item?.unit === 'bytes') {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+    let amount = value
+    let unit = 0
+    while (amount >= 1024 && unit < units.length - 1) {
+      amount /= 1024
+      unit++
+    }
+    return `${new Intl.NumberFormat(locale.value, { maximumFractionDigits: amount >= 10 ? 0 : 1 }).format(amount)} ${units[unit]}`
+  }
+  return new Intl.NumberFormat(locale.value, { notation: 'compact', maximumFractionDigits: 1 }).format(value)
+}
+
+function personalUsagePct(item?: UserUsageItem): number | null {
+  if (item?.used == null || item.limit == null || item.limit < 0) return null
+  if (item.limit === 0) return item.used > 0 ? 100 : 0
+  return Math.round(item.used / item.limit * 1000) / 10
+}
+
+function personalOverLimit(item: UserUsageItem): boolean {
+  return item.limit != null && item.used != null && item.used > item.limit
+}
+
+function personalLimitLabel(item?: UserUsageItem): string {
+  return item?.limit == null ? t('accountUsage.limitNotConfigured') : personalUsageValue(item, item.limit)
+}
+
+function personalMeasurementHint(item: UserUsageItem): string {
+  return item.known_used > 0
+    ? t('accountUsage.knownUsage', { value: personalUsageValue(item, item.known_used) })
+    : t('repositoriesPage.usageUnavailable')
+}
+
+const personalRemaining = computed(() => {
+  const item = personalStorage.value
+  return item?.used == null || item.limit == null
+    ? '—' : personalUsageValue(item, Math.max(0, item.limit - item.used))
+})
+const personalStoragePct = computed(() => personalUsagePct(personalStorage.value))
+const displayedStoragePct = computed(() => isPersonal.value ? personalStoragePct.value : storagePct.value)
 
 function taskOutcomesPath(day: TaskDayBucket): string {
   const params = new URLSearchParams({
@@ -329,6 +386,11 @@ const storagePipelineState = computed((): StoragePipelineState => {
 })
 
 const pipelineStep2Chip = computed(() => {
+  if (isPersonal.value) {
+    const item = personalStorage.value
+    return item?.used == null ? t('repositoriesPage.usageUnavailable')
+      : `${personalUsageValue(item)} ${t('dashboard.pipeline.step2Used')}`
+  }
   const s = overview.value?.storage
   const state = storagePipelineState.value
   if (state === 'no_repos') return t('dashboard.pipeline.step2NoRepos')
@@ -357,6 +419,13 @@ const pipelineStep3Chip = computed(() => {
 })
 
 const storageRibbonBadge = computed(() => {
+  if (isPersonal.value) {
+    const item = personalStorage.value
+    if (item?.limit == null) return t('accountUsage.limitNotConfigured')
+    if (item.used == null) return t('repositoriesPage.usageUnavailable')
+    if (item.used > item.limit) return t('dashboard.quotaOverLimit')
+    return (personalStoragePct.value ?? 0) >= 80 ? t('dashboard.ribbon.capacityAlert') : ''
+  }
   const s = overview.value?.storage
   if (!s?.repoCount) return t('dashboard.ribbon.storageEmpty')
   if (storagePct.value !== null && storagePct.value >= 80) return t('dashboard.ribbon.capacityAlert')
@@ -366,12 +435,19 @@ const storageRibbonBadge = computed(() => {
 const storageRibbonBadgeVisible = computed(() => Boolean(storageRibbonBadge.value))
 
 const storageRibbonBadgeClass = computed(() => {
+  if (isPersonal.value) return 'ribbon-card__badge--amber'
   if (!overview.value?.storage?.repoCount) return 'ribbon-card__badge--amber'
   if (storagePct.value !== null && storagePct.value >= 80) return 'ribbon-card__badge--amber ribbon-card__badge--pulse'
   return 'ribbon-card__badge--amber'
 })
 
 const storageUsedProgressLabel = computed(() => {
+  if (isPersonal.value) {
+    const item = personalStorage.value
+    return item?.used == null
+      ? item ? personalMeasurementHint(item) : t('repositoriesPage.usageUnavailable')
+      : `${t('dashboard.ribbon.usedOccupied')} ${personalUsageValue(item)}`
+  }
   const s = overview.value?.storage
   const used = formatBytes(s?.usedBytes ?? 0)
   return `${t('dashboard.ribbon.usedOccupied')} ${used}`
@@ -522,7 +598,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="dashboard-page">
+  <div class="dashboard-page" :class="{ 'dashboard-page--personal': isPersonal }">
       <!-- DataFlowPipeline -->
       <section class="pipeline">
         <div
@@ -535,7 +611,7 @@ onBeforeUnmount(() => {
               {{ t('dashboard.pipeline.title') }}
             </h3>
             <p class="pipeline__subtitle">
-              {{ t('dashboard.pipeline.subtitle') }}
+              {{ t(isPersonal ? 'dashboard.personalPipelineSubtitle' : 'dashboard.pipeline.subtitle') }}
             </p>
           </div>
         </div>
@@ -588,7 +664,7 @@ onBeforeUnmount(() => {
               </span>
             </div>
             <div class="pipeline__step-text">
-              <h4>{{ t('dashboard.pipeline.step2Title') }}</h4>
+              <h4>{{ t(isPersonal ? 'licenseQuota.storageGb' : 'dashboard.pipeline.step2Title') }}</h4>
               <p>{{ t('dashboard.pipeline.step2Desc') }}</p>
               <div class="pipeline__chip pipeline__chip--emerald">
                 <span v-if="sectionState('storage') === 'ready'">{{ pipelineStep2Chip }}</span>
@@ -697,14 +773,14 @@ onBeforeUnmount(() => {
 
         <!-- Target storage -->
         <RouterLink
-          :to="routes.repositories"
+          :to="storagePath"
           class="ribbon-card ribbon-card--emerald"
         >
           <div class="ribbon-card__glow ribbon-card__glow--emerald" />
           <div>
             <div class="ribbon-card__head">
               <div>
-                <h3>{{ t('dashboard.ribbon.storageTitle') }}</h3>
+                <h3>{{ t(isPersonal ? 'licenseQuota.storageGb' : 'dashboard.ribbon.storageTitle') }}</h3>
               </div>
               <div class="ribbon-card__icon ribbon-card__icon--emerald">
                 <Database class="w-5 h-5" />
@@ -720,7 +796,7 @@ onBeforeUnmount(() => {
               {{ t(sectionState('storage') === 'forbidden' ? 'errors.codes.authForbidden' : 'errors.generic.loadFailed') }}
             </div>
             <div v-else class="ribbon-card__value-row">
-              <span class="ribbon-card__value">{{ storagePct != null ? `${storagePct}%` : '0%' }}</span>
+              <span class="ribbon-card__value">{{ displayedStoragePct != null ? `${displayedStoragePct}%` : isPersonal ? '—' : '0%' }}</span>
               <span
                 v-if="storageRibbonBadgeVisible"
                 class="ribbon-card__badge"
@@ -736,24 +812,41 @@ onBeforeUnmount(() => {
             </div>
             <div class="ribbon-track">
               <div
+                v-if="!isPersonal || displayedStoragePct != null"
                 class="ribbon-fill ribbon-fill--indigo"
-                :style="{ width: `${storagePct ?? 0}%` }"
+                :style="{ width: `${Math.min(100, displayedStoragePct ?? 0)}%` }"
               />
             </div>
           </div>
           <div v-if="sectionState('storage') === 'ready'" class="ribbon-card__stats">
-            <div>
-              <span>{{ t('dashboard.ribbon.repositories') }}</span>
-              <strong class="text-emerald-600">{{ overview?.storage.repoCount ?? 0 }}</strong>
-            </div>
-            <div>
-              <span>{{ t('dashboard.ribbon.used') }}</span>
-              <strong class="text-emerald-600">{{ formatGB(overview?.storage.usedBytes ?? 0) }}</strong>
-            </div>
-            <div>
-              <span>{{ t('dashboard.ribbon.capacityTotal') }}</span>
-              <strong :class="{ 'hfl-empty-mark': storageTotalCapacityLabel === '—' }">{{ storageTotalCapacityLabel }}</strong>
-            </div>
+            <template v-if="isPersonal">
+              <div>
+                <span>{{ t('dashboard.ribbon.used') }}</span>
+                <strong class="text-emerald-600">{{ personalUsageValue(personalStorage) }}</strong>
+              </div>
+              <div>
+                <span>{{ t('dashboard.capacityPlanner.remaining') }}</span>
+                <strong class="text-emerald-600">{{ personalRemaining }}</strong>
+              </div>
+              <div>
+                <span>{{ t('dashboard.personalStorageLimit') }}</span>
+                <strong>{{ personalLimitLabel(personalStorage) }}</strong>
+              </div>
+            </template>
+            <template v-else>
+              <div>
+                <span>{{ t('dashboard.ribbon.repositories') }}</span>
+                <strong class="text-emerald-600">{{ overview?.storage.repoCount ?? 0 }}</strong>
+              </div>
+              <div>
+                <span>{{ t('dashboard.ribbon.used') }}</span>
+                <strong class="text-emerald-600">{{ formatGB(overview?.storage.usedBytes ?? 0) }}</strong>
+              </div>
+              <div>
+                <span>{{ t('dashboard.ribbon.capacityTotal') }}</span>
+                <strong :class="{ 'hfl-empty-mark': storageTotalCapacityLabel === '—' }">{{ storageTotalCapacityLabel }}</strong>
+              </div>
+            </template>
           </div>
         </RouterLink>
 
@@ -1032,7 +1125,7 @@ onBeforeUnmount(() => {
 
         <!-- Column 2: Storage + Quota -->
         <div class="cockpit-stack">
-          <section class="panel panel--fixed panel--storage-capacity cockpit-storage">
+          <section v-if="!isPersonal" class="panel panel--fixed panel--storage-capacity cockpit-storage">
             <div class="panel-head panel-head--border">
               <div class="panel-head__left">
                 <span
@@ -1294,7 +1387,7 @@ onBeforeUnmount(() => {
                 </h3>
               </div>
               <RouterLink
-                :to="routes.subscription"
+                :to="quotaPath"
                 class="panel-link"
               >
                 {{ t('dashboard.viewLicense') }}
@@ -1302,6 +1395,31 @@ onBeforeUnmount(() => {
               </RouterLink>
             </div>
             <DashboardSectionStatus v-if="sectionState('quota') !== 'ready'" :state="sectionState('quota')" :retrying="retryingSections.has('quota')" @retry="retrySection('quota')" />
+            <div v-else-if="isPersonal" class="quota-grid scrollbar">
+              <div v-for="item in personalQuotaItems" :key="item.key" class="quota-item">
+                <div class="quota-item__head">
+                  <span class="quota-item__label">{{ t(quotaMeterLabelKey(item.key)) }}</span>
+                  <span class="quota-item__nums">
+                    {{ personalUsageValue(item) }}
+                    <span class="quota-item__limit">/ {{ personalLimitLabel(item) }}</span>
+                    <span
+                      v-if="personalUsagePct(item) != null"
+                      class="quota-pct"
+                      :class="quotaPctClass(personalUsagePct(item) ?? 0, personalOverLimit(item))"
+                    >{{ personalOverLimit(item) ? t('dashboard.quotaOverLimit') : `${personalUsagePct(item)}%` }}</span>
+                  </span>
+                </div>
+                <div class="quota-track">
+                  <div
+                    v-if="personalUsagePct(item) != null"
+                    class="quota-bar"
+                    :class="quotaBarClass(personalUsagePct(item) ?? 0, personalOverLimit(item))"
+                    :style="{ width: `${Math.min(100, personalUsagePct(item) ?? 0)}%` }"
+                  />
+                </div>
+                <p v-if="item.used === null" class="personal-quota-hint">{{ personalMeasurementHint(item) }}</p>
+              </div>
+            </div>
             <div
               v-else-if="quotaItems.length"
               class="quota-grid scrollbar"
@@ -2518,6 +2636,22 @@ onBeforeUnmount(() => {
     grid-column: 3;
     grid-row: 2;
   }
+
+  .dashboard-page--personal .cockpit-quota {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .dashboard-page--personal .cockpit-chart {
+    grid-column: 2 / 4;
+  }
+}
+
+.personal-quota-hint {
+  margin: 0.5rem 0 0;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .cockpit-stack {
@@ -3356,6 +3490,26 @@ onBeforeUnmount(() => {
   .panel--quota .quota-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+.dashboard-page--personal .panel--quota .quota-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.dashboard-page--personal .quota-item__head {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.25rem;
+}
+
+.dashboard-page--personal .quota-item__label {
+  white-space: normal;
+}
+
+.dashboard-page--personal .quota-item__nums {
+  text-align: right;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .quota-item__head {
