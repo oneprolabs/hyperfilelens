@@ -85,6 +85,7 @@ class CopilotLifecycleQueueTests(SimpleTestCase):
                 _reserve_chat_capacity=Mock(), _set_phase=phases,
             ),
             patch("apps.lens_bridge.services.gateway_execution.context_for_gateway_link"),
+            patch("apps.lens_bridge.services.chat_gateway_selection.assert_execution_access"),
             patch.object(chat_lifecycle.chat_user_provisioning, "ensure_sl_chat_user"),
             patch.object(chat_lifecycle.gateway_chat_queue, "try_acquire_chat_prepare_slot",
                          return_value=SimpleNamespace(acquired=True)),

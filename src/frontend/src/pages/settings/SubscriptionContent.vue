@@ -28,6 +28,7 @@ import { formatLocalDateTime } from '../../lib/dateTime'
 import { currentUser, getEffectiveOrgKey } from '../../composables/useAuth'
 import { useTenantPermissions } from '../../composables/useTenantPermissions'
 import { fetchDeployProfile } from '../../composables/useDeployProfile'
+import { usageMeterLabelKey, usageMeterUsed, validUsageDisplay, type UsageDisplay } from '../../lib/usageDisplay'
 import HflPagination from '../../components/HflPagination.vue'
 import HflStatusTag from '../../components/HflStatusTag.vue'
 import HflTablePanel from '../../components/HflTablePanel.vue'
@@ -56,6 +57,7 @@ const instanceShared = ref(false)
 const usage = ref<LicenseUsage>({})
 const limits = ref<Record<string, number>>({ ...FALLBACK_LIMITS })
 const effectiveQuotaByKey = ref<Record<string, EffectiveQuotaUsage>>({})
+const usageDisplay = ref<UsageDisplay>()
 const quotaWarning = ref('')
 const quotaGrid = ref<HTMLElement | null>(null)
 const statusWidth = ref(0)
@@ -92,10 +94,13 @@ const requestCurrentLimitLabel = computed(() => {
 })
 
 const limitItems = computed(() =>
-  quotaDefsForSubscription().map((def) => {
+  (usageDisplay.value
+    ? usageDisplay.value.visible_meter_keys.flatMap(key =>
+      quotaDefsForSubscription().filter(def => def.limitKey === key))
+    : quotaDefsForSubscription()).map((def) => {
     const effective = effectiveQuotaByKey.value[def.limitKey]
     const used = quotaDisplayValue(
-      effective?.used ?? getUsage(def.usageKey),
+      usageMeterUsed(def.limitKey, effective?.used ?? getUsage(def.usageKey), usageDisplay.value),
       def.divisor,
     )
     const limit = quotaDisplayValue(
@@ -113,7 +118,7 @@ const limitItems = computed(() =>
     return {
       key: def.key,
       meterKey: def.limitKey,
-      label: t(def.labelKey),
+      label: t(usageMeterLabelKey(def.limitKey, usageDisplay.value) || def.labelKey),
       used,
       limit,
       rawLimit: effective?.limit ?? getLimit(def.limitKey),
@@ -147,6 +152,7 @@ function requestStatusTone(status: QuotaIncreaseRequest['status']) {
 }
 
 function meterLabel(meterKey: string) {
+  if (usageDisplay.value) return t(usageMeterLabelKey(meterKey, usageDisplay.value) || meterKey)
   const def = quotaDefsForSubscription().find((item) => item.limitKey === meterKey)
   return def ? t(def.labelKey) : meterKey
 }
@@ -422,6 +428,7 @@ function clearQuota() {
   usage.value = {}
   limits.value = { ...FALLBACK_LIMITS }
   effectiveQuotaByKey.value = {}
+  usageDisplay.value = undefined
   quotaWarning.value = ''
   quotaGovernanceEnabled.value = false
   requestHistoryGeneration += 1
@@ -439,8 +446,10 @@ function errorStatus(error: unknown): number {
 async function loadAll() {
   const generation = ++loadGeneration
   const orgKey = getEffectiveOrgKey()
+  const actorId = currentUser.value?.id
   const isCurrent = () => generation === loadGeneration
     && canViewSubscription.value && orgKey === getEffectiveOrgKey()
+    && actorId === currentUser.value?.id
   forbidden.value = false
   clearQuota()
   loading.value = canViewSubscription.value
@@ -448,6 +457,12 @@ async function loadAll() {
   try {
     const current = await fetchCurrentLicense()
     if (!isCurrent()) return
+    if (__HFL_EXTENSIONS_FRONTEND__ && current.entitlement_source !== 'builtin_community') {
+      if (current.organization_key !== orgKey || !validUsageDisplay(current.usage_display, 'organization')) {
+        throw new Error(t('settings.subscription.effectiveQuotaFailed'))
+      }
+      usageDisplay.value = current.usage_display
+    }
     quotaAvailable.value = true
     usage.value = current.usage || {}
     limits.value = { ...FALLBACK_LIMITS, ...(current.limits || {}) }
@@ -461,11 +476,18 @@ async function loadAll() {
       try {
         const effective = await fetchEffectiveQuotaUsage()
         if (!isCurrent()) return
+        if (__HFL_EXTENSIONS_FRONTEND__) {
+          if (effective.organization_key !== orgKey || !validUsageDisplay(effective.usage_display, 'organization')) {
+            throw new Error(t('settings.subscription.effectiveQuotaFailed'))
+          }
+          usageDisplay.value = effective.usage_display
+        }
         effectiveQuotaByKey.value = Object.fromEntries(
           (effective.quota_usage || []).map((row) => [row.key, row]),
         )
         if (quotaRequestsEnabled) {
           const profile = await fetchDeployProfile()
+          if (!isCurrent()) return
           quotaGovernanceEnabled.value = Boolean(
             profile?.enterprise_features?.includes('quota_governance'),
           )
@@ -507,7 +529,8 @@ async function loadAll() {
 }
 
 onMounted(loadAll)
-watch([canViewSubscription, () => currentUser.value?.access_profile?.org_key], () => { void loadAll() })
+watch([canViewSubscription, () => currentUser.value?.id,
+  () => JSON.stringify(currentUser.value?.access_profile)], () => { void loadAll() })
 watch(
   [() => route.query.request, canRequestQuota, () => limitItems.value.map((item) => item.meterKey).join(',')],
   () => { maybeOpenRequestFromQuery() },

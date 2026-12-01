@@ -34,6 +34,8 @@ type PreviewOptions = {
   snapshotId: Ref<number | null>
   gatewayLinkId: ComputedRef<number | null>
   gatewayMode: Ref<'auto' | 'manual'>
+  gatewaySelectionToken?: Ref<string | undefined>
+  onGatewayError?: (error: unknown, token: string | undefined) => boolean
   scopes: ComputedRef<CopilotSelectionScope[]>
   translate?: (key: string) => string
 }
@@ -180,6 +182,7 @@ export function useCopilotSelectionPreview(options: PreviewOptions) {
       scope.directoryId,
       normalizedPath(scope.path),
       options.gatewayLinkId.value || 0,
+      options.gatewaySelectionToken?.value || '',
     ].join(':')
   }
 
@@ -313,6 +316,7 @@ export function useCopilotSelectionPreview(options: PreviewOptions) {
     generation: number,
     signal: AbortSignal,
   ): Promise<void> {
+    const gatewayToken = options.gatewaySelectionToken?.value
     const dataCacheKey = scopeDataCacheKey(scope)
     const revisionKey = scopeRevisionKey(scope)
     const cached = completedSummaryCache.get(dataCacheKey)
@@ -348,6 +352,8 @@ export function useCopilotSelectionPreview(options: PreviewOptions) {
             directory_id: scope.directoryId,
             backup_source_snapshot_id: options.snapshotId.value as number,
             gateway_link_id: options.gatewayLinkId.value as number,
+            ...(options.gatewaySelectionToken?.value
+              ? { gateway_selection_token: options.gatewaySelectionToken.value } : {}),
             source_path: scope.path,
             request_token: requestTokenForScope(revisionKey),
             attempt,
@@ -391,6 +397,7 @@ export function useCopilotSelectionPreview(options: PreviewOptions) {
           })
           return
         }
+        if (task.error_code && options.onGatewayError?.({ code: task.error_code }, gatewayToken)) return
         if (!task.retryable) {
           setScopeState(scope.key, {
             status: 'error',
@@ -406,6 +413,7 @@ export function useCopilotSelectionPreview(options: PreviewOptions) {
           || generation !== currentGeneration.value
           || signal.aborted
         ) return
+        if (options.onGatewayError?.(error, gatewayToken)) return
         const waitingTaskId = task?.task_id || activeTaskByScope.get(revisionKey)
         if (waitingTaskId && isRetryableError(error)) {
           trackTask(revisionKey, waitingTaskId)
@@ -503,10 +511,13 @@ export function useCopilotSelectionPreview(options: PreviewOptions) {
     }
 
     admissionLoading.value = true
+    const gatewayToken = options.gatewaySelectionToken?.value
     try {
       const nextAdmission = await previewAdmissionWithRetry({
         gateway_mode: options.gatewayMode.value,
         gateway_link_id: options.gatewayMode.value === 'manual' ? options.gatewayLinkId.value : null,
+        ...(options.gatewaySelectionToken?.value
+          ? { gateway_selection_token: options.gatewaySelectionToken.value } : {}),
         file_count: totals.value.fileCount,
         size_bytes: totals.value.sizeBytes,
       }, controller.signal)
@@ -519,6 +530,10 @@ export function useCopilotSelectionPreview(options: PreviewOptions) {
         && generation === currentGeneration.value
         && !controller.signal.aborted
       ) {
+        if (options.onGatewayError?.(error, gatewayToken)) {
+          admission.value = null
+          return
+        }
         admissionError.value = apiErrorMessage(
           error,
           translate('insight.copilot.capacityVerificationFailed'),
@@ -623,6 +638,7 @@ export function useCopilotSelectionPreview(options: PreviewOptions) {
     snapshotId: options.snapshotId.value,
     gatewayLinkId: options.gatewayLinkId.value,
     gatewayMode: options.gatewayMode.value,
+    gatewaySelectionToken: options.gatewaySelectionToken?.value,
     scopes: options.scopes.value.map((scope) => ({
       key: scope.key,
       revision: scope.revision,
@@ -633,6 +649,9 @@ export function useCopilotSelectionPreview(options: PreviewOptions) {
   }))
 
   watch(fingerprint, () => {
+    // Do not expose the previous gateway/context admission during debounce.
+    admission.value = null
+    activeController?.abort()
     resetAutomaticRecovery()
     schedulePreview()
   }, { immediate: true })

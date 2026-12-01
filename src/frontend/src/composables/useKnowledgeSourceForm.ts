@@ -102,6 +102,9 @@ export function useKnowledgeSourceForm(
   sourceType: Ref<KnowledgeSourceType> = ref('backup_source'),
   options: {
     snapshotGatewayLinkId?: Ref<number | null>
+    snapshotGatewaySelectionToken?: Ref<string | undefined>
+    snapshotGatewayUnavailableMessage?: () => string | undefined
+    onSnapshotGatewayError?: (error: unknown, token: string | undefined) => boolean
     snapshotSelectionMode?: SnapshotSelectionMode
     paginatedSnapshotPicker?: boolean
   } = {},
@@ -181,11 +184,13 @@ export function useKnowledgeSourceForm(
     const snapshotId = effectiveSnapshotId.value
     const gatewayLinkId = snapshotReaderGatewayLinkId.value
     if (!snapshotId) throw new Error('Select a backup snapshot before browsing files.')
-    if (!gatewayLinkId) throw new Error('Select an available Data Gateway before browsing files.')
+    if (!gatewayLinkId) throw new Error(options.snapshotGatewayUnavailableMessage?.()
+      || 'Select an available Data Gateway before browsing files.')
     const path = params.path || ''
     const limit = Math.max(1, Math.min(params.limit || 500, 500))
     const orgKey = targetOrganizationKey.value?.trim() || ''
-    const cacheKey = [snapshotId, gatewayLinkId, directoryId, path, limit, orgKey].join(':')
+    const selectionToken = options.snapshotGatewaySelectionToken?.value
+    const cacheKey = [snapshotId, gatewayLinkId, directoryId, path, limit, orgKey, selectionToken || ''].join(':')
     const cached = snapshotBrowseCache.get(cacheKey)
     if (cached) return cached
     const controller = new AbortController()
@@ -199,6 +204,7 @@ export function useKnowledgeSourceForm(
           limit,
           backupSourceSnapshotId: snapshotId,
           gatewayLinkId,
+          ...(selectionToken ? { gatewaySelectionToken: selectionToken } : {}),
           ...(orgKey && isPlatformScope.value ? { organization_key: orgKey } : {}),
         },
         controller.signal,
@@ -222,6 +228,9 @@ export function useKnowledgeSourceForm(
       // Do not retain failed or canceled browse attempts; a later expansion
       // can make a fresh request after the Reader recovers.
       snapshotBrowseCache.delete(cacheKey)
+      if (!controller.signal.aborted && options.onSnapshotGatewayError?.(error, selectionToken)) {
+        throw new Error(options.snapshotGatewayUnavailableMessage?.() || 'Chat processing is unavailable.')
+      }
       throw error
     } finally {
       snapshotBrowseControllers.delete(controller)

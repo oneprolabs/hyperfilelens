@@ -822,6 +822,7 @@ class LensSessionCreateSerializer(serializers.Serializer):
         default=LensSessionLink.GatewaySelectionMode.AUTO,
     )
     gateway_link_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    gateway_selection_token = serializers.CharField(required=False, max_length=2000)
     analysis_type = serializers.ChoiceField(
         choices=LensSessionLink.AnalysisType.values,
         required=False,
@@ -868,6 +869,7 @@ class LensSnapshotBrowseCreateSerializer(serializers.Serializer):
     directory_id = serializers.IntegerField(min_value=1)
     backup_source_snapshot_id = serializers.IntegerField(min_value=1)
     gateway_link_id = serializers.IntegerField(min_value=1)
+    gateway_selection_token = serializers.CharField(required=False, max_length=2000)
     path = serializers.CharField(required=False, allow_blank=True, max_length=2000)
     limit = serializers.IntegerField(required=False, min_value=1, max_value=500, default=500)
 
@@ -878,6 +880,7 @@ class LensScopePreviewCreateSerializer(serializers.Serializer):
     directory_id = serializers.IntegerField(min_value=1)
     backup_source_snapshot_id = serializers.IntegerField(min_value=1)
     gateway_link_id = serializers.IntegerField(min_value=1)
+    gateway_selection_token = serializers.CharField(required=False, max_length=2000)
     source_path = serializers.CharField(max_length=2000)
     request_token = serializers.UUIDField()
     attempt = serializers.IntegerField(required=False, min_value=0, max_value=3, default=0)
@@ -890,6 +893,7 @@ class LensAdmissionPreviewSerializer(serializers.Serializer):
         choices=LensSessionLink.GatewaySelectionMode.choices,
     )
     gateway_link_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    gateway_selection_token = serializers.CharField(required=False, max_length=2000)
     file_count = serializers.IntegerField(min_value=0, max_value=2**63 - 1)
     size_bytes = serializers.IntegerField(min_value=0, max_value=2**63 - 1)
 

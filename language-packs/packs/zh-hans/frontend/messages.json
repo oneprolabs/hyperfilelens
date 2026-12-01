@@ -4043,7 +4043,8 @@
       "reviewUnavailable": "答案审查暂不可用。",
       "reviewWarningInconclusive": "答案审查无法得出结论。",
       "outcomePartial": "此回答仅部分完成。",
-      "outcomeBlocked": "此回答无法完成。"
+      "outcomeBlocked": "此回答无法完成。",
+      "managedChatUnavailable": "聊天处理服务暂不可用，请稍后重试或联系管理员。"
     },
     "aiSettings": {
       "btnAdd": "添加",
@@ -5941,7 +5942,15 @@
       "excludedPermissionsTitle": "不通过当前组授予的权限",
       "groupPermissionPreviewHint": "此处仅展示本次组角色分配授予的权限，不代表成员的全部权限。",
       "groupPermissionPreviewUnavailable": "暂时无法获取权限详情，请刷新后重试。",
-      "noGroupPermissions": "当前组角色分配不授予任何权限。"
+      "noGroupPermissions": "当前组角色分配不授予任何权限。",
+      "defaultChatGatewayGroup": "默认聊天网关组",
+      "defaultChatGroupRole": "默认组内角色",
+      "chatGatewayPolicyHint": "使用此组为个人版新建聊天提供私有网关。新个人账号将以所选角色加入，现有成员的角色分配保持不变。",
+      "setChatGatewayGroup": "设为默认",
+      "clearChatGatewayGroup": "取消默认",
+      "chatGatewayPolicySave": "是否更新默认聊天网关组？现有组成员关系和聊天不会更改。",
+      "chatGatewayRoleChange": "这些权限变更会影响已分配此角色的 {count} 名现有成员，以及后续以此角色入组的新个人账号。",
+      "chatGatewayDefaultBadge": "默认"
     },
     "rolesPage": {
       "name": "名称",

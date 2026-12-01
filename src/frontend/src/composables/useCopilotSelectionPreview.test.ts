@@ -40,6 +40,46 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+describe('managed gateway preview recovery', () => {
+  it.each(['scope', 'admission', 'async-task'])('reports %s failure with the original context and blocks creation', async phase => {
+    vi.useFakeTimers()
+    const error = { status: 409, code: 'INSIGHT.CHAT_GATEWAY_RESELECT_REQUIRED' }
+    const token = ref('signed-context')
+    const onGatewayError = vi.fn(() => true)
+    mocks.cancelCopilotScopePreview.mockResolvedValue(undefined)
+    mocks.startCopilotScopePreview.mockResolvedValue({
+      task_id: 'gateway-failed-task', status: 'failed',
+      error_code: 'INSIGHT.DATA_GATEWAY_UNAVAILABLE', retryable: true,
+    })
+    if (phase === 'scope') mocks.startCopilotScopePreview.mockRejectedValue(error)
+    mocks.previewCopilotAdmission.mockRejectedValue(error)
+    const selected = scope('nested', '/documents/contracts')
+    if (phase === 'admission') {
+      selected.knownFileCount = 2
+      selected.knownSizeBytes = 512
+    }
+    const vueScope = effectScope()
+    const preview = vueScope.run(() => useCopilotSelectionPreview({
+      snapshotId: ref(17), gatewayLinkId: computed(() => 23), gatewayMode: ref('auto'),
+      gatewaySelectionToken: token, onGatewayError,
+      scopes: computed(() => [selected]),
+    }))!
+    try {
+      await vi.advanceTimersByTimeAsync(600)
+      expect(onGatewayError).toHaveBeenCalledOnce()
+      expect(onGatewayError).toHaveBeenCalledWith(
+        phase === 'async-task' ? { code: 'INSIGHT.DATA_GATEWAY_UNAVAILABLE' } : error,
+        'signed-context',
+      )
+      expect(preview.ready.value).toBe(false)
+      expect(preview.admission.value).toBeNull()
+      if (phase !== 'admission') expect(mocks.previewCopilotAdmission).not.toHaveBeenCalled()
+    } finally {
+      vueScope.stop()
+    }
+  })
+})
+
 describe('canonicalCopilotScopes', () => {
   it('keeps only the selected parent within one snapshot directory', () => {
     const result = canonicalCopilotScopes([

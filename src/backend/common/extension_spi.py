@@ -34,6 +34,10 @@ class AuthzProvider(Protocol):
         """Optional organization identity and product policy, never an RBAC grant."""
         ...
 
+    def shared_chat_gateway_ids(self, *, user: Any, organization: Any) -> Any:
+        """Optional authorized, published private Node IDs for Personal Auto Chat."""
+        ...
+
     def is_org_member(self, user: Any, org_key: str) -> bool: ...
 
     def get_org_role(self, user: Any, org_key: str) -> str | None:
@@ -213,6 +217,14 @@ class QuotaProvider(Protocol):
 
     def get_limits(self, organization: Any) -> dict[str, int]:
         """Authoritative org limits map for UI / gateway select caps."""
+        ...
+
+    def organization_usage_display(self, organization: Any) -> dict:
+        """Optional presentation metadata and supported inventory; not a grant.
+
+        Hosts discover this hook with getattr for compatibility with adapters
+        that do not supply product-specific usage presentation.
+        """
         ...
 
     def get_instance_limit(self, quota_key: str) -> int:

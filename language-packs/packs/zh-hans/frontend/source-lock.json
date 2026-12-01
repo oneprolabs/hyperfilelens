@@ -10390,5 +10390,14 @@
   "settings.rolesPage.permissionDescriptions.operations_source_host_monitoring_view": "912d19540d3172848a72b1a4c9ba2d03c8020edc2f57cb58ef9934116f253ff6",
   "settings.rolesPage.permissions.operations_data_gateway_monitoring_view": "d0c49e0d4e90ffc55129128335b1a7260506b095b255dbf227f6500c15ae7677",
   "settings.rolesPage.permissions.operations_proxy_host_monitoring_view": "d85a045b27b9d251246e4492f34f879aae83c79487392e2b69445eece72c5123",
-  "settings.rolesPage.permissions.operations_source_host_monitoring_view": "e5bcf2b4a2e09d168bace9992aec50a2def6577a754d1e784b6490cd0682971a"
+  "settings.rolesPage.permissions.operations_source_host_monitoring_view": "e5bcf2b4a2e09d168bace9992aec50a2def6577a754d1e784b6490cd0682971a",
+  "insight.copilot.managedChatUnavailable": "e4620e0fae6cf8043e3597a3a2375ccd9ea0b8607e0cc0597bc75477ec14906e",
+  "settings.groupsPage.defaultChatGatewayGroup": "8daabfcc61d79026bd036dde88f2957b09810c84ed5285767d04ca017d47d67e",
+  "settings.groupsPage.defaultChatGroupRole": "4fc181fed8f0b48278ea81386ee2acab280a17df6713fd066fdbe331271db097",
+  "settings.groupsPage.chatGatewayPolicyHint": "bfe7cd04ddaa1b6407aad20b9d9fb5cd262d87cabb1703ec2c2bb66daf4e9d6d",
+  "settings.groupsPage.setChatGatewayGroup": "f4869adcf8d8f437e3230888761bb2c8450a6aa5e6e15f3b48b8175b986b3599",
+  "settings.groupsPage.clearChatGatewayGroup": "d83400d604fb3beddd04f53639b20767df5727ba885d4070023f4c919063f0b5",
+  "settings.groupsPage.chatGatewayPolicySave": "e7100df103a2afbab65fa03e26976008cfae5b86daa28e36004ff4c0b631cbe9",
+  "settings.groupsPage.chatGatewayRoleChange": "ece68eed203d7c885ad18b06b0d46662bf2abfc87d562d0efa63b7e185ddc89f",
+  "settings.groupsPage.chatGatewayDefaultBadge": "4ca0e0e73229540cc109b407b56d325b34def70f33f84982ed53de640d81ef49"
 }

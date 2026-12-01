@@ -99,6 +99,7 @@ function mountForm(
   editingId: number | null = 1,
   snapshotSelectionMode?: 'concrete',
   paginatedSnapshotPicker = false,
+  options: NonNullable<Parameters<typeof useKnowledgeSourceForm>[2]> = {},
 ): { form: KnowledgeSourceForm; wrapper: VueWrapper } {
   let form!: KnowledgeSourceForm
   const wrapper = mount(defineComponent({
@@ -110,6 +111,7 @@ function mountForm(
           snapshotGatewayLinkId: ref(17),
           ...(snapshotSelectionMode ? { snapshotSelectionMode } : {}),
           paginatedSnapshotPicker,
+          ...options,
         },
       )
       return () => h('div')
@@ -124,6 +126,32 @@ function mountForm(
 }
 
 describe('knowledge source backup scope validation', () => {
+  it('reports a managed browse failure with its request context and does not cache it', async () => {
+    const error = { status: 409, code: 'INSIGHT.CHAT_GATEWAY_RESELECT_REQUIRED' }
+    mocks.browseCopilotSnapshotDirectory.mockRejectedValue(error)
+    const onSnapshotGatewayError = vi.fn(() => true)
+    const { form, wrapper } = mountForm(null, 'concrete', false, {
+      snapshotGatewaySelectionToken: ref('signed-context'),
+      snapshotGatewayUnavailableMessage: () => 'Chat processing is unavailable.',
+      onSnapshotGatewayError,
+    })
+    const node = {
+      level: 1,
+      data: {
+        directoryId: 31, type: 'dir', path: '/root/datatest',
+        sourceRootPath: '/root/datatest', browsePath: '',
+      },
+    }
+    try {
+      await form.loadBackupScopePickerNode(node, () => {})
+      await form.loadBackupScopePickerNode(node, () => {})
+      expect(onSnapshotGatewayError).toHaveBeenCalledWith(error, 'signed-context')
+      expect(mocks.browseCopilotSnapshotDirectory).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('loads source pages without downloading all snapshots and searches server-side', async () => {
     const { form, wrapper } = mountForm(null, 'concrete', true)
     const source = (id: number) => ({

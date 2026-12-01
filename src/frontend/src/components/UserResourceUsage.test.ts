@@ -7,6 +7,17 @@ import { en } from '../locales/en'
 import { USER_USAGE_METERS, validUserUsage, type UserUsage } from '../lib/userUsageApi'
 import UserResourceUsage from './UserResourceUsage.vue'
 import { PERSONAL_USER_QUOTA_METERS } from '../lib/personalUserQuota'
+import type { UsageDisplay } from '../lib/usageDisplay'
+
+function personalDisplay(): UsageDisplay {
+  return {
+    scope: 'organization_user', profile: 'personal',
+    visible_meter_keys: [
+      'max_source_hosts', 'max_protected_sources', 'max_alert_policies',
+      'max_storage_bytes', 'max_public_gateway_capacity_bytes', 'ai_tokens',
+    ],
+  }
+}
 
 const mocks = vi.hoisted(() => ({ api: vi.fn(), auth: { currentUser: null as unknown }, org: vi.fn() }))
 vi.mock('../composables/useAuth', () => ({
@@ -19,6 +30,10 @@ function payload(user = 7, org = 'org-a'): UserUsage {
   return {
     org_key: org, user_id: user, limit_scope: 'organization_user',
     generated_at: '2026-11-13T01:00:00Z',
+    usage_display: {
+      scope: 'organization_user', profile: 'standard',
+      visible_meter_keys: [...USER_USAGE_METERS],
+    },
     items: USER_USAGE_METERS.map(key => ({
       key, unit: key.endsWith('_bytes') ? 'bytes' : key === 'ai_tokens' ? 'tokens' : 'count',
       used: 2, known_used: 2, status: 'complete', reason: '',
@@ -47,10 +62,51 @@ beforeEach(() => {
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()) })
 
 describe('organization-user resource usage', () => {
+  it('renders the server-selected Personal Member cards in order without changing values', async () => {
+    const data = payload()
+    data.usage_display = personalDisplay()
+    mocks.api.mockResolvedValue(data)
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.findAll('[data-meter]').map(card => card.attributes('data-meter')))
+      .toEqual(data.usage_display.visible_meter_keys)
+    expect(wrapper.find('[data-meter="max_gateways"]').exists()).toBe(false)
+    expect(wrapper.find('[data-meter="max_object_storage"]').exists()).toBe(false)
+    expect(wrapper.get('[data-meter="max_source_hosts"] .user-resource-usage__value').text()).toBe('2')
+  })
+
+  it.each([0, 1])('uses proven managed inventory in member details without mutating raw usage: %i', async count => {
+    const data = payload(19)
+    data.usage_display = personalDisplay()
+    data.usage_display.visible_meter_keys.splice(1, 0, 'max_object_storage', 'max_gateways')
+    data.usage_display.managed_repository_count = count
+    mocks.api.mockResolvedValue(data)
+    const wrapper = render({ userId: 19 })
+    await flushPromises()
+    expect(wrapper.findAll('[data-meter]')).toHaveLength(8)
+    expect(wrapper.get('[data-meter="max_object_storage"] .user-resource-usage__label').text())
+      .toBe('Backup Repositories')
+    expect(wrapper.get('[data-meter="max_object_storage"] .user-resource-usage__value').text()).toBe(String(count))
+    expect(data.items.find(row => row.key === 'max_object_storage')?.used).toBe(2)
+    expect(data.items.find(row => row.key === 'max_object_storage')?.known_used).toBe(2)
+    expect(wrapper.get('[data-meter="max_gateways"] .user-resource-usage__value').text()).toBe('2')
+  })
+
+  it.each([undefined, { ...personalDisplay(), visible_meter_keys: ['unknown'] }])(
+    'does not fall back to all cards for invalid metadata: %j', async usageDisplay => {
+      mocks.api.mockResolvedValue({ ...payload(), usage_display: usageDisplay })
+      const wrapper = render()
+      await flushPromises()
+      expect(wrapper.text()).toContain(en.accountUsage.loadFailed)
+      expect(wrapper.findAll('[data-meter]')).toHaveLength(0)
+    },
+  )
+
   it.each(['personal_default', 'personal_unconfigured'] as const)(
     'explains repository metadata only on Personal Edition backup storage with %s limits',
     async limitSource => {
       const data = payload()
+      data.usage_display = personalDisplay()
       for (const item of data.items) {
         if (PERSONAL_USER_QUOTA_METERS.some(key => key === item.key)) {
           Object.assign(item, {
@@ -79,6 +135,7 @@ describe('organization-user resource usage', () => {
 
   it('keeps unknown personal storage usage unknown while explaining its measurement scope', async () => {
     const data = payload()
+    data.usage_display = personalDisplay()
     Object.assign(data.items.find(item => item.key === 'max_storage_bytes')!, {
       used: null, known_used: 0, status: 'unknown', reason: 'storage_attribution',
       limit: 5 * 1024 ** 3, limit_source: 'personal_default',

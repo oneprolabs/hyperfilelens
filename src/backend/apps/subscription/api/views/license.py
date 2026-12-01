@@ -109,6 +109,23 @@ class LicenseViewSet(viewsets.GenericViewSet):
             "instance_shared": bool(payload.get("instance_shared")),
             "can_manage_instance_license": can_manage_instance_license,
         }
+        # Also describe fallback usage when the EE effective-quota endpoint is
+        # unavailable. Community retains its existing built-in display path.
+        from common.extension_spi import get_quota_provider
+
+        if get_authz_provider() is not None:
+            from apps.iam.organization_policy import resolve_organization_policy
+            from apps.iam.usage_display import usage_display
+
+            display_hook = getattr(get_quota_provider(), "organization_usage_display", None)
+            data["usage_display"] = (
+                display_hook(org) if callable(display_hook)
+                else usage_display(
+                    resolve_organization_policy(org.pk, request=request),
+                    scope="organization",
+                )
+            )
+            data["organization_key"] = org.key
         if lic:
             data["license"] = LicenseSerializer(lic).data
             if data["instance_shared"] or (

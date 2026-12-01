@@ -7,6 +7,7 @@ from apps.lens_bridge.api.views import (
     LensCopilotAdmissionPreviewView,
     LensCopilotBindingView,
     LensCopilotGatewayOptionsView,
+    LensCopilotGatewaySelectionView,
     LensCopilotKnowledgeSourceView,
     LensCopilotReadinessView,
     LensCopilotRunStreamView,
@@ -53,6 +54,7 @@ urlpatterns = [
     path("copilot/assistants/", LensCopilotAssistantView.as_view(), name="lens-copilot-assistants"),
     path("copilot/bindings/", LensCopilotBindingView.as_view(), name="lens-copilot-bindings"),
     path("copilot/gateway-options/", LensCopilotGatewayOptionsView.as_view(), name="lens-copilot-gateway-options"),
+    path("copilot/gateway-selection/", LensCopilotGatewaySelectionView.as_view(), name="lens-copilot-gateway-selection"),
     path("copilot/knowledge-sources/", LensCopilotKnowledgeSourceView.as_view(), name="lens-copilot-ks"),
     path("copilot/readiness/", LensCopilotReadinessView.as_view(), name="lens-copilot-readiness"),
     path(
