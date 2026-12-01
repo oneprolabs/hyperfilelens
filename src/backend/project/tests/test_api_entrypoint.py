@@ -135,6 +135,8 @@ class ApiEntrypointTests(unittest.TestCase):
                 env={
                     **os.environ,
                     "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
+                    # Temporary Python scripts do not inherit manage.py's sys.path.
+                    "PYTHONPATH": str(ROOT / "src/backend"),
                     "CHILD_STATE": str(self.state),
                     **extra_env,
                 },
