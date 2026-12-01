@@ -379,6 +379,7 @@ const dialog = ref<HTMLDialogElement>()
 const dialogHeading = ref<HTMLElement>()
 const keepOrderButton = ref<HTMLButtonElement>()
 const keepScheduleButton = ref<HTMLButtonElement>()
+const replacementUpgradePlan = ref<PlanId>()
 const modal = ref('')
 const confirmingRenewal = ref(false)
 const editingRenewalMethod = ref(false)
@@ -426,6 +427,7 @@ const modalTitle = computed(() => {
   }
   if (modal.value === 'schedule') return subscription.value?.scheduled ? 'replaceScheduleTitle' : 'scheduledTitle'
   if (modal.value === 'unschedule') return 'unschedule'
+  if (modal.value === 'replaceUpgradeOrder') return 'replaceUpgradeOrderTitle'
   if (modal.value === 'scope') return 'demoOnly'
   return modal.value || 'scenarios'
 })
@@ -524,9 +526,13 @@ function changeCheckoutPlan() {
   location.hash = plansHash(order, order.id)
   syncRoute()
 }
-function replacePendingCheckout(replacement?: Order) {
+const replaceablePendingCheckout = computed(() => {
   const previous = account.value.orders.find(order => order.id === route.value.fromOrder)
-  if (previous?.status === 'pending' && previous.action !== 'renewal' && previous.id !== replacement?.id) setOrderIssue(account.value, previous, 'superseded')
+  return previous?.status === 'pending' && previous.action !== 'renewal' ? previous : undefined
+})
+function replacePendingCheckout(replacement?: Order) {
+  const previous = replaceablePendingCheckout.value
+  if (previous && previous.id !== replacement?.id) setOrderIssue(account.value, previous, 'superseded')
 }
 const standardMethod: PaymentMethod = 'card'
 const standardAutoRenew = computed(() => !!checkoutOrder.value && checkoutAutoRenewal(checkoutOrder.value, subscription.value, standardMethod))
@@ -664,6 +670,17 @@ const dateTime = (value: string) => new Intl.DateTimeFormat(locale.value, { date
 const orderCreatedAt = (order: Order) => order.createdAt ? dateTime(order.createdAt) : date(order.date)
 const orderPaidAt = (order: Order) => order.paidAt ? dateTime(order.paidAt) : order.settledOn ? date(order.settledOn) : ''
 const orderTitle = (choice: Choice) => `${t(choice.plan)} · ${t(choice.cycle)}`
+const scheduleFeedback = computed(() => ['scheduleSaved', 'scheduleReplaced'].includes(subscriptionFeedback.value))
+const subscriptionFeedbackText = computed(() => {
+  const feedback = subscriptionFeedback.value
+  if (feedback !== 'scheduleSaved' && feedback !== 'scheduleReplaced') return feedback ? t(feedback) : ''
+  const currentSubscription = subscription.value
+  if (currentSubscription?.status !== 'active' || !currentSubscription.scheduled) return ''
+  return t(feedback, {
+    plan: orderTitle(currentSubscription.scheduled),
+    timing: t(currentSubscription.autoRenew ? 'scheduleSavedAutomaticTiming' : 'scheduleSavedManualTiming', { date: date(currentSubscription.end) }),
+  })
+})
 const secondaryCheckoutBenefits = (order: Order) => [
   { label: 'publicGatewayCapacity', value: `${publicGatewayCapacityMb} MB`, icon: Network },
   { label: 'planHosts', value: number(planFor(order.plan).hosts), icon: Layers },
@@ -750,7 +767,7 @@ function openModal(key: string) {
   renewalMethodFeedback.value = ''
   modal.value = key
   dialog.value?.showModal()
-  if (key === 'cancelOrder') void nextTick(() => keepOrderButton.value?.focus())
+  if (key === 'cancelOrder' || key === 'replaceUpgradeOrder') void nextTick(() => keepOrderButton.value?.focus())
   if (key === 'schedule') void nextTick(() => keepScheduleButton.value?.focus())
 }
 function setRenewalConfirmation(confirming: boolean) {
@@ -797,18 +814,21 @@ function refreshRenewalCard() {
 function openOrder(order: Order) {
   go(['pending', 'failed'].includes(order.status) ? 'checkout' : isAwaitingCompletion(order) ? 'payment' : 'order', order.id)
 }
+const unavailablePlanActions = ['current', 'alreadyScheduled', 'insufficientStorage']
 function planAction(plan: PlanId) {
-  const active = subscription.value?.status === 'active'
-  if (plan === 'free' || (active && plan === current.value.id && cycle.value === subscription.value?.cycle)) return 'current'
+  const active = subscription.value?.status === 'active' ? subscription.value : undefined
+  if (plan === 'free' || (active?.plan === plan && active.cycle === cycle.value)) return 'current'
+  const switchesNextPeriod = active && (planFor(plan).storage < current.value.storage || cycle.value !== active.cycle)
+  if (switchesNextPeriod && active.scheduled?.plan === plan && active.scheduled.cycle === cycle.value) return 'alreadyScheduled'
   if (account.value.storage > planFor(plan).storage) return 'insufficientStorage'
   if (inFlight.value) return 'check'
-  if (active) return planFor(plan).storage < current.value.storage || cycle.value !== subscription.value?.cycle ? 'switchNextPeriod' : 'upgradeNow'
+  if (active) return switchesNextPeriod ? 'switchNextPeriod' : 'upgradeNow'
   return subscription.value ? 'renew' : 'subscribe'
 }
 function pick(plan: PlanId) {
   if (!publicPlans.some(item => item.id === plan)) return
   const action = planAction(plan)
-  if (action === 'current' || action === 'insufficientStorage') return
+  if (unavailablePlanActions.includes(action)) return
   if (inFlight.value) {
     openOrder(inFlight.value)
     return
@@ -818,7 +838,16 @@ function pick(plan: PlanId) {
     openModal('schedule')
     return
   }
-  const order = createOrder(account.value, { plan, cycle: cycle.value }, action === 'upgradeNow' ? 'upgrade' : subscription.value ? 'renewal' : 'purchase')
+  const previous = replaceablePendingCheckout.value
+  if (action === 'upgradeNow' && previous && (previous.action !== 'upgrade' || previous.plan !== plan || previous.cycle !== cycle.value || previous.date !== account.value.today)) {
+    replacementUpgradePlan.value = plan
+    openModal('replaceUpgradeOrder')
+    return
+  }
+  openPlanCheckout(plan, action === 'upgradeNow' ? 'upgrade' : subscription.value ? 'renewal' : 'purchase')
+}
+function openPlanCheckout(plan: PlanId, action: Order['action']) {
+  const order = createOrder(account.value, { plan, cycle: cycle.value }, action)
   replacePendingCheckout(order)
   openOrder(order)
 }
@@ -965,11 +994,21 @@ function loadScenario(scene: typeof scenarios[number]) {
 }
 function confirmModal() {
   const activeSubscription = subscription.value
-  if (modal.value === 'schedule' && activeSubscription?.status === 'active' && !inFlight.value) {
+  if (modal.value === 'replaceUpgradeOrder') {
+    const plan = replacementUpgradePlan.value
+    if (!plan || planAction(plan) !== 'upgradeNow') return
+    dialog.value?.close()
+    openPlanCheckout(plan, 'upgrade')
+    return
+  } else if (modal.value === 'schedule' && activeSubscription?.status === 'active' && !inFlight.value) {
     const choice = nextRenewalDialogPlan.value
     if (account.value.storage > planFor(choice.plan).storage) return
-    subscriptionFeedback.value = activeSubscription.scheduled ? 'scheduleReplaced' : 'scheduleSaved'
-    setScheduledChange(account.value, choice)
+    const feedback = activeSubscription.scheduled ? 'scheduleReplaced' : 'scheduleSaved'
+    if (!setScheduledChange(account.value, choice)) {
+      dialog.value?.close()
+      return
+    }
+    subscriptionFeedback.value = feedback
     replacePendingCheckout()
   } else if (modal.value === 'manage' && confirmingRenewal.value && activeSubscription?.status === 'active') {
     if (!activeSubscription.autoRenew && !canEnableAutoRenewal.value) return
@@ -1117,8 +1156,8 @@ function confirmModal() {
             </div>
           </div>
         </section>
-        <div v-if="showHomeShell && subscriptionFeedback" class="bc-order-banner" role="status">
-          <span><CircleCheck class="icon" aria-hidden="true" />{{ t(subscriptionFeedback) }}</span>
+        <div v-if="showHomeShell && subscriptionFeedbackText" class="bc-order-banner" :class="{ 'bc-schedule-success-banner': scheduleFeedback }" role="status">
+          <span><CircleCheck class="icon" aria-hidden="true" />{{ subscriptionFeedbackText }}</span>
           <button type="button" class="btn icon-only" :aria-label="t('close')" @click="subscriptionFeedback = ''">×</button>
         </div>
         <section v-if="showHomeShell && showBlockedScheduleCard && renewalChoice" class="billing-card bundle-current bc-blocked-renewal-summary" aria-labelledby="blocked-renewal-title">
@@ -1234,7 +1273,7 @@ function confirmModal() {
                 <li><strong>{{ size(plan.downloadGb) }}</strong> {{ t('planDownloadAllowance') }}</li>
                 <li><strong>{{ publicGatewayCapacityMb }} MB</strong> {{ t('publicGatewayCapacity') }}</li>
               </ul>
-              <button v-if="plan.id !== 'free' || !subscription" type="button" class="btn" :class="{ primary: plan.id === (route.selectedPlan ?? 'plus') && !['current', 'insufficientStorage'].includes(planAction(plan.id)), 'billing-free-current': plan.id === 'free' }" :disabled="['current', 'insufficientStorage'].includes(planAction(plan.id))" :aria-label="t('planButtonLabel', { action: t(planAction(plan.id)), plan: t(plan.id) })" :aria-describedby="account.storage > 0 ? `storage-${plan.id}` : undefined" @click="pick(plan.id)">{{ t(planAction(plan.id)) }}</button>
+              <button v-if="plan.id !== 'free' || !subscription" type="button" class="btn" :class="{ primary: plan.id === (route.selectedPlan ?? 'plus') && !unavailablePlanActions.includes(planAction(plan.id)), 'billing-free-current': plan.id === 'free' }" :disabled="unavailablePlanActions.includes(planAction(plan.id))" :aria-label="t('planButtonLabel', { action: t(planAction(plan.id)), plan: t(plan.id) })" :aria-describedby="account.storage > 0 ? `storage-${plan.id}` : undefined" @click="pick(plan.id)">{{ t(planAction(plan.id)) }}</button>
               <p v-if="plan.id === 'free'" class="billing-shop-credit"><button type="button" class="btn link" @click="go('usage')">{{ t('viewUsage') }}</button></p>
             </article>
           </div>
@@ -1563,7 +1602,6 @@ function confirmModal() {
                 <i18n-t keypath="checkoutProrationNote" tag="p" class="bc-checkout-note" scope="global">
                   <template #difference><strong>{{ t('checkoutUpgradeDifference') }}</strong></template>
                 </i18n-t>
-                <p v-if="subscription?.scheduled" class="bc-checkout-note">{{ t('upgradeClearsSchedule') }}</p>
               </div>
               <p v-if="recovery?.stage === 'ended'" class="bc-checkout-note">{{ t('recoveryNoDataPromise') }}</p>
             </section>
@@ -1590,7 +1628,11 @@ function confirmModal() {
                     <dt>{{ t(stripeSandboxCheckout ? 'checkoutEstimatedTotal' : checkoutUpgrade ? 'upgradeOrderTotal' : 'checkoutTotalWithTax') }}</dt>
                     <dd><strong>{{ billingMoney(currentOrder.amount) }}</strong></dd>
                   </dl>
-                  <p id="checkout-renewal-note" class="bc-checkout-note bc-review-renewal" aria-live="polite">{{ checkoutRenewalNote(currentOrder) }}</p>
+                  <div id="checkout-renewal-note" class="bc-review-renewal" aria-live="polite">
+                    <p v-if="checkoutUpgrade" class="bc-checkout-note"><strong>{{ t('upgradeAfterPayment') }}</strong></p>
+                    <p v-if="checkoutUpgrade && subscription?.scheduled" class="bc-checkout-note">{{ t('upgradeClearsSchedule') }}</p>
+                    <p class="bc-checkout-note">{{ checkoutRenewalNote(currentOrder) }}</p>
+                  </div>
                   <button v-if="!stripeSandboxCheckout" ref="hostedContinue" type="button" class="btn primary" :aria-describedby="checkoutUnavailable ? 'checkout-renewal-note checkout-unavailable-note' : 'checkout-renewal-note'" @click="continueToHostedPayment">{{ t(checkoutUnavailable ? 'checkoutRetryOpening' : 'stripeContinue') }}</button>
                 </div>
                 <StripeCheckoutPreview v-if="stripeSandboxCheckout" :key="`${profile}:${currentOrder.id}`" :order="currentOrder" variant="hosted" renewal-note-id="checkout-renewal-note" :auto-renew="standardAutoRenew" :profile="profile" @active="stripeActive = $event" @paid="completeStripePreview" />
@@ -1615,7 +1657,7 @@ function confirmModal() {
                 <section v-if="availableWallets.length && !demoCheckoutUnavailable" class="bc-inline-express" aria-labelledby="inline-express-title" aria-describedby="inline-payment-demo-note">
                   <h4 id="inline-express-title">{{ t('checkoutExpressPayment') }}</h4>
                   <div class="bc-inline-demo-wallets">
-                    <button v-for="wallet in availableWallets" :key="wallet" type="button" class="btn" :disabled="submittingPayment" @click="payHostedDemo(currentOrder, wallet)">{{ t(wallet) }}</button>
+                    <button v-for="wallet in availableWallets" :key="wallet" type="button" class="btn" :aria-describedby="checkoutUpgrade ? 'checkout-renewal-note' : undefined" :disabled="submittingPayment" @click="payHostedDemo(currentOrder, wallet)">{{ t(wallet) }}</button>
                   </div>
                   <div class="bc-inline-express-divider">{{ t('checkoutPaymentOr') }}</div>
                 </section>
@@ -1722,7 +1764,6 @@ function confirmModal() {
                 <i18n-t keypath="checkoutProrationNote" tag="p" class="bc-checkout-note" scope="global">
                   <template #difference><strong>{{ t('checkoutUpgradeDifference') }}</strong></template>
                 </i18n-t>
-                <p v-if="subscription?.scheduled" class="bc-checkout-note">{{ t('upgradeClearsSchedule') }}</p>
               </div>
               <p v-if="recovery?.stage === 'ended'" class="bc-checkout-note">{{ t('recoveryNoDataPromise') }}</p>
               <div class="bc-checkout-payment-actions">
@@ -1737,7 +1778,11 @@ function confirmModal() {
                   </dl>
                   <p v-if="stripeSandboxCheckout" class="bc-checkout-note">{{ t(inlineCheckout ? 'stripeInlineTaxNote' : 'stripeTaxAtCheckout') }}</p>
                 </div>
-                <p id="checkout-renewal-note" class="bc-checkout-note bc-review-renewal" aria-live="polite">{{ checkoutRenewalNote(currentOrder) }}</p>
+                <div id="checkout-renewal-note" class="bc-review-renewal" aria-live="polite">
+                  <p v-if="checkoutUpgrade" class="bc-checkout-note"><strong>{{ t('upgradeAfterPayment') }}</strong></p>
+                  <p v-if="checkoutUpgrade && subscription?.scheduled" class="bc-checkout-note">{{ t('upgradeClearsSchedule') }}</p>
+                  <p class="bc-checkout-note">{{ checkoutRenewalNote(currentOrder) }}</p>
+                </div>
                 <button v-if="!stripeSandboxCheckout && !inlineCheckout" ref="hostedContinue" type="button" class="btn primary bc-checkout-continue" :aria-describedby="checkoutUnavailable ? 'checkout-renewal-note checkout-unavailable-note' : 'checkout-renewal-note'" @click="continueToHostedPayment">{{ t(checkoutUnavailable ? 'checkoutRetryOpening' : 'stripeContinue') }}</button>
                 <button v-else-if="!stripeSandboxCheckout" type="button" class="btn primary bc-checkout-continue" aria-describedby="checkout-renewal-note" :disabled="submittingPayment || demoCheckoutUnavailable" @click="payHostedDemo(currentOrder, 'card')">{{ t(submittingPayment ? 'paymentSubmitting' : standardAutoRenew && !checkoutUpgrade ? 'stripeSubscribe' : 'stripePay') }}</button>
                 <StripeCheckoutPreview v-else :key="`${profile}:${currentOrder.id}:${inlineCheckout}`" :order="currentOrder" :variant="inlineCheckout ? 'elements' : 'hosted'" :auto-renew="standardAutoRenew" :profile="profile" :fields-target="inlinePaymentFields" renewal-note-id="checkout-renewal-note" @active="stripeActive = $event" @paid="completeStripePreview" />
@@ -1910,6 +1955,18 @@ function confirmModal() {
           <button type="button" class="btn bc-confirm-cancel-order" @click="confirmModal">{{ t('confirmCancelOrder') }}</button>
         </div>
       </template>
+      <template v-else-if="modal === 'replaceUpgradeOrder' && replaceablePendingCheckout && replacementUpgradePlan">
+        <p class="bc-dialog-note">{{ t('replaceUpgradeOrderNote') }}</p>
+        <dl class="billing-summary bc-dialog-summary">
+          <div><dt>{{ t('orderNumber') }}</dt><dd>{{ replaceablePendingCheckout.id }}</dd></div>
+          <div><dt>{{ t('plan') }}</dt><dd>{{ orderTitle(replaceablePendingCheckout) }}</dd></div>
+          <div><dt>{{ t('upgradeTargetPlan') }}</dt><dd>{{ orderTitle({ plan: replacementUpgradePlan, cycle }) }}</dd></div>
+        </dl>
+        <div class="bc-page-actions">
+          <button ref="keepOrderButton" type="button" class="btn" @click="dialog?.close()">{{ t('keepOrder') }}</button>
+          <button type="button" class="btn primary" @click="confirmModal">{{ t('replaceUpgradeOrderContinue') }}</button>
+        </div>
+      </template>
       <template v-else-if="modal === 'manage' && subscription && renewalChoice">
         <template v-if="!confirmingRenewal">
           <p class="bc-dialog-note"><strong>{{ t(subscription.autoRenew ? 'autoRenewalOn' : 'autoRenewalOff') }}</strong></p>
@@ -1965,18 +2022,30 @@ function confirmModal() {
         </div>
       </template>
       <template v-else-if="modal === 'schedule' && subscription">
-        <p class="bc-dialog-note">{{ t('scheduleEffect') }}</p>
-        <dl class="billing-summary bc-dialog-summary">
-          <div><dt>{{ t('current') }}</dt><dd>{{ orderTitle(subscription) }}</dd></div>
-          <div v-if="subscription.scheduled"><dt>{{ t('existingScheduledPlan') }}</dt><dd>{{ orderTitle(subscription.scheduled) }}</dd></div>
-          <div><dt>{{ t('nextRenewalPlan') }}</dt><dd>{{ orderTitle(nextRenewalDialogPlan) }}</dd></div>
-          <div><dt>{{ t('billingCyclePrice') }}</dt><dd><strong>{{ recurringPrice(nextRenewalDialogPlan) }}</strong></dd></div>
-          <div><dt>{{ t(subscription.autoRenew ? 'nextRenewal' : 'periodEnd') }}</dt><dd>{{ date(subscription.end) }}</dd></div>
-        </dl>
-        <p class="bc-dialog-note bc-dialog-summary">{{ t(subscription.autoRenew ? 'scheduleAutomaticEffect' : 'scheduleManualEffect') }}</p>
+        <div class="bc-schedule-dialog-summary">
+          <dl class="billing-summary">
+            <div><dt>{{ t('current') }}</dt><dd>{{ orderTitle(subscription) }}</dd></div>
+            <div v-if="subscription.scheduled"><dt>{{ t('existingScheduledPlan') }}</dt><dd>{{ orderTitle(subscription.scheduled) }}</dd></div>
+            <div><dt>{{ t(subscription.scheduled ? 'newScheduledPlan' : 'nextPeriodSchedule') }}</dt><dd><strong>{{ orderTitle(nextRenewalDialogPlan) }}</strong></dd></div>
+            <div class="bc-schedule-dialog-renewal">
+              <dt>{{ t(subscription.autoRenew ? 'estimatedScheduledRenewal' : 'estimatedNextPeriodPrice') }}</dt>
+              <dd>
+                <strong v-if="subscription.autoRenew">{{ t('scheduledRenewalDateAndPrice', { date: date(subscription.end), price: recurringPrice(nextRenewalDialogPlan) }) }}</strong>
+                <strong v-else>{{ recurringPrice(nextRenewalDialogPlan) }}</strong>
+              </dd>
+            </div>
+          </dl>
+          <p class="bc-dialog-note">{{ t(subscription.autoRenew ? 'scheduleAutomaticEffect' : 'scheduleManualEffect') }}</p>
+        </div>
+        <div class="bc-schedule-dialog-guidance">
+          <i18n-t keypath="scheduleEffect" tag="p" class="bc-dialog-note" scope="global">
+            <template #noCharge><strong>{{ t('scheduleNoCharge') }}</strong></template>
+          </i18n-t>
+          <p v-if="subscription.scheduled" class="bc-dialog-note bc-schedule-replacement-note">{{ t('replaceScheduleEffect') }}</p>
+        </div>
         <div class="bc-page-actions">
-          <button ref="keepScheduleButton" type="button" class="btn" @click="dialog?.close()">{{ t(subscription.scheduled ? 'keepSchedule' : 'backToPlanSelection') }}</button>
-          <button type="button" class="btn primary" @click="confirmModal">{{ t(subscription.scheduled ? 'replaceSchedule' : 'schedule') }}</button>
+          <button ref="keepScheduleButton" type="button" class="btn" @click="dialog?.close()">{{ t('cancel') }}</button>
+          <button type="button" class="btn primary" @click="confirmModal">{{ t(subscription.scheduled ? 'replaceSchedule' : 'confirmSchedule') }}</button>
         </div>
       </template>
       <template v-else-if="modal === 'unschedule' && subscription?.scheduled">

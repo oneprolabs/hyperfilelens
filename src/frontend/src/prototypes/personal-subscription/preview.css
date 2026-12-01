@@ -933,6 +933,17 @@ button:disabled {
   white-space: nowrap;
 }
 
+.bc-schedule-success-banner {
+  background: #f0f9f3;
+  border-color: #c4e2ce;
+  color: #22543b;
+}
+
+.bc-schedule-success-banner > .btn {
+  color: inherit;
+  flex-shrink: 0;
+}
+
 .bc-order-status-banner {
   --order-notice-ink: #795d25;
   --order-notice-bg: #fffcf3;
@@ -1991,6 +2002,10 @@ button:disabled {
   margin-block-start: 8px;
 }
 
+.bc-review-renewal .bc-checkout-note + .bc-checkout-note {
+  margin-block-start: 4px;
+}
+
 .bc-checkout-grid--historical .bc-review-renewal {
   flex-basis: 100%;
   margin: 0;
@@ -2503,6 +2518,38 @@ button:disabled {
 
 .bc-dialog-summary dt {
   flex-shrink: 1;
+}
+
+.bc-schedule-dialog-summary {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.bc-schedule-dialog-summary .billing-summary {
+  gap: 8px;
+}
+
+.bc-schedule-dialog-summary dt {
+  flex-shrink: 1;
+}
+
+.bc-schedule-dialog-renewal {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: 8px;
+}
+
+.bc-schedule-dialog-summary > .bc-dialog-note {
+  margin-block-start: 6px;
+}
+
+.bc-schedule-dialog-guidance {
+  margin-block-start: 12px;
+}
+
+.bc-schedule-dialog-guidance .bc-schedule-replacement-note {
+  margin-block-start: 4px;
 }
 
 .bc-billing-support-fields {

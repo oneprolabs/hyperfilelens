@@ -42,6 +42,15 @@ describe('subscription records', () => {
     expect(confirmedPayments([{ ...order, status: 'paid', settledOn: account.today }])).toHaveLength(1)
   })
 
+  it('does not replace or duplicate an identical scheduled change', () => {
+    const account = newAccount()
+    settle(account, createOrder(account, { plan: 'plus', cycle: 'monthly' }, 'purchase'), 'paid')
+    const choice = { plan: 'plus', cycle: 'yearly' } as const
+    expect(setScheduledChange(account, choice)).toBe(true)
+    expect(setScheduledChange(account, { ...choice })).toBe(false)
+    expect(subscriptionChanges(account).filter(change => change.action === 'subscriptionPlanChange')).toMatchObject([{ after: choice, status: 'scheduled' }])
+  })
+
   it('preserves replaced, cancelled and applied schedule records without duplicating the linked renewal', () => {
     const account = newAccount()
     settle(account, createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'purchase'), 'paid')

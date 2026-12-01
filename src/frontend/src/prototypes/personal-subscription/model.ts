@@ -64,14 +64,16 @@ function updateScheduledChange(account: Account, status: Exclude<SubscriptionEve
 
 export function setScheduledChange(account: Account, choice?: Choice) {
   const subscription = account.subscription
-  if (subscription?.status !== 'active') return
+  if (subscription?.status !== 'active') return false
+  if (choice && subscription.scheduled?.plan === choice.plan && subscription.scheduled.cycle === choice.cycle) return false
   updateScheduledChange(account, choice ? 'replaced' : 'cancelled')
   if (!choice) {
     delete subscription.scheduled
-    return
+    return true
   }
   subscription.scheduled = snapshotChoice(choice)
   recordSubscriptionEvent(account, { action: 'subscriptionPlanChange', before: snapshotChoice(subscription), after: snapshotChoice(choice), requested: account.today, expected: subscription.end, status: 'scheduled' })
+  return true
 }
 
 export type RecoveryStage = 'open' | 'soon' | 'lastDay' | 'ended' | 'protected'
