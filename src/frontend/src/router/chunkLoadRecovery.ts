@@ -5,6 +5,8 @@ const dynamicImportErrorPatterns = [
   /importing a module script failed/i,
   /failed to load module script/i,
   /error loading dynamically imported module/i,
+  // Vite reports failed stylesheet dependencies separately from JS imports.
+  /^unable to preload css for /i,
   /vite:preloaderror/i,
 ]
 
