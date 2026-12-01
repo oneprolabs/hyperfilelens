@@ -1275,6 +1275,7 @@ export type CreateCopilotSessionPayload = {
   }>
   gateway_mode: 'auto' | 'manual'
   gateway_link_id?: number | null
+  gateway_selection_token?: string
   analysis_type?: LensAnalysisType
   analysis_mode?: LensAnalysisMode
   agent_model_ref?: string | null
@@ -1349,6 +1350,7 @@ export async function startCopilotSnapshotBrowse(
   params: {
     backupSourceSnapshotId: number
     gatewayLinkId: number
+    gatewaySelectionToken?: string
     path?: string
     limit?: number
     organization_key?: string
@@ -1359,6 +1361,7 @@ export async function startCopilotSnapshotBrowse(
     directory_id: directoryId,
     backup_source_snapshot_id: params.backupSourceSnapshotId,
     gateway_link_id: params.gatewayLinkId,
+    ...(params.gatewaySelectionToken ? { gateway_selection_token: params.gatewaySelectionToken } : {}),
     path: params?.path || '',
     limit: Math.max(1, Math.min(params?.limit || 500, 500)),
   }
@@ -1467,6 +1470,7 @@ export async function browseCopilotSnapshotDirectory(
   params: {
     backupSourceSnapshotId: number
     gatewayLinkId: number
+    gatewaySelectionToken?: string
     path?: string
     limit?: number
     organization_key?: string
@@ -1507,6 +1511,7 @@ export async function startCopilotScopePreview(body: {
   directory_id: number
   backup_source_snapshot_id: number
   gateway_link_id: number
+  gateway_selection_token?: string
   source_path: string
   request_token: string
   attempt?: number
@@ -1570,6 +1575,7 @@ export type LensAdmissionPreview = {
 export async function previewCopilotAdmission(body: {
   gateway_mode: 'auto' | 'manual'
   gateway_link_id?: number | null
+  gateway_selection_token?: string
   file_count: number
   size_bytes: number
 }, signal?: AbortSignal): Promise<LensAdmissionPreview> {
@@ -2079,6 +2085,28 @@ export async function ensureCopilotBinding(body: {
 export async function listCopilotGatewayOptions(): Promise<LensCopilotGatewayOption[]> {
   const raw = await api(tenantLensUrl('copilot/gateway-options/'), { headers: orgHeaders() })
   return lensList<LensCopilotGatewayOption>(raw)
+}
+
+export interface ManagedChatGatewaySelection {
+  gateway_link_id: number
+  gateway_selection_token: string
+  expires_in: number
+}
+
+export async function selectManagedChatGateway(
+  analysisType: LensAnalysisType, signal?: AbortSignal,
+): Promise<ManagedChatGatewaySelection> {
+  const raw = await api(tenantLensUrl('copilot/gateway-selection/'), {
+    method: 'POST', headers: orgHeaders(), signal,
+    body: JSON.stringify({ analysis_type: analysisType }),
+  })
+  const data = lensPayload<ManagedChatGatewaySelection>(raw)
+  if (!Number.isSafeInteger(data?.gateway_link_id) || data.gateway_link_id <= 0
+    || typeof data.gateway_selection_token !== 'string' || !data.gateway_selection_token
+    || !Number.isSafeInteger(data.expires_in) || data.expires_in <= 0) {
+    throw new Error('Invalid Chat preparation context.')
+  }
+  return data
 }
 
 export async function setPlatformLensGatewayDefault(gatewayId: number): Promise<void> {

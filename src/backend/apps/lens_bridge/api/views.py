@@ -144,6 +144,13 @@ class LensCopilotSnapshotBrowseView(OrgScopedMixin, APIView):
     def post(self, request):
         body = LensSnapshotBrowseCreateSerializer(data=request.data)
         body.is_valid(raise_exception=True)
+        from apps.lens_bridge.services.chat_gateway_selection import validate_preview_gateway
+
+        validate_preview_gateway(
+            organization=self.org, user=request.user,
+            gateway_link_id=body.validated_data["gateway_link_id"],
+            token=body.validated_data.get("gateway_selection_token"),
+        )
         from apps.lens_bridge.services.insight_access import assert_insight_access
 
         assert_insight_access(
@@ -256,6 +263,13 @@ class LensCopilotScopePreviewView(OrgScopedMixin, APIView):
     def post(self, request):
         body = LensScopePreviewCreateSerializer(data=request.data)
         body.is_valid(raise_exception=True)
+        from apps.lens_bridge.services.chat_gateway_selection import validate_preview_gateway
+
+        validate_preview_gateway(
+            organization=self.org, user=request.user,
+            gateway_link_id=body.validated_data["gateway_link_id"],
+            token=body.validated_data.get("gateway_selection_token"),
+        )
         from apps.lens_bridge.services.insight_access import assert_insight_access
 
         assert_insight_access(
@@ -1319,6 +1333,28 @@ class LensCopilotGatewayOptionsView(OrgScopedMixin, APIView):
         return Response(LensCopilotGatewayOptionSerializer(rows, many=True).data)
 
 
+class LensCopilotGatewaySelectionView(OrgScopedMixin, APIView):
+    """Personal preview binding; returns no infrastructure credentials or names."""
+
+    permission_classes = [IsAuthenticated, CanUseInsights]
+
+    def post(self, request):
+        from rest_framework import serializers
+        from apps.lens_bridge.services.chat_gateway_selection import select_gateway
+
+        class Input(serializers.Serializer):
+            analysis_type = serializers.ChoiceField(
+                choices=LensSessionLink.AnalysisType.values, default="knowledge_qa",
+            )
+
+        body = Input(data=request.data)
+        body.is_valid(raise_exception=True)
+        return Response(select_gateway(
+            organization=self.org, user=request.user,
+            analysis_type=body.validated_data["analysis_type"],
+        ))
+
+
 class LensCopilotAssistantView(OrgScopedMixin, APIView):
     permission_classes = [IsAuthenticated, CanUseInsights]
 
@@ -1793,6 +1829,7 @@ class _LensCopilotSessionViewSetBase(OrgScopedMixin, viewsets.ViewSet):
                 analysis_type=body.validated_data.get("analysis_type"),
                 analysis_mode=body.validated_data.get("analysis_mode"),
                 agent_model_ref=body.validated_data.get("agent_model_ref"),
+                gateway_selection_token=body.validated_data.get("gateway_selection_token"),
             )
         except ValidationError:
             raise

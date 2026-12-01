@@ -295,9 +295,10 @@ def admission_preview(
     organization,
     user,
     gateway_mode: str,
-    gateway_link_id: int | None,
+    gateway_link_id: int | None = None,
     file_count: int,
     size_bytes: int,
+    gateway_selection_token: str | None = None,
 ) -> dict[str, Any]:
     """Return product quota facts without exposing Gateway infrastructure capacity."""
 
@@ -306,6 +307,7 @@ def admission_preview(
         user=user,
         gateway_mode=gateway_mode,
         gateway_link_id=gateway_link_id,
+        gateway_selection_token=gateway_selection_token,
     )
     if gateway_link is None:
         raise ValidationError(

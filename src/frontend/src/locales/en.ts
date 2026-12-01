@@ -1419,6 +1419,7 @@ export const en = {
       gatewayNameLabel: 'Gateway',
       gatewaySummaryWithName: '{type}: {name}',
       gatewayNotReady: 'Not ready',
+      managedChatUnavailable: 'Chat processing is temporarily unavailable. Try again later or contact your administrator.',
       gatewayPublicUnavailable:
         'No public Data Gateway is available. Select a private Data Gateway or contact your administrator.',
       gatewayPublicOffline:
@@ -3814,6 +3815,14 @@ export const en = {
       inheritedAccess: 'Inherited from Backup Configuration: {source}',
     },
     groupsPage: {
+      defaultChatGatewayGroup: 'Default Chat Gateway Group',
+      chatGatewayDefaultBadge: 'Default',
+      defaultChatGroupRole: 'Default Group Role',
+      chatGatewayPolicyHint: 'Use this Group to supply private gateways for new Personal Edition chats. New personal accounts join with the selected Role; existing assignments are unchanged.',
+      setChatGatewayGroup: 'Set as Default',
+      clearChatGatewayGroup: 'Clear Default',
+      chatGatewayPolicySave: 'Update the default Chat Gateway Group? Existing Group memberships and chats will not be changed.',
+      chatGatewayRoleChange: 'These permission changes affect {count} existing members assigned this Role and future personal accounts enrolled with it.',
       groupRole: 'Group Role',
       groupRoleAssignmentHint: 'Create and manage Roles in Configuration > Roles. Choose a Role to assign to the selected members in this Group.',
       visibleResourceCountHint: 'Resources linked to this Group that you can view in the resource directory. This is not the total number of Group bindings.',

@@ -1,6 +1,7 @@
 import { api } from './api'
 import { unwrapApiPayload, asList } from './parse'
 import { getEffectiveOrgKey } from '../composables/useAuth'
+import type { UsageDisplay } from './usageDisplay'
 
 export type LicenseRecord = {
   id: string
@@ -56,7 +57,7 @@ export type EffectiveQuotaUsage = {
   plan_key: string
   plan_limit: number
   override_limit: number | null
-  limit_source: 'plan' | 'override'
+  limit_source: 'plan' | 'override' | 'system'
   overridden: boolean
   remaining: number | null
   usage_percent: number | null
@@ -74,6 +75,7 @@ export type EffectiveQuotaPayload = {
   organization_id: number
   organization_key: string
   quota_usage: EffectiveQuotaUsage[]
+  usage_display: UsageDisplay
 }
 
 const base = '/api/v1/subscription/licenses'
@@ -96,6 +98,8 @@ export async function fetchCurrentLicense(init?: RequestInit) {
     entitlement_source?: 'builtin_community' | 'builtin_unlimited' | 'license' | 'license_inactive'
     instance_shared?: boolean
     can_manage_instance_license?: boolean
+    organization_key?: string
+    usage_display?: UsageDisplay
   }>(await api<unknown>(`${base}/current/`, { ...init, headers: orgHeaders() }))
 }
 

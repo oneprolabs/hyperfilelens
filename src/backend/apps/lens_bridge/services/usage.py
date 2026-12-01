@@ -88,7 +88,7 @@ def _session_context(link: LensSessionLink) -> dict[str, Any]:
                 snapshot.finished_at or snapshot.started_at or snapshot.created_at
             )
     gateway_name = ""
-    if link.gateway_selection_mode == LensSessionLink.GatewaySelectionMode.MANUAL:
+    if link.gateway_link_id and link.gateway_link.scope != "platform":
         gateway_link = link.gateway_link
         if gateway_link is not None and gateway_link.gateway_id:
             gateway_name = gateway_link.gateway.name

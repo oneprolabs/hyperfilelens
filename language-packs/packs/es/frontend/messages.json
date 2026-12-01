@@ -4043,7 +4043,8 @@
       "reviewUnavailable": "La revisión de la respuesta no está disponible.",
       "reviewWarningInconclusive": "La revisión de la respuesta no pudo llegar a una conclusión.",
       "outcomePartial": "Esta respuesta solo está parcialmente completa.",
-      "outcomeBlocked": "No se pudo completar esta respuesta."
+      "outcomeBlocked": "No se pudo completar esta respuesta.",
+      "managedChatUnavailable": "El procesamiento del chat no está disponible temporalmente. Vuelve a intentarlo más tarde o contacta con tu administrador."
     },
     "aiSettings": {
       "btnAdd": "Añadir",
@@ -5941,7 +5942,15 @@
       "excludedPermissionsTitle": "Permisos no concedidos por este grupo",
       "groupPermissionPreviewHint": "Esta vista muestra los permisos de esta asignación al grupo, no todos los permisos del miembro.",
       "groupPermissionPreviewUnavailable": "Los detalles de los permisos no están disponibles. Actualiza para volver a intentarlo.",
-      "noGroupPermissions": "Esta asignación al grupo no concede ningún permiso."
+      "noGroupPermissions": "Esta asignación al grupo no concede ningún permiso.",
+      "defaultChatGatewayGroup": "Grupo de gateways de chat predeterminado",
+      "defaultChatGroupRole": "Rol de grupo predeterminado",
+      "chatGatewayPolicyHint": "Usa este grupo para proporcionar gateways privados a los nuevos chats de Personal Edition. Las nuevas cuentas personales se unen con el rol seleccionado; las asignaciones existentes no cambian.",
+      "setChatGatewayGroup": "Establecer como predeterminado",
+      "clearChatGatewayGroup": "Quitar predeterminado",
+      "chatGatewayPolicySave": "¿Actualizar el grupo de gateways de chat predeterminado? No se modificarán las membresías de grupo ni los chats existentes.",
+      "chatGatewayRoleChange": "Estos cambios de permisos afectan a los {count} miembros existentes con este rol y a las futuras cuentas personales que se incorporen con él.",
+      "chatGatewayDefaultBadge": "Predeterminado"
     },
     "rolesPage": {
       "name": "Nombre",

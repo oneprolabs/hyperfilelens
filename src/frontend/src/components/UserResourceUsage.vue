@@ -4,7 +4,8 @@ import { useI18n } from 'vue-i18n'
 import { RefreshCw } from 'lucide-vue-next'
 import { currentUser, getEffectiveOrgKey } from '../composables/useAuth'
 import { isAbortError } from '../lib/api'
-import { formatQuotaBytes, quotaMeterLabelKey } from '../lib/licenseQuotaDisplay'
+import { formatQuotaBytes } from '../lib/licenseQuotaDisplay'
+import { usageMeterLabelKey, usageMeterUsed, type UsageDisplay } from '../lib/usageDisplay'
 import {
   fetchUserUsage,
   validUserUsage,
@@ -19,6 +20,7 @@ const props = withDefaults(defineProps<{ userId?: number; active?: boolean; show
 })
 const { t, locale } = useI18n()
 const items = ref<UserUsageItem[]>([])
+const usageDisplay = ref<UsageDisplay>()
 const loading = ref(false)
 const failed = ref(false)
 const denied = ref(false)
@@ -50,6 +52,7 @@ async function load() {
   controller = new AbortController()
   const signal = controller.signal
   items.value = []
+  usageDisplay.value = undefined
   failed.value = false
   denied.value = false
   loading.value = false
@@ -65,7 +68,16 @@ async function load() {
     if (!validUserUsage(data, orgKey, target)) {
       throw new Error('Invalid organization-user usage response.')
     }
-    items.value = data.items
+    usageDisplay.value = data.usage_display
+    const byKey = new Map(data.items.map(item => [item.key, item]))
+    items.value = data.usage_display.visible_meter_keys.map(key => {
+      const item = byKey.get(key)!
+      return {
+        ...item,
+        used: usageMeterUsed(key, item.used, data.usage_display),
+        known_used: usageMeterUsed(key, item.known_used, data.usage_display),
+      }
+    })
   } catch (error) {
     if (signal.aborted || request !== generation || isAbortError(error)
       || orgKey !== getEffectiveOrgKey() || accountId !== currentUser.value?.id) return
@@ -78,6 +90,7 @@ async function load() {
 watch([
   () => props.userId, () => props.active, () => currentUser.value?.id,
   () => currentUser.value?.access_profile?.org_key,
+  () => JSON.stringify(currentUser.value?.access_profile),
 ], () => { void load() }, { immediate: true })
 onBeforeUnmount(() => { ++generation; controller?.abort() })
 </script>
@@ -143,7 +156,7 @@ onBeforeUnmount(() => { ++generation; controller?.abort() })
         class="user-resource-usage__item"
         :data-meter="item.key"
       >
-        <span class="user-resource-usage__label">{{ t(quotaMeterLabelKey(item.key)) }}</span>
+        <span class="user-resource-usage__label">{{ t(usageMeterLabelKey(item.key, usageDisplay)) }}</span>
         <span
           class="user-resource-usage__value"
           :title="measurementHint(item) || undefined"
@@ -154,7 +167,7 @@ onBeforeUnmount(() => { ++generation; controller?.abort() })
             :class="{ 'is-exceeded': item.limit !== null && item.limit >= 0 && item.used !== null && item.used > item.limit }"
             :role="item.limit !== null && item.limit >= 0 && item.used !== null ? 'progressbar' : undefined"
             :aria-hidden="item.limit === null || item.limit < 0 || item.used === null ? true : undefined"
-            :aria-label="item.limit !== null && item.limit >= 0 && item.used !== null ? t(quotaMeterLabelKey(item.key)) : undefined"
+            :aria-label="item.limit !== null && item.limit >= 0 && item.used !== null ? t(usageMeterLabelKey(item.key, usageDisplay)) : undefined"
             :aria-valuemin="item.limit !== null && item.limit >= 0 && item.used !== null ? 0 : undefined"
             :aria-valuemax="item.limit !== null && item.limit >= 0 && item.used !== null ? item.limit : undefined"
             :aria-valuenow="item.limit !== null && item.limit >= 0 && item.used !== null ? Math.min(item.used, item.limit) : undefined"
@@ -176,8 +189,7 @@ onBeforeUnmount(() => { ++generation; controller?.abort() })
           {{ measurementHint(item) }}
         </p>
         <p
-          v-if="item.key === 'max_storage_bytes'
-            && (item.limit_source === 'personal_default' || item.limit_source === 'personal_unconfigured')"
+          v-if="item.key === 'max_storage_bytes' && usageDisplay?.profile === 'personal'"
           class="user-resource-usage__hint"
         >
           {{ t('accountUsage.storageMetadataHint') }}

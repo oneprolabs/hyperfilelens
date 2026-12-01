@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { en } from '../../locales/en'
 import type { LensCopilotGatewayOption } from '../../lib/lensApi'
 import NewCopilotChat from './NewCopilotChat.vue'
+import { currentUser } from '../../composables/useAuth'
 
 const zhHans = JSON.parse(readFileSync(
   resolve(process.cwd(), '../../language-packs/packs/zh-hans/frontend/messages.json'),
@@ -27,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   createCopilotSession: vi.fn(),
   fetchCopilotReadiness: vi.fn(),
   listCopilotGatewayOptions: vi.fn(),
+  selectManagedChatGateway: vi.fn(),
   routerPush: vi.fn(),
   routerReplace: vi.fn(),
   routerResolve: vi.fn(),
@@ -55,6 +57,13 @@ vi.mock('../../composables/useResourceCapabilities', () => ({
 vi.mock('../../composables/useTenantPermissions', () => ({
   useTenantPermissions: () => ({ has: () => mocks.canUseChat }),
 }))
+vi.mock('../../composables/useAuth', async () => {
+  const { ref } = await import('vue')
+  const currentUser = ref({
+    id: 7, access_profile: { org_key: 'chat-org', role: 'operator', organization_mode: 'standard' },
+  })
+  return { currentUser, getEffectiveOrgKey: () => currentUser.value.access_profile.org_key }
+})
 
 vi.mock('../../lib/api', () => ({
   apiErrorMessage: (_error: unknown, fallback: string) => fallback,
@@ -64,6 +73,7 @@ vi.mock('../../lib/lensApi', () => ({
   createCopilotSession: mocks.createCopilotSession,
   fetchCopilotReadiness: mocks.fetchCopilotReadiness,
   listCopilotGatewayOptions: mocks.listCopilotGatewayOptions,
+  selectManagedChatGateway: mocks.selectManagedChatGateway,
 }))
 
 const HflPopoverStub = defineComponent({
@@ -320,6 +330,11 @@ describe('New Chat Public Data Gateway warning', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.canUseChat = true
+    currentUser.value!.access_profile!.organization_mode = 'standard'
+    currentUser.value!.access_profile!.role = 'operator'
+    mocks.selectManagedChatGateway.mockResolvedValue({
+      gateway_link_id: 22, gateway_selection_token: 'signed-chat-context', expires_in: 7200,
+    })
     vi.stubGlobal('ResizeObserver', class {
       observe() {}
       unobserve() {}
@@ -774,5 +789,108 @@ describe('New Chat Public Data Gateway warning', () => {
     expect(componentSource).toContain('width: 100%')
     expect(componentSource).toContain('box-sizing: border-box')
     expect(componentSource).toContain('overflow-wrap: anywhere')
+  })
+
+  it.runIf(__HFL_EXTENSIONS_FRONTEND__).each(['owner', 'admin', 'operator'])(
+    'hides the entire privacy card and summary for Personal Edition %s and submits the bound context',
+    async role => {
+      currentUser.value!.access_profile!.organization_mode = 'personal'
+      currentUser.value!.access_profile!.role = role
+      mocks.createCopilotSession.mockResolvedValue({ id: 91 })
+      const wrapper = await mountNewChat()
+      expect(wrapper.text()).not.toContain(en.insight.copilot.dataPrivacy)
+      expect(wrapper.text()).not.toContain(en.insight.copilot.gatewayPrivateTitle)
+      expect(wrapper.text()).toContain(en.insight.copilot.detailsDataSource)
+      expect(mocks.listCopilotGatewayOptions).not.toHaveBeenCalled()
+      expect(mocks.selectManagedChatGateway).toHaveBeenCalledWith('knowledge_qa', expect.any(AbortSignal))
+      const formOptions = mocks.useKnowledgeSourceForm.mock.calls.at(-1)![2]
+      const previewOptions = mocks.useCopilotSelectionPreview.mock.calls.at(-1)![0]
+      expect(formOptions.snapshotGatewayLinkId.value).toBe(22)
+      expect(formOptions.snapshotGatewaySelectionToken.value).toBe('signed-chat-context')
+      expect(previewOptions.gatewaySelectionToken.value).toBe('signed-chat-context')
+      await startChatButton(wrapper).trigger('click')
+      await flushPromises()
+      expect(mocks.createCopilotSession).toHaveBeenCalledWith(expect.objectContaining({
+        gateway_mode: 'auto', gateway_link_id: null,
+        gateway_selection_token: 'signed-chat-context',
+      }))
+      wrapper.unmount()
+    },
+  )
+
+  it.runIf(__HFL_EXTENSIONS_FRONTEND__)('offers a service retry instead of Gateway controls when Personal processing is unavailable', async () => {
+    currentUser.value!.access_profile!.organization_mode = 'personal'
+    mocks.selectManagedChatGateway.mockRejectedValueOnce(new Error('unavailable'))
+    const wrapper = await mountNewChat()
+    expect(wrapper.text()).toContain(en.insight.copilot.managedChatUnavailable)
+    expect(wrapper.text()).not.toContain(en.insight.copilot.dataPrivacy)
+    expect(startChatButton(wrapper).attributes('disabled')).toBeDefined()
+    await wrapper.get('.el-alert button').trigger('click')
+    await flushPromises()
+    expect(startChatButton(wrapper).attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it.runIf(__HFL_EXTENSIONS_FRONTEND__)('reselects only after explicit Retry and preserves the create request identity', async () => {
+    currentUser.value!.access_profile!.organization_mode = 'personal'
+    mocks.createCopilotSession
+      .mockRejectedValueOnce({ status: 409, code: 'INSIGHT.CHAT_GATEWAY_RESELECT_REQUIRED' })
+      .mockResolvedValue({ id: 91 })
+    const wrapper = await mountNewChat()
+    await startChatButton(wrapper).trigger('click')
+    await flushPromises()
+    const originalKey = mocks.createCopilotSession.mock.calls[0][0].idempotency_key
+    expect(mocks.selectManagedChatGateway).toHaveBeenCalledTimes(1)
+    expect(startChatButton(wrapper).attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain(en.insight.copilot.managedChatUnavailable)
+    mocks.selectManagedChatGateway.mockResolvedValue({
+      gateway_link_id: 11, gateway_selection_token: 'refreshed-context', expires_in: 7200,
+    })
+    await wrapper.get('.el-alert button').trigger('click')
+    await flushPromises()
+    expect(mocks.createCopilotSession).toHaveBeenCalledTimes(1)
+    await startChatButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(mocks.createCopilotSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      idempotency_key: originalKey, gateway_selection_token: 'refreshed-context',
+    }))
+    expect(mocks.routerReplace).toHaveBeenCalledWith({ path: '/insight/copilot', query: { session: '91' } })
+    wrapper.unmount()
+  })
+
+  it.runIf(__HFL_EXTENSIONS_FRONTEND__).each(['form', 'preview'])(
+    'offers service recovery for current %s errors, ignoring stale contexts and quota refusals',
+    async source => {
+      currentUser.value!.access_profile!.organization_mode = 'personal'
+      const wrapper = await mountNewChat()
+      const callback = source === 'form'
+        ? mocks.useKnowledgeSourceForm.mock.calls.at(-1)![2].onSnapshotGatewayError
+        : mocks.useCopilotSelectionPreview.mock.calls.at(-1)![0].onGatewayError
+      const error = { status: 409, code: 'INSIGHT.CHAT_GATEWAY_RESELECT_REQUIRED' }
+      expect(callback(error, 'older-context')).toBe(false)
+      expect(callback({ status: 403, code: 'AUTH.FORBIDDEN' }, 'signed-chat-context')).toBe(false)
+      expect(callback({ status: 400, code: 'SUBSCRIPTION.QUOTA_EXCEEDED' }, 'signed-chat-context')).toBe(false)
+      expect(callback(error, 'signed-chat-context')).toBe(true)
+      await flushPromises()
+      expect(startChatButton(wrapper).attributes('disabled')).toBeDefined()
+      expect(wrapper.find('.el-alert button').exists()).toBe(true)
+      expect(mocks.selectManagedChatGateway).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    },
+  )
+
+  it.runIf(__HFL_EXTENSIONS_FRONTEND__).each([
+    { status: 400, code: 'SUBSCRIPTION.QUOTA_EXCEEDED' },
+    { status: 503, code: 'SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE' },
+    { status: 403, code: 'AUTH.FORBIDDEN' },
+  ])('never reselects to evade quota or authorization failure: %j', async error => {
+    currentUser.value!.access_profile!.organization_mode = 'personal'
+    mocks.createCopilotSession.mockRejectedValue(error)
+    const wrapper = await mountNewChat()
+    await startChatButton(wrapper).trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.el-alert button').exists()).toBe(false)
+    expect(mocks.selectManagedChatGateway).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
   })
 })

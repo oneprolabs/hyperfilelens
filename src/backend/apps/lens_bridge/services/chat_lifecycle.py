@@ -423,10 +423,20 @@ def _configured_gateway_link_for_chat(
     user: AbstractBaseUser,
     gateway_mode: str,
     gateway_link_id: int | None,
+    gateway_selection_token: str | None = None,
+    analysis_type: str | None = None,
 ):
     """Select an authorized gateway using the same readiness-aware policy as Copilot."""
 
     from apps.lens_bridge.models import LensGatewayLink
+    from apps.lens_bridge.services import chat_gateway_selection
+
+    if chat_gateway_selection.is_personal(org):
+        chat_gateway_selection.require_auto(gateway_mode=gateway_mode, gateway_link_id=gateway_link_id)
+        return chat_gateway_selection.bound_gateway(
+            organization=org, user=user, token=gateway_selection_token,
+            analysis_type=analysis_type,
+        )
 
     if gateway_mode == LensSessionLink.GatewaySelectionMode.AUTO:
         return platform_lens.resolve_auto_gateway_link_for_copilot(user=user)
@@ -493,6 +503,7 @@ def create_copilot_chat(
     analysis_type: str | None = None,
     analysis_mode: str | None = None,
     agent_model_ref: str | uuid_lib.UUID | None = None,
+    gateway_selection_token: str | None = None,
 ) -> LensSessionLink:
     """Persist an idempotent local Chat shell without remote service calls."""
     request_key = str(idempotency_key or "").strip()
@@ -624,10 +635,16 @@ def create_copilot_chat(
         user=user,
         gateway_mode=gateway_mode,
         gateway_link_id=gateway_link_id,
+        gateway_selection_token=gateway_selection_token,
+        analysis_type=analysis_type or "knowledge_qa",
     )
     if gateway_link is None:
         raise ValidationError(
             {"gateway_link_id": (platform_lens.NO_PUBLIC_DATA_GATEWAY_AVAILABLE)}
+        )
+    if gateway_link_id is None and gateway_link.scope != LensGatewayLink.GatewayScope.PLATFORM:
+        assert_insight_access(
+            organization=org, user=user, gateway_link_id=gateway_link.pk,
         )
 
     from apps.lens_bridge.services.gateway_execution import context_for_gateway_link
@@ -1565,6 +1582,14 @@ def _run_copilot_chat_provision(
     if link is None:
         raise ValidationError({"session": "Session not found."})
     _require_provision_claim(link.id, claim_token)
+    from apps.lens_bridge.services.chat_gateway_selection import assert_execution_access
+
+    assert_execution_access(
+        organization=link.organization, user=link.hfl_user,
+        gateway_link_id=link.gateway_link_id or (
+            link.chat_binding.gateway_link_id if link.chat_binding else None
+        ),
+    )
 
     if (link.provision_state_json or {}).get(_REUSE_RESOURCE_STATE_KEY):
         return _run_reused_chat_session_provision(

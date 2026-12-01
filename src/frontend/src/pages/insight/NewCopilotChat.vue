@@ -24,8 +24,10 @@ import HflPopover from '../../components/HflPopover.vue'
 import { useCopilotSelectionPreview } from '../../composables/useCopilotSelectionPreview'
 import { useResourceCapabilities } from '../../composables/useResourceCapabilities'
 import { useTenantPermissions } from '../../composables/useTenantPermissions'
+import { currentUser, getEffectiveOrgKey } from '../../composables/useAuth'
 import { useKnowledgeSourceForm, type BackupScopePickerNode, type KnowledgeSourceType } from '../../composables/useKnowledgeSourceForm'
 import { apiErrorMessage } from '../../lib/api'
+import { isManagedChatGatewayReselectionError } from '../../lib/managedChatGateway'
 import { formatBytes } from '../../lib/kopiaProgress'
 import { snapshotOptionLabel } from '../../lib/snapshotPicker'
 import { lifecycleStatusTagAttrs } from '../../lib/statusTag'
@@ -33,6 +35,8 @@ import {
   createCopilotSession,
   fetchCopilotReadiness,
   listCopilotGatewayOptions,
+  selectManagedChatGateway,
+  type ManagedChatGatewaySelection,
   type LensAdmissionPreview,
   type LensAnalysisType,
   type LensCopilotGatewayOption,
@@ -42,6 +46,16 @@ import {
 const router = useRouter()
 const { n, t } = useI18n()
 const { has } = useTenantPermissions()
+const managedChat = computed(() => __HFL_EXTENSIONS_FRONTEND__
+  && currentUser.value?.access_profile?.organization_mode === 'personal')
+const managedSelection = ref<ManagedChatGatewaySelection | null>(null)
+const managedGatewayError = ref('')
+const managedSelectionToken = computed(() => managedSelection.value?.gateway_selection_token)
+let gatewayController: AbortController | null = null
+let gatewayGeneration = 0
+let optionsLoadGeneration = 0
+let selectionTimer: ReturnType<typeof setTimeout> | undefined
+let selectionExpiresAt = 0
 
 type SubmitBlockCode =
   | 'agent_model'
@@ -136,6 +150,7 @@ const publicGatewayStatusMessage = computed(() => {
   return t('insight.copilot.gatewayPublicUnavailable')
 })
 const snapshotGatewayLinkId = computed(() => {
+  if (managedChat.value) return managedSelection.value?.gateway_link_id ?? null
   if (gatewayMode.value === 'auto') {
     return autoGateway.value?.gateway_link_id ?? null
   }
@@ -182,6 +197,10 @@ const {
   pickBackupScopeForEntry,
 } = useKnowledgeSourceForm(editingId, sourceType, {
   snapshotGatewayLinkId,
+  snapshotGatewaySelectionToken: managedSelectionToken,
+  snapshotGatewayUnavailableMessage: () => managedChat.value
+    ? t('insight.copilot.managedChatUnavailable') : undefined,
+  onSnapshotGatewayError: handleManagedGatewayError,
   snapshotSelectionMode: 'concrete',
   paginatedSnapshotPicker: true,
 })
@@ -216,6 +235,8 @@ const {
   snapshotId: effectiveSnapshotId,
   gatewayLinkId: snapshotGatewayLinkId,
   gatewayMode,
+  gatewaySelectionToken: managedSelectionToken,
+  onGatewayError: handleManagedGatewayError,
   scopes: previewScopes,
   translate: t,
 })
@@ -224,6 +245,8 @@ const visualModelReady = computed(() => Boolean(readiness.value?.default_multimo
 const selectedGateway = computed(() => gatewayMode.value === 'auto'
   ? autoGateway.value
   : privateGateways.value.find((row) => row.gateway_link_id === gatewayLinkId.value) ?? null)
+const processingReady = computed(() => managedChat.value
+  ? Boolean(managedSelection.value) : Boolean(selectedGateway.value))
 const selectedBackupSource = computed(() => backupSourceOptions.value.find(
   (row) => row.backupConfigId === selectedBackupConfigId.value,
 ) ?? null)
@@ -247,7 +270,7 @@ const canCreate = computed(() => Boolean(
   has('insights.chats.use')
   && effectiveSnapshotId.value
   && sourceScopes.value.length > 0
-  && selectedGateway.value
+  && processingReady.value
   && agentModelReady.value
   && selectionPreviewReady.value
   && resourcePermissions.permitted('backup_config', selectedBackupConfigId.value, 'use_insights')
@@ -278,7 +301,10 @@ const submitBlocker = computed<SubmitBlocker | null>(() => {
       message: t('insight.copilot.selectScopeToContinue'),
     }
   }
-  if (!selectedGateway.value) {
+  if (!processingReady.value) {
+    if (managedChat.value) {
+      return { code: 'public_gateway', message: t('insight.copilot.managedChatUnavailable') }
+    }
     if (gatewayMode.value === 'manual') {
       if (gatewayOptionsLoadFailed.value) {
         return {
@@ -449,12 +475,47 @@ function syncBackupScopePickerWidth() {
   if (width > 0) backupScopePickerWidth.value = Math.round(width)
 }
 
+function handleManagedGatewayError(error: unknown, token: string | undefined): boolean {
+  if (!managedChat.value || !isManagedChatGatewayReselectionError(error)
+    || !token || token !== managedSelectionToken.value) return false
+  if (selectionTimer) clearTimeout(selectionTimer)
+  managedSelection.value = null
+  selectionExpiresAt = 0
+  managedGatewayError.value = t('insight.copilot.managedChatUnavailable')
+  return true
+}
+
 async function refreshGatewayOptions(showFeedback = true) {
-  if (gatewayRefreshing.value) return
+  const sequence = ++gatewayGeneration
+  gatewayController?.abort()
+  gatewayController = new AbortController()
+  const signal = gatewayController.signal
+  const organization = getEffectiveOrgKey()
+  const actor = currentUser.value?.id
+  const isCurrent = () => !signal.aborted && sequence === gatewayGeneration
+    && organization === getEffectiveOrgKey() && actor === currentUser.value?.id
+  if (selectionTimer) clearTimeout(selectionTimer)
+  if (managedChat.value) managedSelection.value = null
+  managedGatewayError.value = ''
   gatewayRefreshing.value = true
   gatewayOptionsLoadFailed.value = false
   try {
-    gatewayOptions.value = await listCopilotGatewayOptions()
+    if (managedChat.value) {
+      gatewayMode.value = 'auto'
+      gatewayLinkId.value = null
+      const selection = await selectManagedChatGateway(selectedAnalysisType.value, signal)
+      if (!isCurrent()) return
+      managedSelection.value = selection
+      const refreshAfter = Math.max(1, selection.expires_in - 60) * 1000
+      selectionExpiresAt = Date.now() + refreshAfter
+      selectionTimer = setTimeout(() => {
+        void refreshGatewayOptions(false).catch(() => undefined)
+      }, refreshAfter)
+      return
+    }
+    const options = await listCopilotGatewayOptions()
+    if (!isCurrent()) return
+    gatewayOptions.value = options
     if (
       gatewayLinkId.value !== null
       && !privateGateways.value.some((row) => row.gateway_link_id === gatewayLinkId.value)
@@ -465,12 +526,19 @@ async function refreshGatewayOptions(showFeedback = true) {
       ElMessage.success({ message: t('insight.copilot.gatewayPrivateRefreshSuccess'), grouping: true })
     }
   } catch (error) {
+    if (!isCurrent()) return
     gatewayOptionsLoadFailed.value = true
+    if (managedChat.value) {
+      managedGatewayError.value = t('insight.copilot.managedChatUnavailable')
+      return
+    }
     if (!showFeedback) throw error
     ElMessage.error({ message: apiErrorMessage(error, t('insight.copilot.gatewayPrivateRefreshFailed')), grouping: true })
   } finally {
-    gatewayOptionsResolved.value = true
-    gatewayRefreshing.value = false
+    if (isCurrent()) {
+      gatewayOptionsResolved.value = true
+      gatewayRefreshing.value = false
+    }
   }
 }
 
@@ -485,34 +553,55 @@ async function ensurePrivateGatewayVisible() {
 }
 
 async function load() {
+  const generation = ++optionsLoadGeneration
+  const orgKey = getEffectiveOrgKey()
+  const actor = currentUser.value?.id
+  const isCurrent = () => generation === optionsLoadGeneration
+    && orgKey === getEffectiveOrgKey() && actor === currentUser.value?.id
   try {
     await Promise.all([
       loadSnapshots(),
       refreshGatewayOptions(false),
       fetchCopilotReadiness().then((row) => {
-        readiness.value = row
+        if (isCurrent()) readiness.value = row
       }),
     ])
   } catch (error) {
+    if (!isCurrent()) return
     ElMessage.error({ message: apiErrorMessage(error, t('insight.copilot.loadChatOptionsFailed')), grouping: true })
   }
 }
 
 async function createChat() {
+  if (managedChat.value && Date.now() >= selectionExpiresAt) {
+    await refreshGatewayOptions(false)
+    return
+  }
   if (!canCreate.value || !selectedBackupConfigId.value) return
+  const orgKey = getEffectiveOrgKey()
+  const actor = currentUser.value?.id
+  const generation = optionsLoadGeneration
+  const isCurrent = () => generation === optionsLoadGeneration
+    && orgKey === getEffectiveOrgKey() && actor === currentUser.value?.id
   const scopesValid = await validateAllBackupScopeEntries(true)
-  if (!has('insights.chats.use') || !scopesValid || sourceScopes.value.length === 0 || !selectionPreviewReady.value) return
+  if (!isCurrent() || !has('insights.chats.use') || !scopesValid
+    || sourceScopes.value.length === 0 || !selectionPreviewReady.value) return
+  const snapshotId = effectiveSnapshotId.value
+  if (!snapshotId) return
 
   submitting.value = true
   const requestPayload = {
     backup_config_id: selectedBackupConfigId.value,
-    backup_source_snapshot_id: effectiveSnapshotId.value,
+    backup_source_snapshot_id: snapshotId,
     source_scopes: sourceScopes.value,
     gateway_mode: gatewayMode.value,
     gateway_link_id: gatewayMode.value === 'manual' ? gatewayLinkId.value : null,
+    ...(managedChat.value ? { gateway_selection_token: managedSelectionToken.value } : {}),
     analysis_type: selectedAnalysisType.value,
   }
-  const requestFingerprint = JSON.stringify(requestPayload)
+  // A refreshed automatic routing context is infrastructure, not a new user
+  // operation. Preserve the request key after an uncertain create response.
+  const requestFingerprint = JSON.stringify({ ...requestPayload, gateway_selection_token: undefined })
   if (!createIdempotencyKey || createRequestFingerprint !== requestFingerprint) {
     createIdempotencyKey = newCreateIdempotencyKey()
     createRequestFingerprint = requestFingerprint
@@ -522,8 +611,11 @@ async function createChat() {
       idempotency_key: createIdempotencyKey,
       ...requestPayload,
     })
+    if (!isCurrent()) return
     await router.replace({ path: '/insight/copilot', query: { session: String(session.id) } })
   } catch (error) {
+    if (!isCurrent()) return
+    if (handleManagedGatewayError(error, requestPayload.gateway_selection_token)) return
     const status = Number((error as { status?: number })?.status || 0)
     if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
       createIdempotencyKey = null
@@ -547,8 +639,24 @@ onMounted(() => {
 watch(gatewayMode, (mode) => {
   if (mode === 'manual') void ensurePrivateGatewayVisible()
 })
+watch([managedChat, selectedAnalysisType], () => {
+  if (managedChat.value) void refreshGatewayOptions(false).catch(() => undefined)
+})
+watch(() => JSON.stringify([currentUser.value?.id, currentUser.value?.access_profile]), () => {
+  managedSelection.value = null
+  gatewayOptions.value = []
+  gatewayMode.value = 'auto'
+  gatewayLinkId.value = null
+  readiness.value = null
+  void load()
+})
 
-onBeforeUnmount(() => backupScopeResizeObserver?.disconnect())
+onBeforeUnmount(() => {
+  optionsLoadGeneration += 1
+  backupScopeResizeObserver?.disconnect()
+  gatewayController?.abort()
+  if (selectionTimer) clearTimeout(selectionTimer)
+})
 </script>
 
 <template>
@@ -582,6 +690,21 @@ onBeforeUnmount(() => backupScopeResizeObserver?.disconnect())
       >
         <main class="fullscreen-form-main">
           <div class="fullscreen-form-step-stack">
+            <el-alert
+              v-if="managedChat && managedGatewayError"
+              :title="managedGatewayError"
+              type="warning"
+              :closable="false"
+              show-icon
+            >
+              <el-button
+                link
+                :loading="gatewayRefreshing"
+                @click="refreshGatewayOptions(false)"
+              >
+                {{ t('common.retry') }}
+              </el-button>
+            </el-alert>
             <div class="fullscreen-form-card">
               <section class="fullscreen-form-section">
                 <div class="new-chat-section-head">
@@ -795,7 +918,7 @@ onBeforeUnmount(() => backupScopeResizeObserver?.disconnect())
                         :fallback-placements="['top-start', 'bottom-end', 'top-end']"
                         :width="backupScopePickerWidth"
                         popper-class="new-chat-scope-popover"
-                        @update:visible="(open) => setBackupScopePickerOpen(scopeEntry.id, open)"
+                        @update:visible="(open: boolean) => setBackupScopePickerOpen(scopeEntry.id, open)"
                       >
                         <template #reference>
                           <ElInput
@@ -831,7 +954,7 @@ onBeforeUnmount(() => backupScopeResizeObserver?.disconnect())
                             :expand-on-click-node="false"
                             :load="loadBackupScopePickerNode"
                             :props="{ label: 'label', children: 'children', isLeaf: 'isLeaf' }"
-                            @node-click="(data) => handleBackupScopeNodeClick(scopeEntry.id, data)"
+                            @node-click="(data: BackupScopePickerNode) => handleBackupScopeNodeClick(scopeEntry.id, data)"
                           >
                             <template #default="{ data }">
                               <div class="hfl-dir-tree-node">
@@ -1026,7 +1149,10 @@ onBeforeUnmount(() => backupScopeResizeObserver?.disconnect())
               </section>
             </div>
 
-            <div class="fullscreen-form-card">
+            <div
+              v-if="!managedChat"
+              class="fullscreen-form-card"
+            >
               <section class="fullscreen-form-section">
                 <div class="new-chat-section-head">
                   <div class="new-chat-section-head__copy">
@@ -1068,7 +1194,7 @@ onBeforeUnmount(() => backupScopeResizeObserver?.disconnect())
                           :placeholder="t('insight.copilot.gatewayPrivateSelectPlaceholder')"
                           popper-class="new-chat-gateway-select-popper"
                           @change="gatewayMode = 'manual'"
-                          @visible-change="(visible) => visible && ensurePrivateGatewayVisible()"
+                          @visible-change="(visible: boolean) => visible && ensurePrivateGatewayVisible()"
                         >
                           <ElOption
                             v-for="row in privateGateways"
@@ -1194,7 +1320,10 @@ onBeforeUnmount(() => backupScopeResizeObserver?.disconnect())
                   <span class="add-form-preview-row__label">{{ t('insight.copilot.analysisTypeLabel') }}</span><span class="add-form-preview-row__value">{{ selectedAnalysisType === 'code_analysis' ? t('insight.copilot.analysisTypeCodeAnalysis') : t('insight.copilot.analysisTypeKnowledgeQa') }}</span>
                 </div>
               </section>
-              <section class="add-form-preview-section">
+              <section
+                v-if="!managedChat"
+                class="add-form-preview-section"
+              >
                 <h3 class="add-form-preview-section__title">
                   {{ t('insight.copilot.dataPrivacy') }}
                 </h3>
