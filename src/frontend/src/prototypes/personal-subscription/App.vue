@@ -108,6 +108,7 @@ const accountNavigation = ref(true)
 const subscriptionNavigation = ref(true)
 const subscriptionLinks = [
   { view: 'home', label: 'currentSubscription', icon: CreditCard },
+  { view: 'usage', label: 'usage', icon: Gauge },
   { view: 'plans', label: 'plansAndPricing', icon: Layers },
   { view: 'subscription-history', label: 'subscriptionHistory', icon: Clock },
   { view: 'billing', label: 'ordersAndPayments', icon: ReceiptText },
@@ -281,7 +282,7 @@ function changeBillingTab(tab: string | number) {
 }
 const subscriptionSection = computed(() => {
   if (showOrders.value || showPayments.value || view.value === 'checkout' || view.value === 'payment') return 'billing'
-  if (view.value === 'plans' || view.value === 'subscription-history') return view.value
+  if (view.value === 'usage' || view.value === 'plans' || view.value === 'subscription-history') return view.value
   if (view.value === 'home' || view.value === 'renewal-setup') return 'home'
   return null
 })
@@ -1002,7 +1003,6 @@ function confirmModal() {
           <h2><button type="button" :aria-expanded="accountNavigation || collapsed" aria-controls="account-links" @click="accountNavigation = !accountNavigation">{{ t('account') }} <ChevronDown /></button></h2>
           <div v-show="accountNavigation || collapsed" id="account-links" class="bc-sidebar-links">
             <button type="button" :title="t('personalSettings')" :aria-label="t('personalSettings')" @click="openModal('personalSettings')"><UserRound /><span>{{ t('personalSettings') }}</span></button>
-            <a v-if="personal" href="#/configuration/account/resource-usage" :title="t('usage')" :aria-label="t('usage')" :aria-current="view === 'usage' ? 'page' : undefined"><Gauge /><span>{{ t('usage') }}</span></a>
             <button type="button" :title="t('notifications')" :aria-label="t('notifications')" @click="openModal('notifications')"><Bell /><span>{{ t('notifications') }}</span></button>
           </div>
         </nav>
@@ -1338,7 +1338,7 @@ function confirmModal() {
           <footer v-if="view === 'usage'" class="bc-usage-meta">
             <span role="status">{{ t('usageGeneratedAt', { time: dateTime(usageSnapshot.generatedAt) }) }}</span>
             <button type="button" class="btn link" @click="refreshUsage">
-              <RefreshCw :size="14" aria-hidden="true" />
+              <RefreshCw class="bc-usage-refresh-icon" aria-hidden="true" />
               {{ t('refreshUsage') }}
             </button>
           </footer>

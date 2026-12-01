@@ -549,6 +549,12 @@ button:disabled {
   white-space: nowrap;
 }
 
+.bc-usage-refresh-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
 .bc-usage-meta .btn.link:hover {
   border-color: transparent;
   text-decoration: underline;
