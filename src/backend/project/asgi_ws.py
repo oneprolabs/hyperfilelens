@@ -1,4 +1,4 @@
-"""ASGI application for WebSocket only (ws process / Daphne on :8001).
+"""ASGI application for WebSockets and a loopback-only WS liveness probe.
 
 Routes: ``project.urls_ws``. HTTP: ``project.asgi_http`` + ``project.urls_http``.
 """
@@ -11,6 +11,7 @@ from channels.auth import AuthMiddlewareStack
 from channels.routing import ProtocolTypeRouter, URLRouter
 
 from project import configure_django
+from project.ws_health import liveness
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +22,7 @@ def _build_application():
     return ProtocolTypeRouter(
         {
             "websocket": AuthMiddlewareStack(URLRouter(websocket_urlpatterns)),
+            "http": liveness,
         }
     )
 
