@@ -13,11 +13,14 @@ const i18n = createI18n({
 })
 
 describe('ChunkLoadError', () => {
-  it('renders an accessible update state and reloads the page', async () => {
+  it.each([
+    new TypeError('Failed to fetch dynamically imported module'),
+    new Error('Unable to preload CSS for /assets/BackupSources-old.css'),
+  ])('renders an accessible resource recovery state and reloads the page: %s', async (error) => {
     const reload = vi.fn()
     const wrapper = mount(ChunkLoadError, {
       props: {
-        error: new TypeError('Failed to fetch dynamically imported module'),
+        error,
         reload,
       },
       global: { plugins: [i18n] },
