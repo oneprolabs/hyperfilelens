@@ -1,7 +1,14 @@
-import { publicPlans, type Cycle, type PlanId } from './model'
+import { publicPlans, type Choice, type Cycle, type PlanId } from './model'
 
 export type WebsiteSession = 'guest' | 'free' | 'paid'
 export type WebsiteSelection = { session: WebsiteSession; plan: PlanId; cycle: Cycle }
+
+export function websiteLandingView(selection: Choice, currentPlan: Choice | null) {
+  const isCurrent = selection.plan === 'free'
+    ? !currentPlan
+    : selection.plan === currentPlan?.plan && selection.cycle === currentPlan.cycle
+  return isCurrent ? 'home' : 'plans'
+}
 
 export function websiteSelectionFrom(params: URLSearchParams): WebsiteSelection | null {
   if (params.get('view') !== 'website-entry') return null

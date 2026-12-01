@@ -293,9 +293,17 @@ button:disabled {
   min-width: 0;
 }
 
+.bc-sidebar-navigation {
+  min-height: 0;
+  overflow: auto;
+}
+
 .sidebar nav {
   padding: 12px 8px;
-  overflow: auto;
+}
+
+.sidebar nav + nav {
+  padding-top: 0;
 }
 
 .sidebar h2 {
@@ -304,7 +312,7 @@ button:disabled {
   font-weight: 600;
 }
 
-.sidebar h2 button, #account-links > * {
+.sidebar h2 button, .bc-sidebar-links > * {
   display: flex;
   align-items: center;
   width: 100%;
@@ -325,7 +333,7 @@ button:disabled {
   height: 12px;
 }
 
-#account-links > * {
+.bc-sidebar-links > * {
   position: relative;
   gap: 10px;
   min-height: 36px;
@@ -336,12 +344,12 @@ button:disabled {
   text-decoration: none;
 }
 
-#account-links > :hover, #account-links > [aria-current] {
+.bc-sidebar-links > :hover, .bc-sidebar-links > [aria-current] {
   background: #26233f;
   color: #f8fafc;
 }
 
-#account-links > [aria-current]::before {
+.bc-sidebar-links > [aria-current]::before {
   position: absolute;
   inset: 6px auto 6px 0;
   width: 3px;
@@ -364,13 +372,27 @@ button:disabled {
   flex-basis: 56px;
 }
 
-.sidebar.collapsed h2, .sidebar.collapsed #account-links span {
+.sidebar.collapsed h2, .sidebar.collapsed .bc-sidebar-links span {
   display: none;
 }
 
-.sidebar.collapsed #account-links > * {
+.sidebar.collapsed .bc-sidebar-links > * {
   justify-content: center;
   padding: 0;
+}
+
+.bc-billing-tabs {
+  --el-color-primary: var(--purple);
+  --el-text-color-primary: var(--text);
+  --el-border-color-light: var(--border);
+}
+
+.bc-billing-tabs .el-tabs__item {
+  min-height: 44px;
+}
+
+.bc-billing-tabs .el-tabs__item.is-active {
+  font-weight: 600;
 }
 
 .main {
@@ -836,7 +858,6 @@ button:disabled {
 .billing-shop-intro {
   display: grid;
   gap: 6px;
-  max-width: 52ch;
   text-align: center;
 }
 
@@ -977,12 +998,13 @@ button:disabled {
   justify-content: flex-end;
   align-items: center;
   gap: 8px;
-  margin-inline-start: auto;
   min-width: 0;
-  max-width: 100%;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
 }
 
 .bc-billing-tools > .control {
+  min-width: 0;
   max-width: 100%;
 }
 
@@ -990,13 +1012,31 @@ button:disabled {
   flex-shrink: 0;
 }
 
-.billing-filter-empty {
+.billing-table-empty {
   display: grid;
   justify-items: center;
   gap: 8px;
   padding: 24px 16px;
   color: var(--text);
   text-align: center;
+}
+
+.billing-history .billing-table--empty {
+  min-width: 0;
+}
+
+.billing-history .billing-table--empty th {
+  width: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.billing-order-number {
+  align-items: center;
+}
+
+.billing-order-link.btn {
+  padding-inline: 0;
 }
 
 @supports (grid-template-rows: subgrid) {
@@ -2308,8 +2348,11 @@ button:disabled {
     padding: 4px;
   }
 
-  .sidebar nav {
+  .bc-sidebar-navigation, .sidebar nav {
     width: 100%;
+  }
+
+  .sidebar nav {
     padding: 0;
   }
 
@@ -2321,28 +2364,44 @@ button:disabled {
     flex-basis: auto;
   }
 
-  .sidebar #account-links {
+  .sidebar .bc-sidebar-links {
     display: grid !important;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
   }
 
-  .sidebar #account-links > * {
+  .sidebar #subscription-links {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    border-top: 1px solid #302b45;
+  }
+
+  .sidebar .bc-sidebar-links > * {
     justify-content: center;
     margin: 0;
     padding: 0 2px;
+  }
+
+  .sidebar #subscription-links > a {
+    flex-direction: column;
+    gap: 2px;
+    min-height: 44px;
+    padding-block: 4px;
+    font-size: 11px;
+    line-height: 1.15;
+    text-align: center;
   }
 
   .sidebar #account-links span {
     display: none;
   }
 
-  .sidebar #account-links > [aria-current]::before {
+  .sidebar .bc-sidebar-links > [aria-current]::before {
     inset: auto 25% 1px;
     width: auto;
     height: 2px;
   }
 
-  #account-links > *, .btn {
+  .bc-sidebar-links > *, .btn {
     min-height: 40px;
   }
 

@@ -147,20 +147,6 @@
   overflow: hidden;
 }
 
-.billing-history-heading {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 18px 20px;
-  border-bottom: 1px solid var(--border);
-}
-
-.billing-history-heading h3 {
-  font-size: 14px;
-  font-weight: 600;
-}
-
 .billing-table-scroll {
   overflow: auto;
   min-width: 0;
@@ -360,21 +346,6 @@
 
   .billing-card>header .billing-state {
     margin-left: 0;
-  }
-
-  .billing-history-heading {
-    padding: 14px 12px;
-    gap: 8px;
-  }
-
-  .billing-history-heading h3 {
-    width: 100%;
-    margin-bottom: 4px;
-  }
-
-  .billing-history-heading .control {
-    min-width: 0;
-    max-width: 160px;
   }
 
   .billing-card-actions {
@@ -1262,36 +1233,6 @@
   color: #606875;
 }
 
-.billing-history-empty {
-  padding: 16px 24px;
-}
-
-.billing-history-empty>h3 {
-  font-size: 14px;
-  line-height: 1.5;
-  font-weight: 600;
-}
-
-.billing-history-empty>div {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 10px;
-}
-
-.billing-history-empty>div>.icon {
-  width: 22px;
-  height: 22px;
-  color: #8b91a0;
-  flex-shrink: 0;
-}
-
-.billing-history-empty p {
-  font-size: 13px;
-  line-height: 1.7;
-  color: #505968;
-}
-
 @media (max-width:1500px) {
   .billing-shop-grid {
     gap: 14px;
@@ -1361,10 +1302,6 @@
 
   .billing-shop-heading .billing-cycle-picker label>span {
     min-height: 40px;
-  }
-
-  .billing-history-empty {
-    padding: 18px;
   }
 
   .billing-shop-notes {

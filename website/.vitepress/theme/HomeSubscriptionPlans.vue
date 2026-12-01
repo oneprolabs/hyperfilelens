@@ -32,6 +32,7 @@ function subscriptionLink(plan?: 'free' | 'plus' | 'pro' | 'max') {
 }
 
 function planActionLabel(plan: 'free' | 'plus' | 'pro' | 'max') {
+  if (session.value === 'free' && plan === 'free') return copy.value.viewCurrentPlan
   if (session.value === 'paid' && plan === 'plus' && cycle.value === 'monthly') return copy.value.viewCurrentPlan
   return plan === 'free' ? copy.value.start : copy.value.choose.replace('{plan}', copy.value[plan])
 }

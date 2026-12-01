@@ -4,7 +4,7 @@ export const subscriptionPreviewCopy = {
   en: {
     openDemo: 'Open Subscription Demo',
     demoSession: 'Preview sign-in state', guest: 'Signed out', signedInFree: 'Signed in · Free', signedInPaid: 'Signed in · Plus Monthly',
-    nav: 'Pricing', title: 'Personal Edition plans', intro: 'Compare backup storage and AI Token allowances for Personal Edition.',
+    nav: 'Pricing', title: 'Personal Edition plans', intro: 'Compare plans by price, backup storage capacity, and AI Token allowance.',
     cycle: 'Billing cycle', monthly: 'Monthly', yearly: 'Yearly', discount: 'Save 1 Month’s Fees',
     perMonth: '/ month', billedYearly: '{price} billed yearly', billedMonthly: 'Billed monthly', noPayment: 'No payment required', save: 'Save {price} vs. 12 monthly payments',
     storage: 'backup storage capacity', tokens: 'AI Tokens per month', gateway: 'public gateway quota',
@@ -16,7 +16,7 @@ export const subscriptionPreviewCopy = {
   zh: {
     openDemo: '打开订阅演示',
     demoSession: '登录状态演示', guest: '未登录', signedInFree: '已登录 · 免费版', signedInPaid: '已登录 · 进阶版月付',
-    nav: '套餐与定价', title: '个人版套餐', intro: '比较个人版各套餐的备份存储容量和 AI Token 配额。',
+    nav: '套餐与定价', title: '个人版套餐', intro: '比较各套餐的价格、备份存储容量和 AI Token 配额。',
     cycle: '计费周期', monthly: '月付', yearly: '年付', discount: '省 1 个月费用',
     perMonth: '/ 月', billedYearly: '每年支付 {price}', billedMonthly: '按月付款', noPayment: '无需付款', save: '比月付 12 个月省 {price}',
     storage: '备份存储容量', tokens: '每月 AI Token 配额', gateway: '公共网关容量',
@@ -28,7 +28,7 @@ export const subscriptionPreviewCopy = {
   es: {
     openDemo: 'Abrir la demo de suscripción',
     demoSession: 'Estado de inicio de sesión', guest: 'Sin iniciar sesión', signedInFree: 'Sesión iniciada · Gratuito', signedInPaid: 'Sesión iniciada · Plus mensual',
-    nav: 'Precios', title: 'Planes de la edición personal', intro: 'Compara el almacenamiento de copias y las cuotas de tokens de IA.',
+    nav: 'Precios', title: 'Planes de la edición personal', intro: 'Compara los planes por precio, capacidad de almacenamiento de copias de seguridad y cuota de tokens de IA.',
     cycle: 'Ciclo de facturación', monthly: 'Mensual', yearly: 'Anual', discount: 'Ahorra 1 mes',
     perMonth: '/ mes', billedYearly: '{price} al año', billedMonthly: 'Facturación mensual', noPayment: 'Sin pago', save: 'Ahorra {price} frente a 12 pagos mensuales',
     storage: 'de capacidad de almacenamiento de copias', tokens: 'tokens de IA al mes', gateway: 'de cuota de la puerta de enlace pública',

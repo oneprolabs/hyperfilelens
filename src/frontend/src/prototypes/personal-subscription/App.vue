@@ -1,21 +1,23 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ElTooltip } from 'element-plus'
+import { ElTabPane, ElTabs, ElTooltip } from 'element-plus'
+import 'element-plus/es/components/tabs/style/css'
 import LanguageMenu from './LanguageMenu.vue'
+import SubscriptionRecords from './SubscriptionRecords.vue'
 import WebsiteLogin from './WebsiteLogin.vue'
 import StripeCheckoutPreview from './StripeCheckoutPreview.vue'
 import StripeHostedDemo from './StripeHostedDemo.vue'
 import HflToastViewport from '../../components/feedback/HflToastViewport.vue'
 import { notifyError, notifySuccess } from '../../lib/notify'
 import { copyTextToClipboard } from '../../lib/clipboard'
-import { ArrowDown, ArrowLeft, ArrowUp, Bell, CalendarX, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Clock, Copy, CreditCard, FlaskConical, Gauge, HardDrive, Mail, Network, ReceiptText, RefreshCw, ShieldCheck, Sparkles, UserRound, XCircle } from 'lucide-vue-next'
+import { ArrowDown, ArrowLeft, ArrowUp, Bell, CalendarX, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Clock, Copy, CreditCard, FlaskConical, Gauge, HardDrive, Layers, Mail, Network, ReceiptText, RefreshCw, ShieldCheck, Sparkles, UserRound, XCircle } from 'lucide-vue-next'
 import logo from '../../../public/brand/images/hyperfilelens-lockup-on-dark.png'
 import { billingRecordFor, confirmDemoRenewalCard, createOrder, isAwaitingCompletion, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, planFor, planPrice, publicPlans, publicGatewayCapacityMb, refreshDemoPayment, renewalPaymentMethodFor, renewalReminderDays, renewalReminderFor, settle, submitDemoPayment, submitDemoRenewalCard, urgentRenewalReminderDays, walletMethods, willAutoRenew, yearlySavings } from './model'
 import type { Account, Choice, Cycle, Order, Outcome, PaymentMethod, PlanId, RenewalCardSetupResult } from './model'
 import { addDays, changePurchaseCycle, demoCheckoutTaxBreakdown, demoRecoveryDays, reconcileDemoPayment, recoveryFor, switchToFree } from './model'
 import { formatRecoveryDeadline } from './recoveryTime'
-import { websiteSelectionFrom, type WebsiteSelection } from './websiteEntry'
+import { websiteLandingView, websiteSelectionFrom, type WebsiteSelection } from './websiteEntry'
 
 const WebsiteOverview = defineAsyncComponent(() => import('./WebsiteOverview.vue'))
 const { t, locale } = useI18n()
@@ -103,6 +105,13 @@ const supplementalUsage = [
 ] as const
 const collapsed = ref(false)
 const accountNavigation = ref(true)
+const subscriptionNavigation = ref(true)
+const subscriptionLinks = [
+  { view: 'home', label: 'currentSubscription', icon: CreditCard },
+  { view: 'plans', label: 'plansAndPricing', icon: Layers },
+  { view: 'subscription-history', label: 'subscriptionHistory', icon: Clock },
+  { view: 'billing', label: 'ordersAndPayments', icon: ReceiptText },
+] as const
 const accountMenu = ref<HTMLDetailsElement>()
 const scenarios = [
   'resetDemo', 'demoMonthly', 'demoMonthlyManualRenewal',
@@ -124,7 +133,7 @@ const renewalScenarios: Partial<Record<typeof scenarios[number], { cycle: Cycle;
 }
 const outcomes = ['paid', 'failed', 'processing', 'activating', 'activationIssue'] as const
 const orderStatuses = ['pending', ...outcomes, 'cancelled', 'superseded'] as const
-type View = 'overview' | 'home' | 'usage' | 'restore' | 'plans' | 'checkout' | 'hosted-preview' | 'renewal-setup' | 'payment' | 'order' | 'unavailable'
+type View = 'overview' | 'home' | 'usage' | 'restore' | 'plans' | 'subscription-history' | 'billing' | 'payments' | 'checkout' | 'hosted-preview' | 'renewal-setup' | 'payment' | 'order' | 'unavailable'
 type ProgressSource = 'bill' | 'banner'
 type ProgressReturn = {
   source: ProgressSource
@@ -134,10 +143,11 @@ type ProgressReturn = {
   typeFilter: string
   statusFilter: string
 }
-const route = ref<{ view: View; id: string; renewalOnly?: boolean; selectedPlan?: PlanId; fromOrder?: string }>({ view: 'home', id: '' })
+const route = ref<{ view: View; id: string; renewalOnly?: boolean; selectedPlan?: PlanId; fromOrder?: string; fromPayments?: boolean }>({ view: 'home', id: '' })
 const billingPanel = ref<HTMLElement>()
 const progressReturn = ref<ProgressReturn>()
 const paymentBackLabel = computed(() => progressReturn.value?.source === 'bill' ? 'backToBills' : 'back')
+const standaloneViews = ['usage', 'restore', 'plans', 'subscription-history', 'billing', 'payments'] as const
 function syncRoute() {
   const [path, query] = location.hash.slice(1).split('?')
   const params = new URLSearchParams(query)
@@ -163,25 +173,28 @@ function syncRoute() {
   const linkedOrder = account.value.orders.find(order => order.id === id)
   const validHostedPreview = view === 'hosted-preview' && linkedOrder && (!useStripeSandbox.value || linkedOrder.action !== 'purchase')
   const previous = route.value
+  const standaloneView = standaloneViews.find(item => item === view)
   const nextView = validHostedPreview
     ? (['pending', 'failed'].includes(linkedOrder.status) ? 'hosted-preview' : 'payment')
-    : view === 'usage' || view === 'restore' || view === 'plans' || (view === 'renewal-setup' && subscription.value?.status === 'active' && !subscription.value.demoRenewalCardPending) || (linkedOrder && (view === 'checkout' || view === 'payment' || view === 'order')) ? view : 'home'
+    : standaloneView ?? ((view === 'renewal-setup' && subscription.value?.status === 'active' && !subscription.value.demoRenewalCardPending) || (linkedOrder && (view === 'checkout' || view === 'payment' || view === 'order')) ? view : 'home')
   const snapshot = (history.state as { progressReturn?: ProgressReturn } | null)?.progressReturn
   const fromCurrentProfile = snapshot?.profile === profile.value ? snapshot : undefined
   const renewalOnly = nextView === 'plans' && params.get('eligible') === 'renewal' && showBlockedScheduleCard.value
   const requestedCycle = params.get('cycle')
   const selectedPlan = nextView === 'plans' && !renewalOnly
-    ? publicPlans.find(plan => plan.id !== 'free' && plan.id === params.get('plan'))?.id
+    ? publicPlans.find(plan => plan.id === params.get('plan'))?.id
     : undefined
   const enteringPlans = nextView === 'plans' && (previous.view !== 'plans' || !!previous.renewalOnly !== renewalOnly)
   if (selectedPlan && (requestedCycle === 'monthly' || requestedCycle === 'yearly')) cycle.value = requestedCycle
   else if (enteringPlans) cycle.value = (renewalOnly ? subscription.value?.scheduled?.cycle : subscription.value?.cycle) ?? 'yearly'
   const fromOrder = selectedPlan ? params.get('fromOrder') ?? undefined : undefined
-  route.value = { view: nextView, id, renewalOnly, selectedPlan, fromOrder }
+  const fromPayments = nextView === 'order' && params.get('return') === 'payments'
+  route.value = { view: nextView, id, renewalOnly, selectedPlan, fromOrder, fromPayments }
   progressReturn.value = nextView === 'payment' && fromCurrentProfile?.orderId === id ? fromCurrentProfile : undefined
-  if (previous.view === 'payment' && nextView === 'home' && fromCurrentProfile && fromCurrentProfile.orderId === previous.id) {
+  const orderDrawerTransition = (nextView === 'order' && previous.view === (fromPayments ? 'payments' : 'billing')) || (previous.view === 'order' && nextView === (previous.fromPayments ? 'payments' : 'billing'))
+  if (previous.view === 'payment' && fromCurrentProfile && nextView === progressSourceView(fromCurrentProfile.source) && fromCurrentProfile.orderId === previous.id) {
     void restoreProgressSource(fromCurrentProfile)
-  } else if (enteringPlans || (nextView === 'payment' && (previous.view !== 'payment' || previous.id !== id)) || (nextView === 'home' && previous.view === 'payment')) {
+  } else if (enteringPlans || (previous.view !== nextView && !orderDrawerTransition) || (nextView === 'payment' && previous.id !== id)) {
     void nextTick(() => {
       if (route.value.view === nextView && route.value.id === id && billingPanel.value) billingPanel.value.scrollTop = 0
     })
@@ -207,23 +220,12 @@ function plansHash(choice: Choice, fromOrder?: string) {
   return `${routeHash('home')}?${params}`
 }
 function completeWebsiteSelection(selection: WebsiteSelection) {
-  websiteAccount.value = { profile: 'personalA', account: websiteDemoAccount(selection.session === 'paid') }
+  const demoAccount = websiteDemoAccount(selection.session === 'paid')
+  websiteAccount.value = { profile: 'personalA', account: demoAccount }
   profile.value = 'personalA'
-  websiteSignIn.value = null
-  const startsFree = selection.plan === 'free' && selection.session !== 'paid'
-  history.replaceState(null, '', routeHash(startsFree ? 'overview' : 'home'))
+  const landing = websiteLandingView(selection, demoAccount.subscription)
+  history.replaceState(null, '', landing === 'plans' ? plansHash(selection) : routeHash(landing))
   syncRoute()
-  if (selection.plan === 'free') return
-
-  const choice = { plan: selection.plan, cycle: selection.cycle }
-  cycle.value = choice.cycle
-  if (planAction(choice.plan) === 'current') return
-
-  history.replaceState(null, '', plansHash(choice))
-  syncRoute()
-  void nextTick(() => {
-    if (route.value.view === 'plans' && route.value.selectedPlan === choice.plan && planAction(choice.plan) !== 'switchNextPeriod') pick(choice.plan)
-  })
 }
 onMounted(() => {
   if (stripePreview) {
@@ -268,7 +270,26 @@ const recoveryPreviewUrl = computed(() => {
   if (account.value.storage > 0) params.set('backups', '1')
   return `./personal-subscription-recovery.html?${params}`
 })
-const showHomeShell = computed(() => view.value === 'home' || view.value === 'order')
+const showHomeShell = computed(() => view.value === 'home')
+const showPayments = computed(() => view.value === 'payments' || (view.value === 'order' && route.value.fromPayments))
+const showOrders = computed(() => view.value === 'billing' || (view.value === 'order' && !route.value.fromPayments))
+const activeBillingTab = computed(() => showPayments.value ? 'payments' : 'billing')
+const orderColumns = ['orderNumber', 'orderDate', 'description', 'amount', 'status', 'action'] as const
+const paymentOrderHref = (id: string) => `${routeHash('order', id)}&return=payments`
+function changeBillingTab(tab: string | number) {
+  if (tab !== activeBillingTab.value && (tab === 'billing' || tab === 'payments')) go(tab)
+}
+const subscriptionSection = computed(() => {
+  if (showOrders.value || showPayments.value || view.value === 'checkout' || view.value === 'payment') return 'billing'
+  if (view.value === 'plans' || view.value === 'subscription-history') return view.value
+  if (view.value === 'home' || view.value === 'renewal-setup') return 'home'
+  return null
+})
+const subscriptionPageTitle = computed(() => subscriptionLinks.find(item => item.view === subscriptionSection.value)?.label ?? 'account')
+watch(subscriptionSection, section => { if (section) subscriptionNavigation.value = true })
+function progressSourceView(source: ProgressSource) {
+  return source === 'bill' ? 'billing' : 'home'
+}
 const outcome = ref<Outcome>('paid')
 const statusFilter = ref('')
 const typeFilter = ref('')
@@ -299,7 +320,7 @@ async function restoreProgressSource(snapshot: ProgressReturn) {
   }
   await nextTick()
   const panel = billingPanel.value
-  if (!panel || route.value.view !== 'home' || profile.value !== snapshot.profile) return
+  if (!panel || route.value.view !== progressSourceView(snapshot.source) || profile.value !== snapshot.profile) return
   const anchor = progressAnchor(panel, snapshot.source, snapshot.orderId)
   const fallback = snapshot.source === 'bill' ? panel.querySelector<HTMLElement>('.billing-history') : null
   const target = anchor ?? fallback
@@ -307,12 +328,12 @@ async function restoreProgressSource(snapshot: ProgressReturn) {
     ? panel.scrollTop + target.getBoundingClientRect().top - panel.getBoundingClientRect().top - (anchor ? snapshot.offset : 0)
     : 0
   const trigger = anchor?.querySelector<HTMLElement>('[data-progress-trigger]') ?? anchor?.querySelector<HTMLElement>('button')
-  const focusTarget = trigger ?? fallback?.querySelector<HTMLElement>('#billing-history-title')
+  const focusTarget = trigger ?? fallback
   focusTarget?.focus({ preventScroll: true })
 }
 function returnFromPayment() {
   if (progressReturn.value) history.back()
-  else go('home')
+  else go('billing')
 }
 const dialog = ref<HTMLDialogElement>()
 const dialogHeading = ref<HTMLElement>()
@@ -533,11 +554,11 @@ async function returnToCancelledBill(order: Order) {
   cancelledBillId.value = order.id
   if (statusFilter.value && statusFilter.value !== order.status) statusFilter.value = ''
   if (typeFilter.value && typeFilter.value !== order.action) typeFilter.value = ''
-  history.replaceState(null, '', routeHash('home'))
+  history.replaceState(null, '', routeHash('billing'))
   syncRoute()
   await nextTick()
   const panel = billingPanel.value
-  if (!panel || view.value !== 'home' || profile.value !== currentProfile) return
+  if (!panel || view.value !== 'billing' || profile.value !== currentProfile) return
   const row = progressAnchor(panel, 'bill', order.id)
   row?.scrollIntoView({ block: 'center', inline: 'nearest' })
   row?.querySelector('button')?.focus({ preventScroll: true })
@@ -976,15 +997,22 @@ function confirmModal() {
   </main>
   <div v-else class="app">
     <aside v-if="view !== 'overview'" class="sidebar" :class="{ collapsed }">
-      <nav :aria-label="t('account')">
-        <h2><button type="button" :aria-expanded="accountNavigation || collapsed" aria-controls="account-links" @click="accountNavigation = !accountNavigation">{{ t('account') }} <ChevronDown /></button></h2>
-        <div v-show="accountNavigation || collapsed" id="account-links">
-          <button type="button" :title="t('personalSettings')" :aria-label="t('personalSettings')" @click="openModal('personalSettings')"><UserRound /><span>{{ t('personalSettings') }}</span></button>
-          <a v-if="personal" href="#/configuration/account/resource-usage" :title="t('usage')" :aria-label="t('usage')" :aria-current="view === 'usage' ? 'page' : undefined"><Gauge /><span>{{ t('usage') }}</span></a>
-          <a v-if="personal" href="#/configuration/account/subscription" :title="t('subscription')" :aria-label="t('subscription')" :aria-current="view !== 'usage' ? 'page' : undefined"><CreditCard /><span>{{ t('subscription') }}</span></a>
-          <button type="button" :title="t('notifications')" :aria-label="t('notifications')" @click="openModal('notifications')"><Bell /><span>{{ t('notifications') }}</span></button>
-        </div>
-      </nav>
+      <div class="bc-sidebar-navigation">
+        <nav :aria-label="t('account')">
+          <h2><button type="button" :aria-expanded="accountNavigation || collapsed" aria-controls="account-links" @click="accountNavigation = !accountNavigation">{{ t('account') }} <ChevronDown /></button></h2>
+          <div v-show="accountNavigation || collapsed" id="account-links" class="bc-sidebar-links">
+            <button type="button" :title="t('personalSettings')" :aria-label="t('personalSettings')" @click="openModal('personalSettings')"><UserRound /><span>{{ t('personalSettings') }}</span></button>
+            <a v-if="personal" href="#/configuration/account/resource-usage" :title="t('usage')" :aria-label="t('usage')" :aria-current="view === 'usage' ? 'page' : undefined"><Gauge /><span>{{ t('usage') }}</span></a>
+            <button type="button" :title="t('notifications')" :aria-label="t('notifications')" @click="openModal('notifications')"><Bell /><span>{{ t('notifications') }}</span></button>
+          </div>
+        </nav>
+        <nav v-if="personal" :aria-label="t('subscription')">
+          <h2><button type="button" :aria-expanded="subscriptionNavigation || collapsed" aria-controls="subscription-links" @click="subscriptionNavigation = !subscriptionNavigation">{{ t('subscription') }} <ChevronDown /></button></h2>
+          <div v-show="subscriptionNavigation || collapsed" id="subscription-links" class="bc-sidebar-links">
+            <a v-for="item in subscriptionLinks" :key="item.view" :href="routeHash(item.view)" :title="t(item.label)" :aria-label="t(item.label)" :aria-current="subscriptionSection === item.view ? 'page' : undefined"><component :is="item.icon" aria-hidden="true" /><span>{{ t(item.label) }}</span></a>
+          </div>
+        </nav>
+      </div>
       <button type="button" class="sidebar-footer" :aria-label="t(collapsed ? 'expandSidebar' : 'collapseSidebar')" :title="t(collapsed ? 'expandSidebar' : 'collapseSidebar')" @click="collapsed = !collapsed"><ChevronRight v-if="collapsed" /><ChevronLeft v-else /></button>
     </aside>
     <WebsiteOverview v-if="view === 'overview'" :plan="current" @subscription="go('home')" @scope="openModal('scope')" />
@@ -993,7 +1021,7 @@ function confirmModal() {
         <h1 class="page-title">{{ t('usage') }}</h1>
         <button type="button" class="btn" :class="{ link: !subscription }" @click="go(subscription ? 'home' : 'plans')">{{ t(subscription ? 'manage' : 'comparePlans') }}</button>
       </div>
-      <h1 v-else class="page-title">{{ t(view === 'unavailable' ? 'account' : 'subscription') }}</h1>
+      <h1 v-else class="page-title">{{ t(subscriptionPageTitle) }}</h1>
       <div ref="billingPanel" class="panel billing-panel" :class="{ 'usage-panel': view === 'usage', 'checkout-panel': checkoutOrder }"><div class="billing-page" :class="{ 'usage-page': view === 'usage' }">
         <section v-if="view === 'unavailable'" class="billing-card"><h3>{{ t('personalOnly') }}</h3><p>{{ t('personalOnlyNote') }}</p></section>
         <section v-if="showRecoveryPanel && recovery" class="billing-card bc-recovery-card" aria-labelledby="recovery-heading">
@@ -1126,7 +1154,7 @@ function confirmModal() {
                 <li><strong>{{ size(plan.downloadGb) }}</strong> {{ t('planDownloadAllowance') }}</li>
                 <li><strong>{{ publicGatewayCapacityMb }} MB</strong> {{ t('publicGatewayCapacity') }}</li>
               </ul>
-              <button type="button" class="btn" :class="{ primary: plan.id === (route.selectedPlan ?? 'plus') && !['current', 'insufficientStorage'].includes(planAction(plan.id)), 'billing-free-current': plan.id === 'free' }" :disabled="['current', 'insufficientStorage'].includes(planAction(plan.id))" :aria-label="t('planButtonLabel', { action: t(planAction(plan.id)), plan: t(plan.id) })" :aria-describedby="account.storage > 0 ? `storage-${plan.id}` : undefined" @click="pick(plan.id)">{{ t(planAction(plan.id)) }}</button>
+              <button v-if="plan.id !== 'free' || !subscription" type="button" class="btn" :class="{ primary: plan.id === (route.selectedPlan ?? 'plus') && !['current', 'insufficientStorage'].includes(planAction(plan.id)), 'billing-free-current': plan.id === 'free' }" :disabled="['current', 'insufficientStorage'].includes(planAction(plan.id))" :aria-label="t('planButtonLabel', { action: t(planAction(plan.id)), plan: t(plan.id) })" :aria-describedby="account.storage > 0 ? `storage-${plan.id}` : undefined" @click="pick(plan.id)">{{ t(planAction(plan.id)) }}</button>
               <p v-if="plan.id === 'free'" class="billing-shop-credit"><button type="button" class="btn link" @click="go('usage')">{{ t('viewUsage') }}</button></p>
             </article>
           </div>
@@ -1208,7 +1236,7 @@ function confirmModal() {
             </div>
           </div>
           <div v-else class="bc-free-plan-actions">
-            <button type="button" class="btn primary" @click="changePlan">{{ t('comparePlans') }}</button>
+            <button type="button" class="btn primary" @click="changePlan">{{ t('upgradePlan') }}</button>
           </div></div>
           <section v-if="view === 'home' && showRecoveryPanel && (canStartRestore || canSwitchToFree)" class="bc-plan-next-options" aria-labelledby="plan-next-options-heading">
             <h4 id="plan-next-options-heading">{{ t('planNextOptions') }}</h4>
@@ -1306,6 +1334,7 @@ function confirmModal() {
               <span>{{ t('output') }} <strong>{{ meter.breakdown.output }}</strong></span>
             </div>
           </div>
+          <a v-if="showHomeShell" class="bc-dialog-link" :href="routeHash('usage')">{{ t('viewUsageDetails') }}<ChevronRight class="icon" aria-hidden="true" /></a>
           <footer v-if="view === 'usage'" class="bc-usage-meta">
             <span role="status">{{ t('usageGeneratedAt', { time: dateTime(usageSnapshot.generatedAt) }) }}</span>
             <button type="button" class="btn link" @click="refreshUsage">
@@ -1326,25 +1355,36 @@ function confirmModal() {
           </div>
         </section>
 
-        <section v-if="showHomeShell && (subscription || account.orders.length)" class="billing-history" :class="{ 'billing-history-empty': !account.orders.length }" aria-labelledby="billing-history-title">
-          <h3 v-if="!account.orders.length" id="billing-history-title" tabindex="-1">{{ t('history') }}</h3>
-          <div v-if="!account.orders.length"><ReceiptText class="icon" aria-hidden="true" /><p>{{ t('noBills') }}</p></div>
-          <template v-else>
-            <div class="billing-history-heading">
-              <h3 id="billing-history-title" tabindex="-1">{{ t('history') }}</h3>
-              <div class="bc-billing-tools">
-                <select v-model="typeFilter" class="control" :aria-label="t('allTypes')"><option value="">{{ t('allTypes') }}</option><option v-for="item in ['purchase', 'upgrade', 'renewal']" :key="item" :value="item">{{ t(item) }}</option></select>
-                <select v-model="statusFilter" class="control" :aria-label="t('allStatuses')"><option value="">{{ t('allStatuses') }}</option><option v-for="item in orderStatuses" :key="item" :value="item">{{ t(item) }}</option></select>
-                <button type="button" class="btn icon-only" :title="t('refreshBilling')" :aria-label="t('refreshBilling')" @click="refreshBilling">
-                  <RefreshCw :size="15" aria-hidden="true" />
-                </button>
-              </div>
+        <SubscriptionRecords v-if="view === 'subscription-history'" kind="subscription-history" :account="account" :payment-order-href="paymentOrderHref" />
+        <ElTabs v-if="showOrders || showPayments" class="bc-billing-tabs" :model-value="activeBillingTab" @update:model-value="changeBillingTab">
+          <ElTabPane name="billing" :label="t('ordersTab')">
+          <section v-if="showOrders" class="billing-history" :aria-label="t('ordersTab')" tabindex="-1">
+            <div v-if="account.orders.length" class="bc-billing-tools">
+              <select v-model="typeFilter" class="control" :aria-label="t('allTypes')"><option value="">{{ t('allTypes') }}</option><option v-for="item in ['purchase', 'upgrade', 'renewal']" :key="item" :value="item">{{ t(item) }}</option></select>
+              <select v-model="statusFilter" class="control" :aria-label="t('allStatuses')"><option value="">{{ t('allStatuses') }}</option><option v-for="item in orderStatuses" :key="item" :value="item">{{ t(item) }}</option></select>
+              <button type="button" class="btn icon-only" :title="t('refreshBilling')" :aria-label="t('refreshBilling')" @click="refreshBilling">
+                <RefreshCw :size="15" aria-hidden="true" />
+              </button>
             </div>
-            <div v-if="filteredOrders.length" class="billing-table-scroll">
-              <table aria-labelledby="billing-history-title">
-                <thead><tr><th v-for="column in ['orderDate', 'description', 'amount', 'status', 'action']" :key="column" scope="col">{{ t(column) }}</th></tr></thead>
+            <div class="billing-table-scroll">
+              <table :class="{ 'billing-table--empty': !filteredOrders.length }" :aria-label="t('ordersTab')">
+                <thead><tr><th v-for="column in orderColumns" :key="column" scope="col">{{ t(column) }}</th></tr></thead>
                 <tbody>
+                  <tr v-if="!filteredOrders.length">
+                    <td :colspan="orderColumns.length">
+                      <div class="billing-table-empty">
+                        <p role="status">{{ t(account.orders.length ? 'noMatchingBills' : 'noBills') }}</p>
+                        <button v-if="account.orders.length" type="button" class="btn link" @click="clearBillingFilters">{{ t('clearBillingFilters') }}</button>
+                      </div>
+                    </td>
+                  </tr>
                   <tr v-for="order in filteredOrders" :key="order.id" :data-bill-order="order.id">
+                    <td>
+                      <div class="billing-record-actions billing-order-number">
+                        <a class="btn link" :href="routeHash('order', order.id)">{{ order.id }}</a>
+                        <button type="button" class="btn icon-only" :aria-label="t('copyOrderNumberFor', { order: order.id })" :title="t('copyOrderNumber')" @click="copyOrderNumber(order.id)"><Copy :size="14" aria-hidden="true" /></button>
+                      </div>
+                    </td>
                     <td>{{ date(order.date) }}</td>
                     <td>{{ orderTitle(order) }} · {{ t(order.action) }}</td>
                     <td>{{ t(billingRecordFor(order.status).amount, { price: billingMoney(order.amount) }) }}</td>
@@ -1364,12 +1404,12 @@ function confirmModal() {
                 </tbody>
               </table>
             </div>
-            <div v-else class="billing-filter-empty">
-              <p role="status">{{ t('noMatchingBills') }}</p>
-              <button type="button" class="btn link" @click="clearBillingFilters">{{ t('clearBillingFilters') }}</button>
-            </div>
-          </template>
-        </section>
+          </section>
+          </ElTabPane>
+          <ElTabPane name="payments" :label="t('paymentHistory')">
+            <SubscriptionRecords v-if="showPayments" kind="payments" :account="account" :payment-order-href="paymentOrderHref" />
+          </ElTabPane>
+        </ElTabs>
 
         <template v-if="currentOrder && ['checkout', 'payment', 'order'].includes(view)">
           <div v-if="view !== 'order'" class="bc-page-head">
@@ -1494,7 +1534,7 @@ function confirmModal() {
             </section>
           </div>
           <template v-else-if="view === 'order'">
-            <div class="bc-order-drawer-backdrop" aria-hidden="true" @click="go('home')" />
+            <div class="bc-order-drawer-backdrop" aria-hidden="true" @click="go(route.fromPayments ? 'payments' : 'billing')" />
             <aside class="bc-order-drawer" aria-labelledby="order-drawer-title" aria-modal="true" role="dialog">
               <header class="bc-order-drawer-header">
                 <div>
@@ -1502,7 +1542,7 @@ function confirmModal() {
                   <h2 id="order-drawer-title">{{ orderTitle(currentOrder) }}</h2>
                   <p>{{ currentOrder.id }}</p>
                 </div>
-                <button type="button" class="btn icon-only" :aria-label="t('close')" @click="go('home')">×</button>
+                <button type="button" class="btn icon-only" :aria-label="t('close')" @click="go(route.fromPayments ? 'payments' : 'billing')">×</button>
               </header>
               <div class="bc-order-drawer-content">
                 <div class="bc-order-drawer-status-row">
