@@ -42,6 +42,7 @@ export type StorageRepository = {
   maintenance_schedule?: Array<{ target: string, timezone: string, next_full_due_at: string | null, next_reconcile_due_at: string | null }>
   id: number
   organization_id: number
+  owner_display_name?: string | null
   name: string
   repo_type: StorageRepositoryType | string
   status: StorageRepositoryStatus | string
@@ -240,6 +241,9 @@ export type StorageRepositoryBindingPreflight = {
 }
 
 export type StorageRepositoryListParams = {
+  backup_target_selection?: 'new' | 'edit'
+  backup_config_ids?: string
+  backup_source_ids?: string
   origin?: 'direct'
   repo_type?: StorageRepositoryType
   status?: StorageRepositoryStatus

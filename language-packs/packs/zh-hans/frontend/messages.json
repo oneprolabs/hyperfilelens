@@ -2123,6 +2123,10 @@
       "unregisterStrictOfflineNamed": "Agent“{name}”离线。严格清理要求远程卸载 Agent。",
       "targetPickerUnknown": "未知",
       "targetPickerDetails": "仓库详情",
+      "targetPersonalPickerDetails": "仓库详情",
+      "targetPersonalPickerResults": "{n} 个仓库 | {n} 个仓库",
+      "targetPersonalPickerChoose": "选择仓库",
+      "targetPersonalPickerUse": "使用此仓库",
       "targetPickerResults": "{n} 个仓库",
       "targetPickerSelectionHidden": "已选仓库不在当前筛选结果中。",
       "targetPickerLocate": "定位已选",
@@ -10843,7 +10847,12 @@
       "failedTitle": "备份存储准备失败",
       "readyTitle": "备份存储已就绪",
       "readySummary": "您的备份存储已可使用。",
-      "adminSummary": "请在托管存储中检查备份仓库“{name}”。"
+      "adminSummary": "请在托管存储中检查备份仓库“{name}”。",
+      "sourcePreparing": "所选备份源的备份存储正在准备中，请稍后重试。",
+      "sourceFailed": "所选备份源的备份存储准备失败，请联系组织管理员。",
+      "sourceMissing": "所选备份源没有可用的备份存储，请联系组织管理员。",
+      "sourceUnavailable": "所选备份源的备份存储当前不可用，请联系组织管理员。",
+      "sourceLoadFailed": "无法检查所选备份源的备份存储状态，请重试。"
     },
     "initialization": {
       "title": "初始化",

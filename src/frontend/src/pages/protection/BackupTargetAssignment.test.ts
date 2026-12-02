@@ -33,7 +33,7 @@ const dialogStart = source.lastIndexOf('<el-dialog', source.indexOf('class="targ
 const dialog = source.slice(dialogStart, source.indexOf('</el-dialog>', dialogStart) + '</el-dialog>'.length)
 
 type Target = TargetRepositoryItem & { s3ExternalEndpoint?: string; s3InternalEndpoint?: string; crossProxyReady?: boolean }
-type Group = { key: string; sourceId: string; sourceType: 'host' | 'nas'; platform: string }
+type Group = { key: string; sourceId: string; sourceType: 'host' | 'nas'; platform: string; backupConfigId?: number }
 const groups: Group[] = [
   { key: 'a', sourceId: 'agent:1', sourceType: 'host', platform: 'linux' },
   { key: 'b', sourceId: 'nas:2', sourceType: 'nas', platform: 'linux' },
@@ -49,7 +49,7 @@ const repositories: Target[] = [
 const wrappers: ReturnType<typeof mount>[] = []
 afterEach(() => wrappers.splice(0).forEach((wrapper) => wrapper.unmount()))
 
-function render() {
+function render(personal = false) {
   const i18n = createI18n({ legacy: false, locale: 'en', messages: { en } })
   const state = {
     computed,
@@ -58,8 +58,15 @@ function render() {
     backupTargetIncompatibilityReasonForSources,
     t: i18n.global.t,
     ElMessage: { warning: vi.fn(), success: vi.fn() },
+    personalRepositoryPresentation: ref(personal),
+    hidePersonalRepositoryTypeFilters: ref(personal),
+    personalTargetChoiceIds: ref(new Set<string>()),
+    personalDefaultTargets: ref<Record<string, Target>>({}),
+    personalTargetTouchedGroups: new Set<string>(),
+    isEditMode: ref(false),
+    editConfigs: ref<{ id: number; repository_id: string }[]>([]),
     realTargets: ref<Target[]>(repositories.map((target) => ({ ...target }))),
-    wizardSourceGroups: ref(groups.map((group) => ({ ...group }))),
+    wizardSourceGroups: ref<Group[]>(groups.map((group) => ({ ...group }))),
     realSourceById: ref(new Map(groups.map((group) => [group.sourceId, { platform: group.platform, boundNodeId: 22 }]))),
     targetAssignmentCheckedGroupKeys: ref(['a', 'b']),
     targetAssignDialogMode: ref<'single' | 'batch'>('batch'),
@@ -73,7 +80,7 @@ function render() {
     nasTargetModes: reactive<Record<string, string>>({}),
     targetsRefreshing: ref(false),
     targetSearch: ref(''),
-    visibleTargetIds: undefined,
+    visibleTargetIds: ref<string[] | undefined>(undefined),
     targetHasMore: false,
     onTargetSearch: vi.fn(),
     refreshWizardTargets: vi.fn(async () => {}),
@@ -158,6 +165,7 @@ describe('backup target assignment dialog integration', () => {
     await cancel().trigger('click')
     expect(state.sourceTargetMap.value).toEqual({ a: 'legacy', b: 'legacy', c: 'legacy' })
     expect(state.sourceEndpointTypeMap.value).toEqual({ a: 'external', b: 'external', c: 'external' })
+    expect(state.personalTargetTouchedGroups.size).toBe(0)
     await actions.openBatchTargetDialog()
     await flushPromises()
     expect(state.batchTargetPicker.targetId).toBe('')
@@ -206,5 +214,126 @@ describe('backup target assignment dialog integration', () => {
     await confirm().trigger('click')
     expect(state.sourceTargetMap.value).toEqual({ a: 'dual', b: 'legacy', c: 'legacy' })
     expect(state.sourceEndpointTypeMap.value).toEqual({ a: 'external', b: 'external', c: 'external' })
+  })
+
+  it('offers only authorized Personal choices, not other repositories retained in the display cache', async () => {
+    const { wrapper, state, actions, confirm } = render(true)
+    state.personalTargetChoiceIds.value = new Set(['dual'])
+    state.sourceTargetMap.value = { a: '', b: '', c: 'legacy' }
+    await actions.openBatchTargetDialog()
+    await flushPromises()
+    expect(wrapper.find('.target-repository-picker__filters').exists()).toBe(false)
+    expect(wrapper.find('input[value="legacy"]').exists()).toBe(false)
+    expect(wrapper.find('input[value="disk"]').exists()).toBe(false)
+    await wrapper.get('input[value="dual"]').setValue(true)
+    expect(confirm().attributes('disabled')).toBeDefined()
+    await wrapper.get('input[value="external"]').setValue(true)
+    expect(confirm().attributes('disabled')).toBeUndefined()
+    // Revocation must also invalidate a choice already shown in the dialog.
+    state.personalTargetChoiceIds.value = new Set()
+    await flushPromises()
+    expect(confirm().attributes('disabled')).toBeDefined()
+    expect(state.personalTargetTouchedGroups.size).toBe(0)
+    state.personalTargetChoiceIds.value = new Set(['dual'])
+    await flushPromises()
+    expect(confirm().attributes('disabled')).toBeUndefined()
+    await confirm().trigger('click')
+    expect(state.sourceTargetMap.value).toEqual({ a: 'dual', b: 'dual', c: 'legacy' })
+    expect(state.sourceEndpointTypeMap.value).toEqual({ a: 'external', b: 'external', c: 'external' })
+    expect(state.personalTargetTouchedGroups).toEqual(new Set(['a', 'b']))
+  })
+
+  it('keeps the resolved Personal default selectable even outside the fetched list', async () => {
+    const { wrapper, state, actions, confirm } = render(true)
+    state.personalDefaultTargets.value = {
+      'agent:1': state.realTargets.value.find(target => target.id === 'legacy')!,
+    }
+    state.sourceTargetMap.value = { a: 'legacy', b: '', c: '' }
+    state.visibleTargetIds.value = []
+    await actions.openSingleTargetDialog(groups[0]!)
+    await flushPromises()
+    expect(wrapper.findAll('input[type="radio"]')).toHaveLength(0)
+    expect(wrapper.find('.target-repository-picker__notice--unavailable').exists()).toBe(false)
+    expect(wrapper.get('.target-repository-picker__detail').text()).toContain('Existing target')
+    expect(confirm().attributes('disabled')).toBeUndefined()
+    await confirm().trigger('click')
+    expect(state.sourceTargetMap.value).toEqual({ a: 'legacy', b: '', c: '' })
+    expect(state.personalTargetTouchedGroups).toEqual(new Set(['a']))
+  })
+
+  it('does not promote per-source Personal defaults into a shared batch choice', async () => {
+    const { wrapper, state, actions, cancel, confirm } = render(true)
+    state.personalDefaultTargets.value = {
+      'agent:1': state.realTargets.value.find(target => target.id === 'legacy')!,
+      'nas:2': state.realTargets.value.find(target => target.id === 'dual')!,
+    }
+    state.sourceTargetMap.value = { a: 'legacy', b: 'dual', c: '' }
+    await actions.openBatchTargetDialog()
+    await flushPromises()
+    expect(wrapper.findAll('input[type="radio"]')).toHaveLength(0)
+    expect(confirm().attributes('disabled')).toBeDefined()
+    await cancel().trigger('click')
+    expect(state.sourceTargetMap.value).toEqual({ a: 'legacy', b: 'dual', c: '' })
+    await actions.openSingleTargetDialog(groups[0]!)
+    await flushPromises()
+    expect(wrapper.find('input[value="legacy"]').exists()).toBe(true)
+    expect(wrapper.find('input[value="dual"]').exists()).toBe(false)
+    expect(confirm().attributes('disabled')).toBeUndefined()
+  })
+
+  it('preserves a saved Personal legacy binding and discards a cancelled replacement', async () => {
+    const { wrapper, state, actions, cancel, confirm } = render(true)
+    const group = { ...groups[0]!, backupConfigId: 101 }
+    state.wizardSourceGroups.value[0] = group
+    state.isEditMode.value = true
+    state.editConfigs.value = [{ id: 101, repository_id: 'legacy' }]
+    state.personalTargetChoiceIds.value = new Set(['dual'])
+    await actions.openSingleTargetDialog(group)
+    await flushPromises()
+    expect(wrapper.find('input[value="legacy"]').exists()).toBe(true)
+    expect(wrapper.find('input[value="disk"]').exists()).toBe(false)
+    expect(confirm().attributes('disabled')).toBeUndefined()
+    await wrapper.get('input[value="dual"]').setValue(true)
+    await wrapper.get('input[value="internal"]').setValue(true)
+    await cancel().trigger('click')
+    expect(state.sourceTargetMap.value.a).toBe('legacy')
+    expect(state.sourceEndpointTypeMap.value.a).toBe('external')
+    expect(state.personalTargetTouchedGroups.size).toBe(0)
+    await actions.openSingleTargetDialog(group)
+    await flushPromises()
+    expect(state.batchTargetPicker.targetId).toBe('legacy')
+    expect(confirm().attributes('disabled')).toBeUndefined()
+    await confirm().trigger('click')
+    expect(state.sourceTargetMap.value).toEqual({ a: 'legacy', b: 'legacy', c: 'legacy' })
+    expect(state.personalTargetTouchedGroups).toEqual(new Set(['a']))
+  })
+
+  it('offers a legacy Personal batch target only when it is already saved on every checked configuration', async () => {
+    const { wrapper, state, actions, cancel, confirm } = render(true)
+    state.isEditMode.value = true
+    state.wizardSourceGroups.value = groups.map((group, index) => ({ ...group, backupConfigId: 101 + index }))
+    state.editConfigs.value = [
+      { id: 101, repository_id: 'legacy' }, { id: 102, repository_id: 'dual' },
+      { id: 103, repository_id: 'disk' },
+    ]
+    state.sourceTargetMap.value = { a: 'legacy', b: 'dual', c: 'disk' }
+    await actions.openBatchTargetDialog()
+    await flushPromises()
+    expect(wrapper.findAll('input[type="radio"]')).toHaveLength(0)
+    expect(confirm().attributes('disabled')).toBeDefined()
+    await cancel().trigger('click')
+    expect(state.sourceTargetMap.value).toEqual({ a: 'legacy', b: 'dual', c: 'disk' })
+    expect(state.personalTargetTouchedGroups.size).toBe(0)
+    state.editConfigs.value[1]!.repository_id = 'legacy'
+    state.sourceTargetMap.value.b = 'legacy'
+    await actions.openBatchTargetDialog()
+    await flushPromises()
+    expect(wrapper.find('input[value="dual"]').exists()).toBe(false)
+    expect(wrapper.find('input[value="disk"]').exists()).toBe(false)
+    await wrapper.get('input[value="legacy"]').setValue(true)
+    expect(confirm().attributes('disabled')).toBeUndefined()
+    await confirm().trigger('click')
+    expect(state.sourceTargetMap.value).toEqual({ a: 'legacy', b: 'legacy', c: 'disk' })
+    expect(state.personalTargetTouchedGroups).toEqual(new Set(['a', 'b']))
   })
 })

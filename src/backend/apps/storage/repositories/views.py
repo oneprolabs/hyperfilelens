@@ -15,6 +15,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.iam.resource_api import GovernedResourceMixin
+from apps.iam.backup_repository_selection import filter_backup_repository_choices
 from apps.iam.permissions_org import (
     IsOrgOperator,
     IsOrgStaffReader,
@@ -611,9 +612,10 @@ class _RepositoryViewSetBase(viewsets.ModelViewSet):
                 ~Q(status=Repository.Status.REMOVED)
                 | Q(location_claims__state="residual")
             ).distinct()
-        return filter_resource_queryset(
+        queryset = filter_resource_queryset(
             self.request, queryset, "repository", action=self._resource_action(),
         )
+        return filter_backup_repository_choices(self.request, queryset) if self.action == "list" else queryset
 
     def get_serializer_class(self):
         if self.action in {"create", "update", "partial_update"}:

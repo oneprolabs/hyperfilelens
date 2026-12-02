@@ -2123,6 +2123,10 @@
       "unregisterStrictOfflineNamed": "El Agent «{name}» está desconectado. La limpieza estricta requiere la desinstalación remota.",
       "targetPickerUnknown": "Desconocido",
       "targetPickerDetails": "Detalles del repositorio",
+      "targetPersonalPickerDetails": "Detalles del repositorio",
+      "targetPersonalPickerResults": "{n} repositorio | {n} repositorios",
+      "targetPersonalPickerChoose": "Seleccionar un repositorio",
+      "targetPersonalPickerUse": "Usar este repositorio",
       "targetPickerResults": "{n} repositorios",
       "targetPickerSelectionHidden": "El repositorio seleccionado no aparece con los filtros actuales.",
       "targetPickerLocate": "Mostrar seleccionado",
@@ -10843,7 +10847,12 @@
       "failedTitle": "Error al preparar el almacenamiento de copias de seguridad",
       "readyTitle": "Almacenamiento de copias de seguridad listo",
       "readySummary": "Su almacenamiento de copias de seguridad está listo para usar.",
-      "adminSummary": "Revise el repositorio de copias de seguridad \"{name}\" en Almacenamiento administrado."
+      "adminSummary": "Revise el repositorio de copias de seguridad \"{name}\" en Almacenamiento administrado.",
+      "sourcePreparing": "Se está preparando el almacenamiento de copia de seguridad de uno de los orígenes seleccionados. Vuelve a intentarlo en breve.",
+      "sourceFailed": "No se pudo preparar el almacenamiento de copia de seguridad de uno de los orígenes seleccionados. Ponte en contacto con el administrador de tu organización.",
+      "sourceMissing": "Uno de los orígenes seleccionados no tiene almacenamiento de copia de seguridad disponible. Ponte en contacto con el administrador de tu organización.",
+      "sourceUnavailable": "El almacenamiento de copia de seguridad de uno de los orígenes seleccionados no está disponible en este momento. Ponte en contacto con el administrador de tu organización.",
+      "sourceLoadFailed": "No se pudo comprobar el almacenamiento de copia de seguridad de los orígenes seleccionados. Vuelve a intentarlo."
     },
     "initialization": {
       "title": "Inicialización",

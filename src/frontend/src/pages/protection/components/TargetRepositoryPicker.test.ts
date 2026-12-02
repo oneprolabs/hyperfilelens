@@ -23,6 +23,40 @@ function render(modelValue = '', attachTo?: HTMLElement) {
 }
 
 describe('TargetRepositoryPicker', () => {
+  it('simplifies Personal presentation without changing the selection contract', async () => {
+    const wrapper = render()
+    await wrapper.setProps({
+      personalPresentation: true, hideTypeFilters: true,
+      targets: [{ ...targets[0]!, name: 'Misleading repository name', ownerDisplayName: 'Actual Owner', usedBytes: 2044723 }],
+    })
+    expect(wrapper.find('.target-repository-picker__filters').exists()).toBe(false)
+    expect(wrapper.get('.target-repository-picker__results-heading').text()).toBe('1 repository')
+    expect(wrapper.get('.target-repository-picker__owner').text()).toBe('Owner: Actual Owner')
+    expect(wrapper.find('.target-repository-picker__location').exists()).toBe(false)
+    expect(wrapper.get('.target-repository-picker__detail').text()).toContain('Select a Repository')
+    expect(wrapper.text()).not.toContain('Choose a repository from the list')
+    await wrapper.get('input[value="s3"]').setValue(true)
+    expect(wrapper.emitted('update:modelValue')).toEqual([['s3']])
+    await wrapper.setProps({ modelValue: 's3' })
+    const detail = wrapper.get('.target-repository-picker__detail')
+    expect(detail.text()).toContain('Repository Details')
+    expect(detail.text()).toContain('Actual Owner')
+    expect(detail.text()).toContain(targets[0]!.location)
+    expect(detail.text()).not.toContain('No configured limit')
+    expect(wrapper.find('.endpoint-options').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('uses plural counts and does not infer missing owners from names', async () => {
+    const wrapper = render()
+    await wrapper.setProps({ personalPresentation: true })
+    expect(wrapper.get('.target-repository-picker__results-heading').text()).toBe('4 repositories')
+    expect(wrapper.get('.target-repository-picker__owner').text()).toBe('Owner: —')
+    // Capability visibility is separate from Personal formatting.
+    expect(wrapper.find('.target-repository-picker__filters').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('groups type, protocol and complete location into the secondary line', () => {
     const wrapper = render()
     const rows = wrapper.findAll('.target-repository-picker__row')

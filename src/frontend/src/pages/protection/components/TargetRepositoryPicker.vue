@@ -12,6 +12,7 @@ export type TargetRepositoryHealth = 'online' | 'offline' | 'unverified' | strin
 export type TargetRepositoryItem = {
   id: string
   name: string
+  ownerDisplayName?: string | null
   location: string
   repoType: string
   status?: TargetRepositoryStatus
@@ -28,6 +29,7 @@ export type TargetRepositoryItem = {
   nasSharePath?: string | null
   proxyNodeDir?: string | null
   usedBytes?: number
+  usageKnown?: boolean
   capacityBytes?: number
   storageTotalBytes?: number
   storageUsedBytes?: number
@@ -51,12 +53,16 @@ const props = withDefaults(defineProps<{
   refreshable?: boolean
   refreshing?: boolean
   refreshTitle?: string
+  personalPresentation?: boolean
+  hideTypeFilters?: boolean
 }>(), {
   nasMode: 'per_directory_repo',
   selectedTarget: null,
   refreshable: false,
   refreshing: false,
   refreshTitle: '',
+  personalPresentation: false,
+  hideTypeFilters: false,
 })
 
 const emit = defineEmits<{
@@ -171,7 +177,10 @@ async function locateSelection() {
 </script>
 
 <template>
-  <div class="target-repository-picker">
+  <div
+    class="target-repository-picker"
+    :class="{ 'target-repository-picker--personal': personalPresentation }"
+  >
     <div class="target-repository-picker__toolbar">
       <ElInput
         v-model="localSearch"
@@ -198,6 +207,7 @@ async function locateSelection() {
       </ElButton>
     </div>
     <div
+      v-if="!hideTypeFilters"
       class="target-repository-picker__filters"
       role="group"
       :aria-label="repoTypePlaceholder"
@@ -249,7 +259,9 @@ async function locateSelection() {
           class="target-repository-picker__results-heading"
           aria-live="polite"
         >
-          {{ t('protection.backupsPage.targetPickerResults', { n: filteredTargets.length }) }}
+          {{ personalPresentation
+            ? t('protection.backupsPage.targetPersonalPickerResults', { n: filteredTargets.length }, filteredTargets.length)
+            : t('protection.backupsPage.targetPickerResults', { n: filteredTargets.length }) }}
         </div>
         <div
           role="group"
@@ -283,7 +295,11 @@ async function locateSelection() {
                     <span aria-hidden="true" />{{ healthLabel(target) }}
                   </span>
                 </span>
-                <span class="target-repository-picker__meta">
+                <span
+                  v-if="personalPresentation"
+                  class="target-repository-picker__owner"
+                >{{ t('settings.resourcesPage.owner') }}: {{ target.ownerDisplayName || '—' }}</span>
+                <span v-else class="target-repository-picker__meta">
                   <span class="target-repository-picker__type">
                     {{ typeLabel(target.repoType) }}<template v-if="target.nasProtocol"> · {{ target.nasProtocol.toUpperCase() }}</template>
                   </span>
@@ -333,10 +349,12 @@ async function locateSelection() {
             v-if="inspected && inspectingSelection"
             :size="16"
           />
-          {{ t(`protection.backupsPage.${inspected && inspectingSelection ? 'targetRepositorySelectedLabel' : 'targetPickerDetails'}`) }}
+          {{ personalPresentation
+            ? t('protection.backupsPage.targetPersonalPickerDetails')
+            : t(`protection.backupsPage.${inspected && inspectingSelection ? 'targetRepositorySelectedLabel' : 'targetPickerDetails'}`) }}
         </div>
         <template v-if="inspected">
-          <TargetRepositoryDetailCard :target="inspected" />
+          <TargetRepositoryDetailCard :target="inspected" :personal-presentation="personalPresentation" />
           <slot
             v-if="inspectingSelection && !selectionUnavailable"
             name="selection-options"
@@ -358,8 +376,8 @@ async function locateSelection() {
             :size="32"
             aria-hidden="true"
           />
-          <strong>{{ t('protection.backupsPage.targetPickerChoose') }}</strong>
-          <span>{{ t('protection.backupsPage.targetPickerChooseHint') }}</span>
+          <strong>{{ t(`protection.backupsPage.${personalPresentation ? 'targetPersonalPickerChoose' : 'targetPickerChoose'}`) }}</strong>
+          <span v-if="!personalPresentation">{{ t('protection.backupsPage.targetPickerChooseHint') }}</span>
         </div>
       </aside>
     </div>
@@ -517,6 +535,39 @@ async function locateSelection() {
   font-size: 14px;
   font-weight: 600;
   line-height: 20px;
+}
+
+.target-repository-picker--personal .target-repository-picker__name,
+.target-repository-picker__owner {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.target-repository-picker--personal .target-repository-picker__row-content {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.target-repository-picker--personal .target-repository-picker__row-heading {
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
+.target-repository-picker--personal .target-repository-picker__summary {
+  flex-wrap: nowrap;
+}
+
+.target-repository-picker--personal .target-repository-picker__summary span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.target-repository-picker__owner {
+  min-width: 0;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .target-repository-picker__health {

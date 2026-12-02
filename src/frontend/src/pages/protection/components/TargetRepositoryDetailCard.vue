@@ -7,8 +7,10 @@ import type { TargetRepositoryHealth, TargetRepositoryItem } from './TargetRepos
 const props = withDefaults(defineProps<{
   target: TargetRepositoryItem
   hideCapacity?: boolean
+  personalPresentation?: boolean
 }>(), {
   hideCapacity: false,
+  personalPresentation: false,
 })
 
 const { n, t } = useI18n()
@@ -89,7 +91,10 @@ const unverifiedReason = computed(() =>
 </script>
 
 <template>
-  <div class="target-repository-detail">
+  <div
+    class="target-repository-detail"
+    :class="{ 'target-repository-detail--personal': personalPresentation }"
+  >
     <div class="target-repository-detail__head">
       <div class="target-repository-detail__title">
         {{ target.name }}
@@ -135,7 +140,16 @@ const unverifiedReason = computed(() =>
     </ElAlert>
 
     <div class="target-repository-detail__sections">
-      <section class="target-repository-detail__section target-repository-detail__section--line">
+      <section
+        v-if="personalPresentation"
+        class="target-repository-detail__section target-repository-detail__section--line"
+      >
+        <span class="target-repository-detail__section-title">{{ t('settings.resourcesPage.owner') }}</span>
+        <span class="target-repository-detail__value">{{ target.ownerDisplayName || '—' }}</span>
+      </section>
+      <section
+        class="target-repository-detail__section target-repository-detail__section--line"
+      >
         <span class="target-repository-detail__section-title">{{ t('protection.backupsPage.targetDetailHealth') }}</span>
         <span class="target-repository-detail__tag-row">
           <el-tag
@@ -171,7 +185,7 @@ const unverifiedReason = computed(() =>
         <span>{{ unverifiedReason }}</span>
       </div>
 
-      <section class="target-repository-detail__section target-repository-detail__section--line">
+      <section v-if="!personalPresentation" class="target-repository-detail__section target-repository-detail__section--line">
         <span class="target-repository-detail__section-title">{{ t('protection.backupsPage.targetDetailLocation') }}</span>
         <span class="target-repository-detail__value target-repository-detail__value--mono">
           {{ locationForTarget(target) }}
@@ -201,8 +215,11 @@ const unverifiedReason = computed(() =>
         v-if="!props.hideCapacity"
         class="target-repository-detail__section target-repository-detail__section--line"
       >
-        <span class="target-repository-detail__section-title">{{ t('protection.backupsPage.targetDetailRepositoryUsage') }}:</span>
-        <span class="target-repository-detail__value">
+        <span class="target-repository-detail__section-title">{{ t('protection.backupsPage.targetDetailRepositoryUsage') }}<template v-if="!personalPresentation">:</template></span>
+        <span v-if="personalPresentation" class="target-repository-detail__value">
+          {{ formatBytes(target.usageKnown === false ? undefined : target.usedBytes) }}
+        </span>
+        <span v-else class="target-repository-detail__value">
           {{ formatBytes(target.usedBytes) }} {{ t('protection.backupsPage.targetUsed') }} ·
           {{ target.capacityBytes ? t('protection.backupsPage.targetLimitValue', { limit: formatBytes(target.capacityBytes) }) : t('protection.backupsPage.targetNoConfiguredLimit') }}
           <span
@@ -215,7 +232,7 @@ const unverifiedReason = computed(() =>
       </section>
 
       <section
-        v-if="!props.hideCapacity && target.storageTotalBytes"
+        v-if="!personalPresentation && !props.hideCapacity && target.storageTotalBytes"
         class="target-repository-detail__section target-repository-detail__section--line"
       >
         <span class="target-repository-detail__section-title">{{ t('protection.backupsPage.targetDetailBackingStorage') }}:</span>
@@ -224,6 +241,15 @@ const unverifiedReason = computed(() =>
             available: formatBytes(target.storageAvailableBytes),
             total: formatBytes(target.storageTotalBytes),
           }) }}
+        </span>
+      </section>
+      <section
+        v-if="personalPresentation"
+        class="target-repository-detail__section target-repository-detail__section--line target-repository-detail__section--location"
+      >
+        <span class="target-repository-detail__section-title">{{ t('protection.backupsPage.targetDetailLocation') }}</span>
+        <span class="target-repository-detail__value target-repository-detail__value--mono">
+          {{ locationForTarget(target) }}
         </span>
       </section>
     </div>
@@ -318,6 +344,31 @@ const unverifiedReason = computed(() =>
   display: grid;
   min-width: 0;
   gap: 12px;
+}
+
+.target-repository-detail--personal {
+  container-type: inline-size;
+}
+
+.target-repository-detail--personal .target-repository-detail__section--line {
+  grid-template-columns: 140px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 12px;
+}
+
+.target-repository-detail--personal .target-repository-detail__section-title {
+  white-space: nowrap;
+}
+
+.target-repository-detail--personal .target-repository-detail__section--location {
+  align-items: start;
+}
+
+@container (max-width: 300px) {
+  .target-repository-detail--personal .target-repository-detail__section--line {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 4px;
+  }
 }
 
 .target-repository-detail__section {

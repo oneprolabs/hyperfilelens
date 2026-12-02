@@ -678,6 +678,12 @@ describe('New Chat Public Data Gateway warning', () => {
     wrapper.unmount()
   })
 
+  it('keeps available-after-creation in one summary column and retains the mobile layout', () => {
+    expect(componentSource).not.toMatch(/\.new-chat-selection-summary__after\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/)
+    expect(componentSource).toContain('grid-template-columns: repeat(2, minmax(0, 1fr))')
+    expect(componentSource).toContain('.new-chat-selection-summary dl { grid-template-columns: 1fr; }')
+  })
+
   it.each(['standard', 'personal'] as const)('shows actor capacity in %s organizations', async mode => {
     currentUser.value!.access_profile!.organization_mode = mode
     const wrapper = await mountNewChat({
@@ -696,7 +702,8 @@ describe('New Chat Public Data Gateway warning', () => {
       expect(summary.text()).not.toContain('Organization Usage')
       expect(summary.text()).not.toContain('Unlimited')
       expect(summary.get('.new-chat-selection-summary__after').text()).toContain('3.00 KB')
-      expect(summary.text()).toContain('estimated')
+      expect(summary.find('.new-chat-selection-summary__hint').exists()).toBe(false)
+      expect(summary.text()).not.toContain(en.insight.copilot.capacityEstimateHint)
     } finally {
       wrapper.unmount()
     }

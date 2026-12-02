@@ -190,8 +190,9 @@ def record_resource_owner(
     resource_type: str,
     resource_id: Any,
     owner_id: int | None,
+    created_by_id: int | None = None,
 ) -> None:
-    """Forward Host resource ownership to EE when the extension is active."""
+    """Forward ownership and an optional trusted creator identity to EE."""
     provider = get_authz_provider()
     if provider is None:
         return
@@ -207,6 +208,7 @@ def record_resource_owner(
             source_id=resource_id,
         ),
         owner_id=owner_id,
+        **({"created_by_id": created_by_id} if created_by_id is not None else {}),
     )
 
 
