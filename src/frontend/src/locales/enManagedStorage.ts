@@ -11,6 +11,11 @@ export const enManagedStorage = {
     unavailable: 'Your backup storage is currently unavailable. Contact your organization administrator for assistance.',
     ready: 'Your backup storage is ready. Refresh the repository list to continue.',
     loadFailed: 'Unable to check your backup storage status. Please try again.',
+    sourcePreparing: 'Backup storage for a selected source is being prepared. Please try again shortly.',
+    sourceFailed: 'Backup storage for a selected source could not be prepared. Contact your organization administrator for assistance.',
+    sourceMissing: 'A selected source has no available backup storage. Contact your organization administrator for assistance.',
+    sourceUnavailable: 'Backup storage for a selected source is currently unavailable. Contact your organization administrator for assistance.',
+    sourceLoadFailed: 'Unable to check backup storage for the selected sources. Please try again.',
   },
   initialization: {
     title: 'Initialization',

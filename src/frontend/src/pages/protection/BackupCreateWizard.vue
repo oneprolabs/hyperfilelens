@@ -63,7 +63,8 @@ import { apiErrorMessage, apiErrorMessageI18n, isAbortError } from '../../lib/ap
 import { normalizeThrownError } from '../../lib/errors'
 import { backupPathAccessSummaryKey } from '../../lib/backupPathAccessError'
 import { createSourcePathRequests, SOURCE_PATH_WAIT_SECONDS } from '../../lib/sourcePathRequests'
-import { getEffectiveOrgKey } from '../../composables/useAuth'
+import { currentUser, getEffectiveOrgKey } from '../../composables/useAuth'
+import { organizationCapabilityAvailable } from '../../lib/organizationCapabilities'
 import { openErrorDetails } from '../../lib/errors/details'
 import { notifyError, notifySuccess } from '../../lib/notify'
 import { logger } from '../../lib/logger'
@@ -130,6 +131,7 @@ import {
   getStorageRepository,
   listStorageRepositories,
   type StorageRepository,
+  type StorageRepositoryListParams,
   type StorageRepositoryType,
 } from '../../lib/storageRepositoryApi'
 import { useDebouncedAction } from '../../composables/useDebouncedAction'
@@ -286,6 +288,8 @@ type RealSourceRow = {
 type WizardTarget = {
   id: string
   name: string
+  ownerDisplayName?: string | null
+  usageKnown?: boolean
   location: string
   repoType: string
   status?: 'online' | 'warning' | 'offline'
@@ -396,6 +400,8 @@ function mapRepository(repo: StorageRepository): WizardTarget {
   return {
     id: String(repo.id),
     name: repo.name,
+    ownerDisplayName: repo.owner_display_name,
+    usageKnown: repo.estimated_usage_bytes != null,
     location: location || bucket || repo.bind_node_display_name || repo.repo_type,
     repoType: String(repo.repo_type || '').toUpperCase(),
     status: repo.health === 'offline' || repo.status === 'create_failed' ? 'offline' : repo.health === 'online' ? 'online' : 'warning',
@@ -3149,6 +3155,120 @@ watch(restoreTargetCatalog.allRecords, (records) => {
   realSourceById.value = next
 }, { flush: 'sync' })
 
+// Prefill is a convenience for new Personal Edition configurations only.
+// Resolve identity on the server, never from a filtered/paginated target list.
+const personalDefaultTargets = ref<Record<string, WizardTarget>>({})
+const personalTargetChoiceIds = ref(new Set<string>())
+let personalTargetChoiceContext = ''
+const personalRepositoryPresentation = computed(() => __HFL_EXTENSIONS_FRONTEND__
+  && currentUser.value?.access_profile?.organization_mode === 'personal')
+const hidePersonalRepositoryTypeFilters = computed(() => personalRepositoryPresentation.value
+  && !(['object_storage', 'target_nas', 'local_disks'] as const).some(capability =>
+    organizationCapabilityAvailable(currentUser.value?.access_profile, capability)))
+const personalTargetTouchedGroups = new Set<string>()
+const canPrefillPersonalTarget = computed(() =>
+  __HFL_EXTENSIONS_FRONTEND__
+  && currentUser.value?.access_profile?.organization_mode === 'personal'
+  && createOpen.value && createStep.value === 2
+  && createPhase.value === 'form' && !hasEditRequest.value,
+)
+
+function prefillPersonalTarget() {
+  if (!canPrefillPersonalTarget.value) return
+  const next = { ...sourceTargetMap.value }
+  const endpoints = { ...sourceEndpointTypeMap.value }
+  let changed = false
+  for (const group of wizardSourceGroups.value) {
+    const target = personalDefaultTargets.value[group.sourceId]
+    if (!target || !isSelectableTarget(target) || targetHasDistinctEndpoints(target)) continue
+    if (next[group.key] || personalTargetTouchedGroups.has(group.key)
+      || targetIncompatibilityReasonForGroup(target, group) !== null) continue
+    next[group.key] = target.id
+    endpoints[group.key] = 'external'
+    personalTargetTouchedGroups.add(group.key)
+    changed = true
+  }
+  if (changed) {
+    sourceTargetMap.value = next
+    sourceEndpointTypeMap.value = endpoints
+  }
+}
+
+async function loadPersonalDefaultTargets(ids: Record<string, number>) {
+  targetRequests.abortScope('personal-default-target')
+  personalDefaultTargets.value = {}
+  if (!canPrefillPersonalTarget.value || !Object.keys(ids).length) return
+  const org = getEffectiveOrgKey()
+  const actor = currentUser.value?.id
+  const sources = JSON.stringify(wizardSourceGroups.value.map(group => group.sourceId).sort())
+  const signal = targetRequests.nextSignal('personal-default-target')
+  try {
+    const repositories = await Promise.all([...new Set(Object.values(ids))].map(async id => {
+      try {
+        const repository = await getStorageRepository(id, { signal })
+        return repository.id === id ? repository : null
+      } catch {
+        return null
+      }
+    }))
+    if (signal.aborted || org !== getEffectiveOrgKey() || actor !== currentUser.value?.id
+      || !canPrefillPersonalTarget.value
+      || sources !== JSON.stringify(wizardSourceGroups.value.map(group => group.sourceId).sort())) return
+    const cache = new Map(realTargets.value.map((row) => [row.id, row]))
+    const available = new Map<number, WizardTarget>()
+    for (const repository of repositories) {
+      if (!repository) continue
+      const target = mapRepository(repository)
+      if (!isSelectableTarget(target)) continue
+      cache.set(target.id, target)
+      available.set(repository.id, target)
+    }
+    if (!available.size) return
+    realTargets.value = [...cache.values()]
+    personalDefaultTargets.value = Object.fromEntries(Object.entries(ids).flatMap(([source, id]) => {
+      const target = available.get(id)
+      return target ? [[source, target]] : []
+    }))
+    prefillPersonalTarget()
+  } catch {
+    // An optional default must not block the existing manual assignment flow.
+  } finally {
+    targetRequests.releaseSignal('personal-default-target', signal)
+  }
+}
+
+watch(wizardSourceGroups, prefillPersonalTarget)
+watch([canPrefillPersonalTarget, () => getEffectiveOrgKey(), () => currentUser.value?.id], () => {
+  targetRequests.abortScope('personal-default-target')
+  personalDefaultTargets.value = {}
+}, { flush: 'sync' })
+watch([() => getEffectiveOrgKey(), () => currentUser.value?.id], () => {
+  personalTargetTouchedGroups.clear()
+}, { flush: 'sync' })
+
+function wizardTargetSelectionParams(): StorageRepositoryListParams {
+  if (!personalRepositoryPresentation.value) return {}
+  const groups = targetAssignDialogMode.value === 'single'
+    ? [activeTargetAssignGroup.value].filter((group): group is WizardSourceGroup => group != null)
+    : checkedTargetGroups.value
+  if (!isEditMode.value) {
+    const sources = [...new Set((groups.length ? groups : wizardSourceGroups.value)
+      .map(group => group.sourceId))].sort().join(',')
+    return { backup_target_selection: 'new', ...(sources ? { backup_source_ids: sources } : {}) }
+  }
+  const ids = groups.length
+    ? groups.map(group => group.backupConfigId).filter((id): id is number => id != null)
+    : editConfigs.value.map(config => config.id)
+  return {
+    backup_target_selection: 'edit',
+    backup_config_ids: [...new Set(ids)].sort((a, b) => a - b).join(','),
+  }
+}
+
+function personalTargetChoiceKey(org: string | undefined | null, params: StorageRepositoryListParams) {
+  return JSON.stringify([org, currentUser.value?.id, params])
+}
+
 async function refreshWizardTargets(append = false) {
   if (![
     'protection.object_storage_repositories.view',
@@ -3157,17 +3277,29 @@ async function refreshWizardTargets(append = false) {
   ].some((key) => hasTenantPermission(key))) return
   cancelTargetSearch()
   const org = getEffectiveOrgKey()
+  const selectionParams = wizardTargetSelectionParams()
+  const choiceKey = personalTargetChoiceKey(org, selectionParams)
+  if (personalTargetChoiceContext !== choiceKey) {
+    personalTargetChoiceContext = choiceKey
+    personalTargetChoiceIds.value = new Set()
+    targetPage.value = 0
+    targetHasMore.value = false
+    visibleTargetIds.value = []
+  }
   const signal = targetRequests.nextSignal('wizard-targets')
   const page = append ? targetPage.value + 1 : 1
   targetsRefreshing.value = true
   try {
     const result = await listStorageRepositories({
+      ...selectionParams,
       page, page_size: 30,
       search: targetSearch.value.trim() || undefined,
       repo_type: (batchTargetPicker.repoType.toLowerCase() || undefined) as StorageRepositoryType | undefined,
     }, { signal })
-    if (signal.aborted || org !== getEffectiveOrgKey()) return
+    if (signal.aborted || org !== getEffectiveOrgKey()
+      || choiceKey !== personalTargetChoiceKey(getEffectiveOrgKey(), wizardTargetSelectionParams())) return
     const targets = result.results.map(mapRepository)
+    personalTargetChoiceIds.value = new Set([...personalTargetChoiceIds.value, ...targets.map(target => target.id)])
     const cache = new Map(realTargets.value.map((target) => [target.id, target]))
     for (const target of targets) cache.set(target.id, target)
     realTargets.value = [...cache.values()]
@@ -3175,7 +3307,8 @@ async function refreshWizardTargets(append = false) {
     targetPage.value = page
     targetHasMore.value = page * 30 < result.count
   } catch (err) {
-    if (signal.aborted || org !== getEffectiveOrgKey()) return
+    if (signal.aborted || org !== getEffectiveOrgKey()
+      || choiceKey !== personalTargetChoiceKey(getEffectiveOrgKey(), wizardTargetSelectionParams())) return
     ElMessage.error({ message: apiErrorMessage(err, editorFailureText.value), grouping: true })
   } finally {
     targetRequests.releaseSignal('wizard-targets', signal)
@@ -3525,6 +3658,9 @@ function sourceKey(hostId: string, path: string) {
 }
 
 function openCreate() {
+  personalTargetTouchedGroups.clear()
+  personalDefaultTargets.value = {}
+  targetRequests.abortScope('personal-default-target')
   cancelSourcePathRequests()
   const sourceIds = createSourceIds.value
   if (sourceIds.length === 0) {
@@ -4842,10 +4978,18 @@ const activeTargetAssignGroup = computed(() =>
 )
 
 function targetOptionsForBatch() {
-  if (targetAssignDialogMode.value === 'single') {
-    return targetOptionsForGroup(activeTargetAssignGroup.value)
-  }
-  return targetOptionsForCheckedGroups()
+  const options = targetAssignDialogMode.value === 'single'
+    ? targetOptionsForGroup(activeTargetAssignGroup.value)
+    : targetOptionsForCheckedGroups()
+  if (!personalRepositoryPresentation.value) return options
+  const groups = targetAssignDialogMode.value === 'single'
+    ? [activeTargetAssignGroup.value].filter((group): group is WizardSourceGroup => group != null)
+    : checkedTargetGroups.value
+  return options.filter(target => personalTargetChoiceIds.value.has(target.id)
+    || (!isEditMode.value && groups.length > 0
+      && groups.every(group => personalDefaultTargets.value[group.sourceId]?.id === target.id))
+    || (groups.length > 0 && groups.every(group => group.backupConfigId != null
+      && editConfigs.value.some(config => config.id === group.backupConfigId && String(config.repository_id) === target.id))))
 }
 
 function onTargetSearch(value: string) {
@@ -4905,19 +5049,19 @@ function onTargetPickerTargetChange(value: string) {
 async function openBatchTargetDialog() {
   targetSearch.value = ''
   batchTargetPicker.repoType = ''
-  await refreshWizardTargets()
   targetAssignDialogMode.value = 'batch'
   targetAssignActiveGroupKey.value = ''
   resetTargetAssignPicker()
+  await refreshWizardTargets()
   targetAssignDialogOpen.value = true
 }
 
 async function openSingleTargetDialog(group: WizardSourceGroup) {
   targetSearch.value = ''
   batchTargetPicker.repoType = ''
-  await refreshWizardTargets()
   targetAssignDialogMode.value = 'single'
   targetAssignActiveGroupKey.value = group.key
+  await refreshWizardTargets()
   const currentTargetId = sourceTargetMap.value[group.key] || ''
   const currentTarget = getRealTarget(currentTargetId)
   const initialTargetId = isSelectableTarget(currentTarget)
@@ -5593,6 +5737,7 @@ function applyBatchTarget() {
   const next = { ...sourceTargetMap.value }
   const nextEndpointTypes = { ...sourceEndpointTypeMap.value }
   checkedGroups.forEach((group) => {
+    personalTargetTouchedGroups.add(group.key)
     next[group.key] = batchTargetPicker.targetId
     nextEndpointTypes[group.key] = targetHasDistinctEndpoints(target)
       ? batchRepositoryEndpointType.value as RepositoryEndpointType
@@ -5625,6 +5770,7 @@ function applySingleTarget() {
     return
   }
   const next = { ...sourceTargetMap.value, [groupKey]: batchTargetPicker.targetId }
+  personalTargetTouchedGroups.add(groupKey)
   sourceTargetMap.value = next
   sourceEndpointTypeMap.value = {
     ...sourceEndpointTypeMap.value,
@@ -5653,6 +5799,9 @@ function groupHasNasTarget(group: WizardSourceGroup) {
 function targetCapacityLabel(group: WizardSourceGroup) {
   const target = getRealTarget(sourceTargetMap.value[group.key])
   if (!target) return '—'
+  if (personalRepositoryPresentation.value) {
+    return target.usageKnown === false || target.usedBytes == null ? '—' : formatBytes(target.usedBytes)
+  }
   const usage = t('protection.backupsPage.targetRepositoryUsageValue', {
     used: formatBytes(target.usedBytes ?? 0),
     limit: target.capacityBytes
@@ -8052,9 +8201,11 @@ function preserveShallowestPathOrder(paths: string[]) {
             </div>
 
             <PersonalStorageReadiness
+              :source-ids="isEditMode ? undefined : wizardSourceGroups.map(group => group.sourceId)"
               :has-available-target="selectableTargets.length > 0"
               :targets-loading="targetsRefreshing"
               @ready="refreshWizardTargets"
+              @default-repositories="loadPersonalDefaultTargets"
             />
 
             <el-dialog
@@ -8071,6 +8222,8 @@ function preserveShallowestPathOrder(paths: string[]) {
                 class="target-batch-form"
               >
                 <TargetRepositoryPicker
+                  :personal-presentation="personalRepositoryPresentation"
+                  :hide-type-filters="hidePersonalRepositoryTypeFilters"
                   v-model:repo-type="batchTargetPicker.repoType"
                   v-model:nas-mode="batchNasTargetMode"
                   :model-value="batchTargetPicker.targetId"
@@ -8137,7 +8290,7 @@ function preserveShallowestPathOrder(paths: string[]) {
                 >
                   {{ targetAssignDialogMode === 'batch'
                     ? t('protection.backupsPage.targetPickerApplyBatch', { n: checkedTargetGroups.length })
-                    : t('protection.backupsPage.targetPickerUse') }}
+                    : t(`protection.backupsPage.${personalRepositoryPresentation ? 'targetPersonalPickerUse' : 'targetPickerUse'}`) }}
                 </ElButton>
               </template>
             </el-dialog>
@@ -8276,7 +8429,13 @@ function preserveShallowestPathOrder(paths: string[]) {
                                 {{ getRealTarget(sourceTargetMap[group.key])?.name }}
                               </div>
                               <div
-                                v-if="getRealTarget(sourceTargetMap[group.key])?.location"
+                                v-if="personalRepositoryPresentation"
+                                class="wizard-summary-cell__detail"
+                              >
+                                {{ t('settings.resourcesPage.owner') }}: {{ getRealTarget(sourceTargetMap[group.key])?.ownerDisplayName || '—' }}
+                              </div>
+                              <div
+                                v-else-if="getRealTarget(sourceTargetMap[group.key])?.location"
                                 class="wizard-summary-cell__detail hfl-table-cell-mono"
                               >
                                 {{ getRealTarget(sourceTargetMap[group.key])?.location }}
@@ -8291,7 +8450,10 @@ function preserveShallowestPathOrder(paths: string[]) {
                           </div>
                         </div>
                       </template>
-                      <TargetRepositoryDetailCard :target="getRealTarget(sourceTargetMap[group.key])!" />
+                      <TargetRepositoryDetailCard
+                        :target="getRealTarget(sourceTargetMap[group.key])!"
+                        :personal-presentation="personalRepositoryPresentation"
+                      />
                     </HflPopover>
                     <span
                       v-else

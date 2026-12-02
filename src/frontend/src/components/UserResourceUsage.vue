@@ -188,12 +188,6 @@ onBeforeUnmount(() => { ++generation; controller?.abort() })
         >
           {{ measurementHint(item) }}
         </p>
-        <p
-          v-if="item.key === 'max_storage_bytes' && usageDisplay?.profile === 'personal'"
-          class="user-resource-usage__hint"
-        >
-          {{ t('accountUsage.storageMetadataHint') }}
-        </p>
       </div>
     </div>
   </section>

@@ -6,30 +6,44 @@ import { organizationCapabilityAvailable } from '../../../lib/organizationCapabi
 import { api, isAbortError } from '../../../lib/api'
 import { unwrapApiPayload } from '../../../lib/parse'
 
-const props = defineProps<{ hasAvailableTarget: boolean; targetsLoading?: boolean }>()
-const emit = defineEmits<{ ready: [] }>()
+const props = defineProps<{ hasAvailableTarget: boolean; targetsLoading?: boolean; sourceIds?: string[] }>()
+const emit = defineEmits<{
+  ready: []
+  defaultRepository: [id: number | null]
+  defaultRepositories: [repositories: Record<string, number>]
+}>()
 const { t } = useI18n()
 type State = 'preparing' | 'failed' | 'ready' | 'missing' | 'unavailable'
 const state = ref<State>()
 const failed = ref(false)
 const loading = ref(false)
+const sourceContext = computed(() => [...new Set(props.sourceIds || [])].sort().join(','))
+const hasSourceContext = computed(() => props.sourceIds !== undefined)
 const enabled = computed(() => {
   const profile = currentUser.value?.access_profile
   return profile?.organization_mode === 'personal' && organizationCapabilityAvailable(profile, 'managed_storage')
+    && (!hasSourceContext.value || Boolean(sourceContext.value))
 })
 let abort: AbortController | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
 let generation = 0
 let disposed = false
-const shown = computed(() => enabled.value && !props.hasAvailableTarget && !props.targetsLoading
+const shown = computed(() => enabled.value
+  && (hasSourceContext.value ? failed.value || state.value !== 'ready' : !props.hasAvailableTarget) && !props.targetsLoading
   && (failed.value || state.value !== undefined))
-const message = computed(() => t(`managedStorage.readiness.${failed.value ? 'loadFailed' : state.value}`))
+const message = computed(() => t(`managedStorage.readiness.${failed.value
+  ? hasSourceContext.value ? 'sourceLoadFailed' : 'loadFailed'
+  : hasSourceContext.value && state.value !== 'ready'
+    ? `source${String(state.value).slice(0, 1).toUpperCase()}${String(state.value).slice(1)}`
+    : state.value}`))
 const severity = computed(() => failed.value || state.value === 'failed' ? 'warning' : 'info')
 
 async function refresh() {
   abort?.abort()
   clearTimeout(timer)
   const org = getEffectiveOrgKey()
+  const actor = currentUser.value?.id
+  const sources = sourceContext.value
   const token = ++generation
   if (!enabled.value || !org || disposed) return
   const controller = new AbortController()
@@ -37,40 +51,58 @@ async function refresh() {
   loading.value = true
   const previous = state.value
   try {
-    const response = unwrapApiPayload<{ state: State }>(await api<unknown>(
-      '/api/v1/subscription/my-storage/', {
+    const response = unwrapApiPayload<{ state: State; repository_id?: unknown; repositories?: Record<string, unknown> }>(await api<unknown>(
+      `/api/v1/subscription/my-storage/${hasSourceContext.value ? `?backup_source_ids=${encodeURIComponent(sources)}` : ''}`, {
         headers: { 'X-Org-Key': org }, signal: controller.signal,
       },
     ))
     if (!['preparing', 'failed', 'ready', 'missing', 'unavailable'].includes(response.state)) {
       throw new Error('Invalid storage readiness response.')
     }
-    if (disposed || controller.signal.aborted || token !== generation || org !== getEffectiveOrgKey()) return
+    if (disposed || controller.signal.aborted || token !== generation
+      || org !== getEffectiveOrgKey() || actor !== currentUser.value?.id || sources !== sourceContext.value) return
     state.value = response.state
     failed.value = false
+    const id = response.repository_id
+    emit('defaultRepository', response.state === 'ready' && typeof id === 'number'
+      && Number.isSafeInteger(id) && id > 0 ? id : null)
+    const repositories: Record<string, number> = {}
+    for (const source of props.sourceIds || []) {
+      const candidate = response.repositories?.[source]
+      if (typeof candidate === 'number' && Number.isSafeInteger(candidate) && candidate > 0) {
+        repositories[source] = candidate
+      }
+    }
+    emit('defaultRepositories', repositories)
     if (response.state === 'ready' && previous !== 'ready') emit('ready')
-    if (response.state === 'preparing' && !props.hasAvailableTarget) {
+    if (response.state === 'preparing' && (hasSourceContext.value || !props.hasAvailableTarget)) {
       timer = setTimeout(() => void refresh(), 5000)
     }
   } catch (error) {
-    if (!disposed && !isAbortError(error) && token === generation && org === getEffectiveOrgKey()) {
+    if (!disposed && !isAbortError(error) && token === generation
+      && org === getEffectiveOrgKey() && actor === currentUser.value?.id && sources === sourceContext.value) {
       failed.value = true
+      emit('defaultRepository', null)
+      emit('defaultRepositories', {})
     }
   } finally {
     if (token === generation) loading.value = false
   }
 }
 
-watch([enabled, () => getEffectiveOrgKey()], () => {
+watch([enabled, () => getEffectiveOrgKey(), () => currentUser.value?.id, sourceContext], () => {
   abort?.abort()
   clearTimeout(timer)
   generation++
   state.value = undefined
   failed.value = false
   loading.value = false
+  emit('defaultRepository', null)
+  emit('defaultRepositories', {})
   if (enabled.value) void refresh()
 }, { immediate: true })
 watch(() => props.hasAvailableTarget, available => {
+  if (hasSourceContext.value) return
   if (available) clearTimeout(timer)
   else if (enabled.value) void refresh()
 })

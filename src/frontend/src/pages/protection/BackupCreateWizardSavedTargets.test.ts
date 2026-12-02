@@ -46,6 +46,8 @@ it('does not let an older empty selector response overwrite newly ready storage'
     .mockImplementationOnce(() => new Promise(resolve => { newResult = resolve }))
   const targets = ref<unknown[]>([])
   const refreshing = ref(false)
+  const selection = ref<Record<string, string>>({ backup_target_selection: 'new' })
+  const choices = ref(new Set())
   const scope = effectScope()
   scopes.push(scope)
   const requests = scope.run(() => usePageRequestScope())!
@@ -53,10 +55,12 @@ it('does not let an older empty selector response overwrite newly ready storage'
     'hasTenantPermission', 'getEffectiveOrgKey', 'targetsRefreshing', 'listStorageRepositories',
     'realTargets', 'mapRepository', 'ElMessage', 'apiErrorMessage', 'editorFailureText',
     'cancelTargetSearch', 'targetRequests', 'targetPage', 'targetSearch', 'batchTargetPicker', 'visibleTargetIds', 'targetHasMore',
-    body('async function refreshWizardTargets(', 'async function refreshWizardPolicies(')
+    'wizardTargetSelectionParams', 'personalTargetChoiceKey', 'personalTargetChoiceIds',
+    "let personalTargetChoiceContext = '';\n" + body('async function refreshWizardTargets(', 'async function refreshWizardPolicies(')
     + '\nreturn refreshWizardTargets;',
   )(() => true, () => 'personal', refreshing, list, targets, (row: unknown) => row,
-    { error: vi.fn() }, () => '', ref(''), vi.fn(), requests, ref(0), ref(''), { repoType: '' }, ref([]), ref(false))
+    { error: vi.fn() }, () => '', ref(''), vi.fn(), requests, ref(0), ref(''), { repoType: '' }, ref([]), ref(false),
+    () => selection.value, (org: string, params: Record<string, string>) => JSON.stringify([org, params]), choices)
   const oldRequest = refresh()
   const newRequest = refresh()
   expect(list.mock.calls[0]?.[1]?.signal.aborted).toBe(true)
@@ -66,6 +70,14 @@ it('does not let an older empty selector response overwrite newly ready storage'
   await oldRequest
   expect(targets.value).toEqual([{ id: 17, status: 'created' }])
   expect(refreshing.value).toBe(false)
+  expect(list.mock.calls[0]?.[0]).toMatchObject({ backup_target_selection: 'new' })
+  selection.value = { backup_target_selection: 'edit', backup_config_ids: '8' }
+  list.mockResolvedValueOnce({ count: 1, results: [{ id: 18, status: 'created' }] })
+  await refresh()
+  expect(list.mock.calls[2]?.[0]).toMatchObject(selection.value)
+  expect(choices.value).toEqual(new Set([18]))
+  // Retain historical display cache, but never confuse it with eligible choices.
+  expect(targets.value).toEqual([{ id: 17, status: 'created' }, { id: 18, status: 'created' }])
 })
 const source: BackupSelectableSource = {
   id: 'agent:101', kind: 'agent', ref_id: 101, type: 'host', name: 'Original source',

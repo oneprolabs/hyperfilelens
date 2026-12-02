@@ -1093,12 +1093,6 @@ onBeforeUnmount(() => {
                       </template>
                     </dl>
                     <p
-                      v-if="selectionAdmission?.capacity.applicable"
-                      class="new-chat-selection-summary__hint"
-                    >
-                      {{ t('insight.copilot.capacityEstimateHint') }}
-                    </p>
-                    <p
                       v-if="submitBlocker?.code === 'selection_preview'"
                       class="new-chat-selection-summary__status"
                       :class="{ 'is-error': selectionCalculationStatus === 'error' || Boolean(selectionAdmissionError) || Boolean(selectionAdmission?.admission.reasons.length), 'is-waiting': selectionCalculationStatus === 'waiting' }"
@@ -1455,8 +1449,6 @@ onBeforeUnmount(() => {
 .new-chat-selection-summary dt { color: rgb(71 85 105); font-size: 12px; font-weight: 400; }
 .new-chat-selection-summary dd { margin: 0; overflow: hidden; color: #1d2129; font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .new-chat-selection-summary__limit { margin-left: 3px; color: var(--color-text-tertiary, #86909c); font-size: 12px; font-weight: 400; }
-.new-chat-selection-summary dl .new-chat-selection-summary__after { grid-column: 1 / -1; }
-.new-chat-selection-summary__hint { margin: 8px 0 0; color: #64748b; font-size: 12px; line-height: 1.5; }
 .new-chat-selection-summary__status { margin: 10px 0 0; color: #4e5969; font-size: 12px; line-height: 1.5; }
 .new-chat-selection-summary__status:not(.is-error) {
   color: var(--el-color-primary, #409eff);

@@ -9,6 +9,9 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from apps.iam.resource_api import GovernedResourceMixin
+from apps.iam.backup_repository_selection import (
+    backup_repository_update_guard, validate_backup_repository_choice,
+)
 from apps.iam.org_context import require_org
 from apps.iam.permissions_org import IsOrgOperator, IsOrgReader
 from apps.iam.resource_access import assert_resource_access, filter_resource_queryset
@@ -148,6 +151,7 @@ class _BackupConfigViewSetBase(viewsets.ModelViewSet):
         idempotency_key = _idempotency_key(request)
 
         def create_result() -> tuple[BackupConfig, dict, int]:
+            owner_id = validate_backup_repository_choice(request, serializer.validated_data)
             try:
                 config = protection_services.backup_config.create_backup_config(
                     organization_id=org.id,
@@ -159,7 +163,8 @@ class _BackupConfigViewSetBase(viewsets.ModelViewSet):
                 organization_id=org.id,
                 resource_type="backup_config",
                 resource_id=config.id,
-                owner_id=request.user.id,
+                owner_id=owner_id if owner_id is not None else request.user.id,
+                **({"created_by_id": request.user.id} if owner_id is not None else {}),
             )
             if config.status == BackupConfig.Status.ACTIVE:
                 transaction.on_commit(
@@ -207,12 +212,13 @@ class _BackupConfigViewSetBase(viewsets.ModelViewSet):
         config = self.get_object()
         serializer = BackupConfigWriteSerializer(data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
-        assert_scheduled_config_write(request, serializer.validated_data, config)
         try:
-            config = protection_services.backup_config.update_backup_config(
-                config=config,
-                data=serializer.validated_data,
-            )
+            with backup_repository_update_guard(request, serializer.validated_data, config):
+                assert_scheduled_config_write(request, serializer.validated_data, config)
+                config = protection_services.backup_config.update_backup_config(
+                    config=config,
+                    data=serializer.validated_data,
+                )
         except DjangoValidationError as exc:
             raise _validation_error(exc) from exc
         transaction.on_commit(

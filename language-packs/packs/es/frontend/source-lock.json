@@ -825,6 +825,10 @@
   "protection.backupsPage.targetRepositorySelectedLabel": "4e9a708abaaac357d907a3653801a2e280fd6ae699014181823604bafda9aba3",
   "protection.backupsPage.targetPickerUnknown": "14c4849191d018fc8b00b02dc1e49d9f8b36a152066023b3b4c609b2f62ba328",
   "protection.backupsPage.targetPickerDetails": "87e3a7ffb7d94918f245961911dd7969ef5f8b40236fd6908078253ff860c28c",
+  "protection.backupsPage.targetPersonalPickerDetails": "222309f99a18b8d07dd1ee118cf873c83975a4aa93cc51397b6b50efa543651b",
+  "protection.backupsPage.targetPersonalPickerResults": "8b44d7d344453d18c47e5d34b0212fc0b23e4db0f4edca8ac6b49af62e2c7457",
+  "protection.backupsPage.targetPersonalPickerChoose": "089bd25cdca8e49586fe67f9c6eb35cd0b1e994809152de96d0b3945e820c095",
+  "protection.backupsPage.targetPersonalPickerUse": "53469f2b0e33815d480440e0b01af9a74cd72b27cf8e40e018c2327970a63ae4",
   "protection.backupsPage.targetPickerResults": "ba3c406a13426d653f73480ddc1a08c3057c6f52b9b075590fe0e2eb7601d3da",
   "protection.backupsPage.targetPickerSelectionHidden": "f89615ed6419567a47a14156105008f0aa4a3548221499653b9aa38c985c0532",
   "protection.backupsPage.targetPickerSelectionUnavailable": "9a09073fc44f6b7ff7e6bceabadf3e5ab582ff6a6886425e670ea4b856ee2277",
@@ -10402,5 +10406,10 @@
   "settings.groupsPage.clearChatGatewayGroup": "d83400d604fb3beddd04f53639b20767df5727ba885d4070023f4c919063f0b5",
   "settings.groupsPage.chatGatewayPolicySave": "e7100df103a2afbab65fa03e26976008cfae5b86daa28e36004ff4c0b631cbe9",
   "settings.groupsPage.chatGatewayRoleChange": "ece68eed203d7c885ad18b06b0d46662bf2abfc87d562d0efa63b7e185ddc89f",
-  "settings.groupsPage.chatGatewayDefaultBadge": "4ca0e0e73229540cc109b407b56d325b34def70f33f84982ed53de640d81ef49"
+  "settings.groupsPage.chatGatewayDefaultBadge": "4ca0e0e73229540cc109b407b56d325b34def70f33f84982ed53de640d81ef49",
+  "managedStorage.readiness.sourcePreparing": "6349dffe7b4cb71a9724e91973bbb2e17700381838c7312d3e807cf237ef6a7e",
+  "managedStorage.readiness.sourceFailed": "6edd34014a05141a28fb1586393e734cb52f95eecde1ae4baa83a91a03e400e9",
+  "managedStorage.readiness.sourceMissing": "18bc47eb454522ec18af0eb14ae73bdd43fd911069abce1a27bf738279060324",
+  "managedStorage.readiness.sourceUnavailable": "c3baaeb95b700a1c9203bbd3bf8f4fbd1ea52069d629f96d8e88f4a3f7da7b87",
+  "managedStorage.readiness.sourceLoadFailed": "42da57f0030ef30bdc72561c868f6f4bf9518b0cca0a761107f04b220000a4db"
 }

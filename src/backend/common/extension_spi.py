@@ -138,8 +138,9 @@ class AuthzProvider(Protocol):
         resource_type: str,
         resource_id: int,
         owner_id: int | None,
+        created_by_id: int | None = None,
     ) -> None:
-        """Record the EE owner of a Host-created resource."""
+        """Record the resource Owner and, when provided, its actual creator."""
         ...
 
     def get_resource_owner_id(
@@ -150,6 +151,22 @@ class AuthzProvider(Protocol):
         resource_id: int,
     ) -> int | None:
         """Return the recorded owner for a resource, when one exists."""
+        ...
+
+    def resource_owner_labels(
+        self, *, organization_id: int, resource_type: str, resource_ids: Sequence[int],
+    ) -> dict[int, str]:
+        """Optional batch labels for resources the caller has already authorized."""
+        ...
+
+    def filter_backup_repository_choices(self, *, request: Any, queryset: Any) -> Any:
+        """Optional Personal selector scope; general inventory is unchanged."""
+        ...
+
+    def validate_backup_repository_choice(
+        self, *, request: Any, repository_id: int, config: Any = None, data: Any = None,
+    ) -> int:
+        """Validate a new binding and return its canonical configuration Owner."""
         ...
 
     def sync_member_role(

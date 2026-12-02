@@ -454,8 +454,6 @@ const storageUsedProgressLabel = computed(() => {
 })
 
 const slaRibbonBadge = computed(() => {
-  const firing = overview.value?.alertFiring ?? 0
-  if (firing > 0) return t('dashboard.ribbon.slaAlerts', { n: firing })
   const success = overview.value?.recoveryDrill24h?.success ?? 0
   const failed = overview.value?.recoveryDrill24h?.failed ?? 0
   if (success + failed === 0) return ''

@@ -3,6 +3,8 @@ from __future__ import annotations
 from rest_framework import serializers
 
 from common.errors import AppError, FieldError
+from common.extension_spi import get_authz_provider
+from apps.iam.organization_policy import resolve_organization_policy
 
 from apps.node.models import Node
 from apps.node.models.base import NodeRole
@@ -148,6 +150,22 @@ def _associated_source_online_counts(organization_id, repository_ids):
     return counts
 
 
+def _personal_owner_labels(context: dict, items: list[Repository]) -> dict[int, str] | None:
+    """Enrich only already-authorized Personal repository responses, in one batch."""
+    if not items:
+        return None
+    organization_id = items[0].organization_id
+    if resolve_organization_policy(
+        organization_id, request=context.get("request"),
+    ).mode != "personal":
+        return None
+    resolver = getattr(get_authz_provider(), "resource_owner_labels", None)
+    return resolver(
+        organization_id=organization_id, resource_type="repository",
+        resource_ids=[item.pk for item in items if item.organization_id == organization_id],
+    ) if callable(resolver) else {}
+
+
 class RepositoryListSerializer(serializers.ListSerializer):
     def to_representation(self, data):
         items = list(data)
@@ -171,6 +189,7 @@ class RepositoryListSerializer(serializers.ListSerializer):
             item._list_bind_node = nodes.get(item.bind_node_id)
             item._list_quota_alert = alerts.get(str(item.id))
             item._list_associated_source_online_count = online_counts[item.id]
+        self.context["_personal_owner_labels"] = _personal_owner_labels(self.context, items)
         return super().to_representation(items)
 
 
@@ -188,6 +207,15 @@ class RepositorySerializer(serializers.ModelSerializer):
     quota_alert = serializers.SerializerMethodField()
     associated_source_count = serializers.IntegerField(read_only=True, allow_null=True, default=None)
     associated_source_online_count = serializers.SerializerMethodField()
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if "_personal_owner_labels" not in self.context:
+            self.context["_personal_owner_labels"] = _personal_owner_labels(self.context, [instance])
+        labels = self.context["_personal_owner_labels"]
+        if labels is not None:
+            data["owner_display_name"] = labels.get(instance.pk)
+        return data
 
     class Meta:
         model = Repository
