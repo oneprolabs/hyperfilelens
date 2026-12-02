@@ -7,7 +7,6 @@ import { subscriptionPreviewCopy } from './subscriptionPreviewCopy'
 const props = defineProps<{ locale: HomeLocale }>()
 const cycles = ['monthly', 'yearly'] as const
 const cycle = ref<typeof cycles[number]>('yearly')
-const session = ref<'guest' | 'free' | 'paid'>('guest')
 const copy = computed(() => subscriptionPreviewCopy[props.locale])
 const consoleLanguage = computed(() => props.locale === 'zh' ? 'zh' : 'en')
 const number = computed(() => new Intl.NumberFormat(props.locale))
@@ -21,20 +20,10 @@ if (typeof window !== 'undefined') {
   origin.value = url.origin
 }
 
-function subscriptionLink(plan?: 'free' | 'plus' | 'pro' | 'max') {
+function subscriptionLink() {
   const base = `${origin.value}/personal-subscription.html#/configuration/account/subscription`
-  if (!plan) return `${base}?lang=${consoleLanguage.value}`
-  const params = new URLSearchParams({
-    view: 'website-entry', session: session.value, plan, cycle: cycle.value,
-    lang: consoleLanguage.value,
-  })
+  const params = new URLSearchParams({ view: 'website-entry', lang: consoleLanguage.value })
   return `${base}?${params}`
-}
-
-function planActionLabel(plan: 'free' | 'plus' | 'pro' | 'max') {
-  if (session.value === 'free' && plan === 'free') return copy.value.viewCurrentPlan
-  if (session.value === 'paid' && plan === 'plus' && cycle.value === 'monthly') return copy.value.viewCurrentPlan
-  return plan === 'free' ? copy.value.start : copy.value.choose.replace('{plan}', copy.value[plan])
 }
 </script>
 
@@ -43,19 +32,7 @@ function planActionLabel(plan: 'free' | 'plus' | 'pro' | 'max') {
     <div class="section-heading centered">
       <p class="section-kicker">{{ copy.nav }}</p>
       <h2 id="personal-plans-title">{{ copy.title }}</h2>
-      <p>{{ copy.intro }}</p>
-    </div>
-
-    <div class="plan-demo-tools">
-      <label class="plan-preview-session">
-        {{ copy.demoSession }}
-        <select v-model="session">
-          <option value="guest">{{ copy.guest }}</option>
-          <option value="free">{{ copy.signedInFree }}</option>
-          <option value="paid">{{ copy.signedInPaid }}</option>
-        </select>
-      </label>
-      <a class="plan-demo-link" :href="subscriptionLink()">{{ copy.openDemo }}</a>
+      <p>{{ copy.intro }} {{ copy.chooseInProduct }}</p>
     </div>
 
     <fieldset class="plan-cycles" :aria-label="copy.cycle">
@@ -86,8 +63,8 @@ function planActionLabel(plan: 'free' | 'plus' | 'pro' | 'max') {
           <li><strong>{{ number.format(plan.downloadGb) }} GB</strong> {{ copy.download }}</li>
           <li><strong>{{ publicGatewayCapacityMb }} MB</strong> {{ copy.gateway }}</li>
         </ul>
-        <a class="button" :class="plan.id === 'plus' ? 'button-primary' : 'button-secondary'" :href="subscriptionLink(plan.id)">
-          {{ planActionLabel(plan.id) }}
+        <a class="button" :class="plan.id === 'plus' ? 'button-primary' : 'button-secondary'" :href="subscriptionLink()">
+          {{ copy.signInToStart }}
         </a>
       </article>
     </div>
@@ -104,50 +81,6 @@ function planActionLabel(plan: 'free' | 'plus' | 'pro' | 'max') {
 <style scoped>
 .personal-plans .section-heading {
   margin-bottom: 28px;
-}
-
-.plan-demo-tools {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 8px 16px;
-  margin-block-end: 16px;
-}
-
-.plan-demo-link {
-  display: inline-flex;
-  align-items: center;
-  min-height: 34px;
-  color: var(--hfl-muted);
-  font-size: 13px;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.plan-demo-link:hover,
-.plan-demo-link:focus-visible {
-  color: var(--hfl-ink);
-}
-
-.plan-preview-session {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  color: var(--hfl-muted);
-  font-size: 13px;
-}
-
-.plan-preview-session select {
-  min-height: 34px;
-  padding: 4px 8px;
-  border: 1px solid var(--hfl-line);
-  border-radius: 6px;
-  color: var(--hfl-ink);
-  background: white;
-  font: inherit;
 }
 
 .plan-cycles {

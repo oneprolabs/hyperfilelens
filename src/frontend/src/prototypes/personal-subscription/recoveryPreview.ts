@@ -1,4 +1,4 @@
-import { createApp, h } from 'vue'
+import { createApp, h, nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { RouterView } from 'vue-router'
 import '../../index.css'
@@ -64,5 +64,7 @@ async function mount() {
   app.use(router)
   setupElementPlus(app)
   app.mount('#app')
+  await nextTick()
+  if (window.parent !== window) window.parent.postMessage({ type: 'subscription-recovery-ready', search: location.search }, location.origin)
 }
 void mount()

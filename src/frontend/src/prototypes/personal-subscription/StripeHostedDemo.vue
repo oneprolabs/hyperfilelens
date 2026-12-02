@@ -6,7 +6,7 @@ import StripeDemoPaymentFields from './StripeDemoPaymentFields.vue'
 import type { PaymentMethod, WalletMethod } from './model'
 import merchantLogo from '../../../public/brand/images/hyperfilelens-lockup-on-light.png'
 
-defineProps<{ title: string; total?: string; subtotal?: string; tax?: string; renewal: string; autoRenew?: boolean; upgrade?: boolean; busy?: boolean; wallets?: WalletMethod[]; setupCardNumber?: string }>()
+defineProps<{ title: string; total?: string; subtotal?: string; tax?: string; renewal: string; deadline?: string; autoRenew?: boolean; upgrade?: boolean; busy?: boolean; wallets?: WalletMethod[]; setupCardNumber?: string }>()
 const emit = defineEmits<{ back: []; pay: [method: PaymentMethod] }>()
 const { t } = useI18n()
 const heading = ref<HTMLElement>()
@@ -26,6 +26,7 @@ onMounted(() => heading.value?.focus({ preventScroll: true }))
         <h1 id="stripe-hosted-title" ref="heading" tabindex="-1">{{ title }}</h1>
         <strong v-if="!setupCardNumber" class="hosted-demo-amount">{{ total }}</strong>
         <p>{{ renewal }}</p>
+        <p v-if="deadline">{{ t('checkoutDeadlineAt', { deadline }) }}</p>
         <dl v-if="!setupCardNumber">
           <div><dt>{{ t('checkoutSubtotalBeforeTax') }}</dt><dd>{{ subtotal }}</dd></div>
           <div><dt>{{ t('checkoutTax') }}</dt><dd>{{ tax }}</dd></div>

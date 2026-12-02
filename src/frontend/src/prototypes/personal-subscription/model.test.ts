@@ -1,8 +1,84 @@
 import { describe, expect, it } from 'vitest'
+import { existingCheckoutOrder, expireCheckoutOrders, quoteCheckout, submitCheckoutOrder } from './model'
 import { changePurchaseCycle, checkoutAutoRenewal, confirmDemoRenewalCard, publicPlans, reconcileDemoPayment, submitDemoRenewalCard } from './model'
 import { addDays, billingRecordFor, canManuallyRenew, changeRenewalPaymentMethod, createOrder, demoCheckoutTaxBreakdown, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, periodEnd, planFor, planPrice, plans, recoveryFor, refreshDemoPayment, renewalPaymentMethodFor, settle, submitDemoPayment, switchToFree, willAutoRenew, renewalReminderFor, yearlySavings } from './model'
 
 describe('personal subscription preview', () => {
+  const checkoutTime = Date.parse('2026-12-01T12:00:00Z')
+
+  it('identifies an existing order before checkout without creating or expiring any order', () => {
+    const account = newAccount()
+    const yearly = quoteCheckout(account, { plan: 'plus', cycle: 'yearly' }, 'purchase')
+    const { order } = submitCheckoutOrder(account, yearly, checkoutTime)
+    const next = checkoutTime + 1
+    expect(existingCheckoutOrder(account, yearly, next)).toEqual({ order, matches: true })
+    expect(existingCheckoutOrder(account, { ...yearly, cycle: 'monthly' }, next)).toEqual({ order, matches: false })
+    expect(existingCheckoutOrder(account, { ...yearly, plan: 'pro' }, next)).toEqual({ order, matches: false })
+    expect(existingCheckoutOrder(account, { ...yearly, action: 'upgrade' }, next)).toEqual({ order, matches: false })
+    expect(existingCheckoutOrder(account, yearly, order.expiresAt!)).toBeUndefined()
+    expect(existingCheckoutOrder(newAccount(), yearly, next)).toBeUndefined()
+    expect(account.orders).toEqual([order])
+    expect(order.status).toBe('pending')
+  })
+
+  it('only creates a payable order at submission and keeps the same order on retry', () => {
+    const account = newAccount()
+    const quote = quoteCheckout(account, { plan: 'plus', cycle: 'monthly' }, 'purchase')
+    const yearly = quoteCheckout(account, { plan: 'plus', cycle: 'yearly' }, 'purchase')
+    expect(account.orders).toEqual([])
+    expect(yearly.amount).toBeGreaterThan(quote.amount)
+    const submitted = submitCheckoutOrder(account, yearly, checkoutTime)
+    expect(submitted).toMatchObject({ kind: 'pay', order: { cycle: 'yearly', expiresAt: checkoutTime + 30 * 60_000 } })
+    expect(submitCheckoutOrder(account, yearly, checkoutTime + 1_000).order).toBe(submitted.order)
+    expect(account.orders).toHaveLength(1)
+  })
+
+  it('requires confirmation before replacing a different pending order', () => {
+    const account = newAccount()
+    const quote = quoteCheckout(account, { plan: 'plus', cycle: 'monthly' }, 'purchase')
+    const original = submitCheckoutOrder(account, quote, checkoutTime).order
+    const otherQuote = quoteCheckout(account, { plan: 'pro', cycle: 'yearly' }, 'purchase')
+    expect(submitCheckoutOrder(account, otherQuote, checkoutTime + 1)).toEqual({ kind: 'replace', order: original })
+    expect(original.status).toBe('pending')
+    expect(account.orders).toHaveLength(1)
+    const next = submitCheckoutOrder(account, otherQuote, checkoutTime + 1, original.id)
+    expect(next).toMatchObject({ kind: 'pay', order: { plan: 'pro', cycle: 'yearly' } })
+    expect(original).toMatchObject({ status: 'replaced', replacedByOrderId: next.order.id })
+    expect(account.orders.filter(order => order.status === 'pending')).toEqual([next.order])
+    settle(account, original, 'paid')
+    expect(original.status).toBe('replaced')
+    expect(account.subscription).toBeNull()
+  })
+
+  it('requires a fresh submission if the original order expires during replacement confirmation', () => {
+    const account = newAccount()
+    const originalQuote = quoteCheckout(account, { plan: 'plus', cycle: 'yearly' }, 'purchase')
+    const nextQuote = quoteCheckout(account, { plan: 'pro', cycle: 'yearly' }, 'purchase')
+    const original = submitCheckoutOrder(account, originalQuote, checkoutTime).order
+    const deadline = original.expiresAt!
+    expect(submitCheckoutOrder(account, nextQuote, deadline - 1)).toEqual({ kind: 'replace', order: original })
+    expect(submitCheckoutOrder(account, nextQuote, deadline, original.id)).toEqual({ kind: 'expired', order: original })
+    expect(original.status).toBe('orderExpired')
+    expect(account.orders).toEqual([original])
+    expect(submitCheckoutOrder(account, nextQuote, deadline).kind).toBe('pay')
+    expect(original.status).toBe('orderExpired')
+  })
+
+  it('expires unpaid orders at the deadline and never replaces a payment in progress', () => {
+    const account = newAccount()
+    const quote = quoteCheckout(account, { plan: 'plus', cycle: 'monthly' }, 'purchase')
+    const original = submitCheckoutOrder(account, quote, checkoutTime).order
+    const deadline = checkoutTime + 30 * 60_000
+    expireCheckoutOrders(account, deadline)
+    expect(original.status).toBe('orderExpired')
+    settle(account, original, 'paid')
+    expect(account.subscription).toBeNull()
+    const replacement = submitCheckoutOrder(account, quote, deadline).order
+    expect(replacement.id).not.toBe(original.id)
+    settle(account, replacement, 'processing')
+    expect(submitCheckoutOrder(account, quote, deadline + 30 * 60_000)).toEqual({ kind: 'progress', order: replacement })
+  })
+
   it('defaults new checkout purchases to auto-renew, even for pending orders with a legacy opt-out', () => {
     const account = newAccount()
     const order = createOrder(account, { plan: 'plus', cycle: 'monthly' }, 'purchase')
@@ -371,6 +447,8 @@ describe('personal subscription preview', () => {
     ['failed', 'billNotCharged', 'retry', 'danger'],
     ['cancelled', 'billNotCharged', 'billViewDetails', 'neutral'],
     ['superseded', 'billNotCharged', 'billViewDetails', 'neutral'],
+    ['orderExpired', 'billNotCharged', 'billViewDetails', 'neutral'],
+    ['replaced', 'billNotCharged', 'billViewDetails', 'neutral'],
   ] as const)('shows the appropriate amount, action and tone for %s', (status, amount, action, tone) => {
     expect(billingRecordFor(status)).toEqual({ amount, action, tone })
   })

@@ -944,8 +944,9 @@ onBeforeUnmount(() => {
         </RouterLink>
       </div>
 
+      <slot name="overview-quota" />
       <!-- 3-Column Cockpit -->
-      <div class="cockpit-grid">
+      <div class="cockpit-grid" :class="{ 'cockpit-grid--external-quota': $slots['overview-quota'] }">
         <!-- Column 1: Events + Alerts -->
         <div class="cockpit-stack">
           <section class="panel panel--fixed panel--attention cockpit-events">
@@ -1377,7 +1378,7 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-          <section class="panel panel--fixed panel--quota cockpit-quota">
+          <section v-if="!$slots['overview-quota']" class="panel panel--fixed panel--quota cockpit-quota">
             <div class="panel-head panel-head--border">
               <div class="panel-head__left">
                 <span
@@ -2629,6 +2630,10 @@ onBeforeUnmount(() => {
   .cockpit-quota {
     grid-column: 2;
     grid-row: 2;
+  }
+
+  .cockpit-grid--external-quota .cockpit-storage {
+    grid-row: 1 / span 2;
   }
 
   .cockpit-running {

@@ -14,7 +14,7 @@ export const publicGatewayCapacityMb = 100
 
 export type PlanId = typeof plans[number]['id']
 export type Cycle = 'monthly' | 'yearly'
-export type OrderStatus = 'pending' | 'processing' | 'activating' | 'activationIssue' | 'paid' | 'failed' | 'cancelled' | 'superseded'
+export type OrderStatus = 'pending' | 'processing' | 'activating' | 'activationIssue' | 'paid' | 'failed' | 'cancelled' | 'superseded' | 'orderExpired' | 'replaced'
 export type Outcome = 'paid' | 'processing' | 'activating' | 'activationIssue' | 'failed'
 export const paymentMethods = ['card', 'alipay', 'wechatPay', 'unionPay'] as const
 export const walletMethods = ['applePay', 'googlePay'] as const
@@ -25,8 +25,8 @@ export type UsageStatus = 'complete' | 'syncing' | 'partial' | 'unknown'
 export interface Choice { plan: PlanId; cycle: Cycle }
 export interface ConfirmedCharge { source: 'demo' | 'stripe'; amount?: number; currency?: 'USD'; reference?: string }
 export type StripePreviewCharge = ConfirmedCharge & { invoiceUrl?: string }
-type OrderIssue = 'paymentFailedNote' | 'orderCancelledNotice' | 'supersededNote'
-export interface Order extends Choice { id: string; date: string; status: OrderStatus; amount: number; action: 'purchase' | 'upgrade' | 'renewal'; effective: string; end: string; price: number; createdAt?: string; paidAt?: string; settledOn?: string; paymentMethod?: PaymentMethod; paymentCardLast4?: string; demoConfirmOnRefresh?: boolean; demoAwaitingReconciliation?: boolean; autoRenewRequested?: boolean; charge?: ConfirmedCharge; previousChoice?: Choice; appliedOn?: string; issue?: { reason: OrderIssue; date: string }; proration?: { previousPrice: number; remainingDays: number; totalDays: number } }
+type OrderIssue = 'paymentFailedNote' | 'orderCancelledNotice' | 'supersededNote' | 'orderExpiredNote'
+export interface Order extends Choice { id: string; date: string; status: OrderStatus; amount: number; action: 'purchase' | 'upgrade' | 'renewal'; effective: string; end: string; price: number; createdAt?: string; expiresAt?: number; paidAt?: string; settledOn?: string; paymentMethod?: PaymentMethod; paymentCardLast4?: string; demoConfirmOnRefresh?: boolean; demoAwaitingReconciliation?: boolean; autoRenewRequested?: boolean; charge?: ConfirmedCharge; previousChoice?: Choice; appliedOn?: string; replacedByOrderId?: string; issue?: { reason: OrderIssue; date: string }; proration?: { previousPrice: number; remainingDays: number; totalDays: number } }
 type ScheduleInterruption = { date: string; reason: 'manualRenewal' | 'storage' | 'noPaymentMethod' | 'paymentFailed' | 'unknown'; orderId?: string }
 export interface SubscriptionEvent { id: string; action: 'subscriptionPlanChange' | 'subscriptionEnded' | 'subscriptionSwitchToFree'; before: Choice; after?: Choice; requested?: string; expected?: string; applied?: string; end?: string; status: 'scheduled' | 'applied' | 'cancelled' | 'replaced' | 'blocked' | 'awaitingManualRenewal'; changedOn?: string; orderId?: string; interruption?: ScheduleInterruption }
 export interface Subscription extends Choice { status: 'active' | 'pastDue' | 'expired'; start: string; end: string; billingDay?: number; autoRenew: boolean; scheduled?: Choice; paymentMethod?: PaymentMethod; renewalPaymentMethod?: RenewalPaymentMethod | null; renewalCardLast4?: string; demoRenewalCardPending?: string; authorizedRenewalMethods?: RenewalPaymentMethod[]; renewalBlocked?: 'storage' }
@@ -34,9 +34,9 @@ export interface Account { today: string; tokenReset: string | null; storage: nu
 
 const snapshotChoice = ({ plan, cycle }: Choice): Choice => ({ plan, cycle })
 
-export function setOrderIssue(account: Account, order: Order, status: 'failed' | 'cancelled' | 'superseded') {
+export function setOrderIssue(account: Account, order: Order, status: 'failed' | 'cancelled' | 'superseded' | 'orderExpired') {
   order.status = status
-  const reasons = { failed: 'paymentFailedNote', cancelled: 'orderCancelledNotice', superseded: 'supersededNote' } as const
+  const reasons = { failed: 'paymentFailedNote', cancelled: 'orderCancelledNotice', superseded: 'supersededNote', orderExpired: 'orderExpiredNote' } as const
   order.issue = { reason: reasons[status], date: account.today }
 }
 
@@ -109,6 +109,8 @@ const billingRecordDisplay = {
   failed: { amount: 'billNotCharged', action: 'retry', tone: 'danger' },
   cancelled: { amount: 'billNotCharged', action: 'billViewDetails', tone: 'neutral' },
   superseded: { amount: 'billNotCharged', action: 'billViewDetails', tone: 'neutral' },
+  orderExpired: { amount: 'billNotCharged', action: 'billViewDetails', tone: 'neutral' },
+  replaced: { amount: 'billNotCharged', action: 'billViewDetails', tone: 'neutral' },
 } as const satisfies Record<OrderStatus, { amount: string; action: string; tone: 'warning' | 'info' | 'success' | 'danger' | 'neutral' }>
 
 export const billingRecordFor = (status: OrderStatus) => billingRecordDisplay[status]
@@ -222,11 +224,7 @@ function resetTokens(account: Account, start: string) {
   account.usageStatus = 'complete'
 }
 
-export function createOrder(account: Account, choice: Choice, action: Order['action']): Order {
-  const inFlight = account.orders.find(isAwaitingCompletion)
-  if (inFlight) return inFlight
-  const existing = account.orders.find(order => order.plan === choice.plan && order.cycle === choice.cycle && order.action === action && ['pending', 'failed'].includes(order.status) && (order.action !== 'upgrade' || order.date === account.today))
-  if (existing) return existing
+export function quoteCheckout(account: Account, choice: Choice, action: Order['action']): Order {
   const subscription = account.subscription
   const price = planPrice(choice)
   const upgrade = action === 'upgrade' && subscription
@@ -236,10 +234,71 @@ export function createOrder(account: Account, choice: Choice, action: Order['act
   const duration = Math.max(1, Date.parse(end) - Date.parse(upgrade ? subscription.start : effective))
   const remaining = Math.max(0, Math.min(1, (Date.parse(end) - Date.parse(effective)) / duration))
   const amount = upgrade ? Math.round(Math.max(0, price - planPrice(subscription)) * remaining * 100) / 100 : price
-  const order: Order = { plan: choice.plan, cycle: choice.cycle, id: `HFL-${String(account.orders.length + 1).padStart(4, '0')}`, date: account.today, action, status: 'pending', amount, effective, end, price, createdAt: `${account.today}T10:${String(Math.min(59, account.orders.length)).padStart(2, '0')}:00Z` }
+  const order: Order = { plan: choice.plan, cycle: choice.cycle, id: '', date: account.today, action, status: 'pending', amount, effective, end, price }
   if (upgrade) order.proration = { previousPrice: planPrice(subscription), remainingDays: Math.round(remaining * duration / dayMilliseconds), totalDays: Math.round(duration / dayMilliseconds) }
+  return order
+}
+
+function sameCheckout(order: Order, quote: Order) {
+  return order.plan === quote.plan && order.cycle === quote.cycle && order.action === quote.action && (order.action !== 'upgrade' || order.date === quote.date)
+}
+
+export function createOrder(account: Account, choice: Choice, action: Order['action']): Order {
+  const inFlight = account.orders.find(isAwaitingCompletion)
+  if (inFlight) return inFlight
+  const quote = quoteCheckout(account, choice, action)
+  const existing = account.orders.find(order => ['pending', 'failed'].includes(order.status) && sameCheckout(order, quote))
+  if (existing) return existing
+  return insertCheckoutOrder(account, quote, `${account.today}T10:${String(Math.min(59, account.orders.length)).padStart(2, '0')}:00Z`)
+}
+
+function insertCheckoutOrder(account: Account, quote: Order, createdAt: string): Order {
+  const order = { ...quote, id: `HFL-${String(account.orders.length + 1).padStart(4, '0')}`, createdAt }
   account.orders.unshift(order)
   return order
+}
+
+export const checkoutLifetimeMinutes = 30
+export function expireCheckoutOrders(account: Account, now: number) {
+  for (const order of account.orders) {
+    if (order.expiresAt !== undefined && order.expiresAt <= now && ['pending', 'failed'].includes(order.status)) setOrderIssue(account, order, 'orderExpired')
+  }
+}
+
+function unpaidCheckoutOrders(account: Account, now: number) {
+  return account.orders.filter(order =>
+    (order.status === 'pending' || (order.status === 'failed' && order.expiresAt !== undefined)) &&
+    (order.expiresAt === undefined || order.expiresAt > now))
+}
+
+export function existingCheckoutOrder(account: Account, quote: Order, now: number) {
+  const unpaid = unpaidCheckoutOrders(account, now)
+  const matching = unpaid.find(order => sameCheckout(order, quote))
+  const order = matching ?? unpaid[0]
+  return order && { order, matches: !!matching }
+}
+
+export function submitCheckoutOrder(account: Account, quote: Order, now: number, confirmedReplacement?: string): { kind: 'progress' | 'pay' | 'replace' | 'expired'; order: Order } {
+  expireCheckoutOrders(account, now)
+  const inFlight = account.orders.find(isAwaitingCompletion)
+  if (inFlight) return { kind: 'progress', order: inFlight }
+  const pending = unpaidCheckoutOrders(account, now)
+  const matching = pending.find(order => sameCheckout(order, quote))
+  const previous = matching ?? pending[0]
+  if (previous && !matching && previous.id !== confirmedReplacement) return { kind: 'replace', order: previous }
+  const confirmedOrder = confirmedReplacement && account.orders.find(order => order.id === confirmedReplacement)
+  if (!previous && confirmedOrder && confirmedOrder.status === 'orderExpired') return { kind: 'expired', order: confirmedOrder }
+  const order = matching ?? insertCheckoutOrder(account, quote, new Date(now).toISOString())
+  for (const other of pending) {
+    if (other === order) continue
+    if (other.id === confirmedReplacement && !matching) {
+      other.status = 'replaced'
+      other.replacedByOrderId = order.id
+      delete other.issue
+    } else setOrderIssue(account, other, 'superseded')
+  }
+  order.expiresAt ??= now + checkoutLifetimeMinutes * 60_000
+  return { kind: 'pay', order }
 }
 
 export function changePurchaseCycle(account: Account, order: Order, cycle: Cycle): Order | undefined {
@@ -254,7 +313,7 @@ export function changePurchaseCycle(account: Account, order: Order, cycle: Cycle
 export function settle(account: Account, order: Order, outcome: Outcome, charge?: ConfirmedCharge): void {
   if (order.action === 'renewal' && account.subscription?.status === 'active' && account.today < account.subscription.end) return
   const position = account.orders.indexOf(order)
-  if (position < 0 || ['cancelled', 'paid', 'superseded'].includes(order.status)) return
+  if (position < 0 || ['cancelled', 'paid', 'superseded', 'orderExpired', 'replaced'].includes(order.status)) return
   if (account.orders.slice(0, position).some(entry => entry.status === 'paid')) {
     setOrderIssue(account, order, 'superseded')
     return
