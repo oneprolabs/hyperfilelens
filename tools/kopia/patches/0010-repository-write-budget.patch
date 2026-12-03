@@ -1,0 +1,266 @@
+diff --git a/repo/blob/s3/s3_storage.go b/repo/blob/s3/s3_storage.go
+--- a/repo/blob/s3/s3_storage.go
++++ b/repo/blob/s3/s3_storage.go
+@@ -19,6 +19,7 @@
+ 
+ 	"github.com/kopia/kopia/internal/clock"
+ 	"github.com/kopia/kopia/internal/gather"
++	"github.com/kopia/kopia/internal/hflwritebudget"
+ 	"github.com/kopia/kopia/internal/iocopy"
+ 	"github.com/kopia/kopia/repo/blob"
+ 	"github.com/kopia/kopia/repo/blob/retrying"
+@@ -340,7 +341,7 @@
+ 		return nil, err
+ 	}
+ 
+-	return retrying.NewWrapper(s), nil
++	return hflwritebudget.Wrap(retrying.NewWrapper(s)), nil
+ }
+ 
+ func newStorage(ctx context.Context, opt *Options) (*s3Storage, error) {
+diff --git a/cli/app.go b/cli/app.go
+--- a/cli/app.go
++++ b/cli/app.go
+@@ -247,6 +247,7 @@
+ }
+ 
+ func (c *App) setup(app *kingpin.Application) {
++	app.Flag("hfl-write-budget-v1", "Fail-closed repository byte-budget capability.").Bool()
+ 	app.Flag("hfl-backup-quota-v1", "Managed fail-open shared backup upload pacing capability.").Bool()
+ 	app.PreAction(func(pc *kingpin.ParseContext) error {
+ 		if sc := pc.SelectedCommand; sc != nil {
+diff --git a/internal/retry/retry.go b/internal/retry/retry.go
+--- a/internal/retry/retry.go
++++ b/internal/retry/retry.go
+@@ -77,6 +77,12 @@
+ 		}
+ 
+ 		lastError = err
++		// Managed capacity denials must not become storage/network retries.
++		// Use a narrow marker interface to avoid a blob-storage import cycle.
++		var permanent interface{ Permanent() bool }
++		if errors.As(err, &permanent) && permanent.Permanent() {
++			return v, err
++		}
+ 
+ 		if !isRetriableError(err) {
+ 			return v, err
+diff --git a/internal/hflwritebudget/storage.go b/internal/hflwritebudget/storage.go
+new file mode 100644
+--- /dev/null
++++ b/internal/hflwritebudget/storage.go
+@@ -0,0 +1,120 @@
++// Package hflwritebudget gates complete S3 objects before the first PUT.
++// Unlike optional bandwidth pacing this always fails closed when configured.
++package hflwritebudget
++
++import (
++	"bytes"
++	"context"
++	"crypto/rand"
++	"encoding/hex"
++	"encoding/json"
++	"io"
++	"net"
++	"net/http"
++	"net/url"
++	"os"
++	"strings"
++	"time"
++
++	"github.com/kopia/kopia/repo/blob"
++	"github.com/kopia/kopia/repo/blob/readonly"
++)
++
++var ErrUnavailable = &Error{Code: "STORAGE.WRITE_BUDGET_UNAVAILABLE"}
++
++// Error is terminal for this upload, not a retryable S3 service failure.
++type Error struct{ Code string }
++
++func (e *Error) Error() string   { return e.Code }
++func (e *Error) Permanent() bool { return true }
++
++type storage struct {
++	blob.Storage
++	endpoint string
++	token    string
++	valid    bool
++	client   *http.Client
++}
++
++func Wrap(original blob.Storage) blob.Storage {
++	if os.Getenv("HFL_WRITE_BUDGET_READ_ONLY") == "1" {
++		return readonly.NewWrapper(original)
++	}
++	endpoint, token := os.Getenv("HFL_WRITE_BUDGET_URL"), os.Getenv("HFL_WRITE_BUDGET_TOKEN")
++	if endpoint == "" && token == "" {
++		return original
++	}
++	u, err := url.Parse(endpoint)
++	valid := err == nil && u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback() &&
++		u.Hostname() == "127.0.0.1" && u.Port() != "" && u.User == nil &&
++		u.Path == "" && u.RawQuery == "" && u.Fragment == "" && len(token) == 64
++	return &storage{
++		Storage: original, endpoint: endpoint, token: token, valid: valid,
++		client: &http.Client{
++			Timeout:       25 * time.Second,
++			Transport:     &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 32},
++			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
++		},
++	}
++}
++
++func (s *storage) request(ctx context.Context, path string, body []byte) error {
++	for attempt := 0; attempt < 2; attempt++ {
++		req, err := http.NewRequestWithContext(ctx, "POST", s.endpoint+path, bytes.NewReader(body))
++		if err != nil {
++			return ErrUnavailable
++		}
++		req.Header.Set("X-HFL-Write-Token", s.token)
++		req.Header.Set("Content-Type", "application/json")
++		response, err := s.client.Do(req)
++		if err != nil {
++			continue
++		}
++		data, readErr := io.ReadAll(io.LimitReader(response.Body, 1024))
++		_ = response.Body.Close()
++		if response.StatusCode == http.StatusNoContent {
++			return nil
++		}
++		if readErr == nil {
++			code := strings.TrimSpace(string(data))
++			switch code {
++			case "STORAGE.WRITE_BUDGET_EXCEEDED", "STORAGE.WRITE_BUDGET_RESERVED",
++				"STORAGE.WRITE_BUDGET_EXECUTION_CLOSED", "STORAGE.WRITE_BUDGET_RECONCILING", "STORAGE.WRITE_BUDGET_UNSETTLED":
++				return &Error{Code: code}
++			}
++		}
++		if response.StatusCode < 500 {
++			return ErrUnavailable
++		}
++	}
++	return ErrUnavailable
++}
++
++func (s *storage) PutBlob(ctx context.Context, id blob.ID, data blob.Bytes, opts blob.PutOptions) error {
++	if !s.valid {
++		return ErrUnavailable
++	}
++	if data.Length() == 0 {
++		return s.Storage.PutBlob(ctx, id, data, opts)
++	}
++	nonce := make([]byte, 32)
++	if _, err := rand.Read(nonce); err != nil {
++		return ErrUnavailable
++	}
++	// Only normal 'p' data packs use the data lane. Special packs, session
++	// markers, indexes, format and logs share a bounded control lane.
++	request := map[string]any{
++		"operation": hex.EncodeToString(nonce), "bytes": data.Length(),
++		"control_write": !strings.HasPrefix(string(id), "p"),
++	}
++	body, _ := json.Marshal(request)
++	if err := s.request(ctx, "/reserve", body); err != nil {
++		return err
++	}
++	err := s.Storage.PutBlob(ctx, id, data, opts)
++	request["success"] = err == nil
++	body, _ = json.Marshal(request)
++	// Missing completion keeps the debit uncertain. Never refund in Kopia.
++	_ = s.request(context.WithoutCancel(ctx), "/finish", body)
++	return err
++}
+diff --git a/internal/hflwritebudget/storage_test.go b/internal/hflwritebudget/storage_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/hflwritebudget/storage_test.go
+@@ -0,0 +1,89 @@
++package hflwritebudget
++
++import (
++	"context"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++
++	"github.com/kopia/kopia/internal/gather"
++	"github.com/kopia/kopia/internal/retry"
++	"github.com/kopia/kopia/repo/blob"
++)
++
++type sink struct {
++	blob.Storage
++	calls int
++}
++
++func TestHFLWriteBudgetDenialIsPermanent(t *testing.T) {
++	calls := 0
++	err := retry.WithExponentialBackoffNoValue(
++		context.Background(), "budget denial",
++		func() error { calls++; return ErrUnavailable },
++		func(error) bool { return true },
++	)
++	if err == nil || calls != 1 {
++		t.Fatalf("capacity denial retried: calls=%v err=%v", calls, err)
++	}
++}
++
++func TestHFLWriteBudgetReadOnlyNeverUploads(t *testing.T) {
++	t.Setenv("HFL_WRITE_BUDGET_READ_ONLY", "1")
++	target := &sink{}
++	err := Wrap(target).PutBlob(context.Background(), "q-metadata", gather.FromSlice([]byte("data")), blob.PutOptions{})
++	if err == nil || target.calls != 0 {
++		t.Fatal("read-only execution uploaded repository objects")
++	}
++}
++
++func (s *sink) PutBlob(context.Context, blob.ID, blob.Bytes, blob.PutOptions) error {
++	s.calls++
++	return nil
++}
++
++func TestHFLWriteBudgetDeniedBeforePUT(t *testing.T) {
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		http.Error(w, "STORAGE.WRITE_BUDGET_EXCEEDED", http.StatusForbidden)
++	}))
++	defer server.Close()
++	t.Setenv("HFL_WRITE_BUDGET_URL", server.URL)
++	t.Setenv("HFL_WRITE_BUDGET_TOKEN", strings.Repeat("a", 64))
++	target := &sink{}
++	err := Wrap(target).PutBlob(context.Background(), "p123", gather.FromSlice([]byte("payload")), blob.PutOptions{})
++	if err == nil || target.calls != 0 {
++		t.Fatalf("quota bypass: calls=%v err=%v", target.calls, err)
++	}
++}
++
++func TestHFLWriteBudgetUnavailableFailsClosed(t *testing.T) {
++	t.Setenv("HFL_WRITE_BUDGET_URL", "http://external.example:123")
++	t.Setenv("HFL_WRITE_BUDGET_TOKEN", strings.Repeat("a", 64))
++	target := &sink{}
++	if err := Wrap(target).PutBlob(context.Background(), "p123", gather.FromSlice([]byte("data")), blob.PutOptions{}); err == nil || target.calls != 0 {
++		t.Fatal("invalid local coordinator allowed a PUT")
++	}
++}
++
++func TestHFLWriteBudgetReserveAndComplete(t *testing.T) {
++	reserves, finishes := 0, 0
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path == "/reserve" {
++			reserves++
++		} else if r.URL.Path == "/finish" {
++			finishes++
++		}
++		w.WriteHeader(http.StatusNoContent)
++	}))
++	defer server.Close()
++	t.Setenv("HFL_WRITE_BUDGET_URL", server.URL)
++	t.Setenv("HFL_WRITE_BUDGET_TOKEN", strings.Repeat("a", 64))
++	target := &sink{}
++	if err := Wrap(target).PutBlob(context.Background(), "p123", gather.FromSlice([]byte("data")), blob.PutOptions{}); err != nil {
++		t.Fatal(err)
++	}
++	if target.calls != 1 || reserves != 1 || finishes != 1 {
++		t.Fatal("missing reservation or completion")
++	}
++}

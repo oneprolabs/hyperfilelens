@@ -19,6 +19,7 @@ from django.db import transaction
 from django.db.models import F, Q, QuerySet
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
+from common.errors import AppError
 
 from apps.iam.models import Organization
 from apps.node import conf as node_conf
@@ -31,7 +32,7 @@ from apps.node.services.internal.repository_cache_policy import (
 )
 from apps.storage.crypto import decrypt_text, encrypt_text
 from apps.storage.services.internal.repository_provider import (
-    ManagedRepositoryAgentUpgradeRequired,
+    RepositoryAgentUpgradeRequired,
 )
 
 if TYPE_CHECKING:
@@ -53,7 +54,9 @@ _DELIVERY_SECRET_KEY = "_delivery_secret"
 _DELIVERY_PROTOCOL_KEY = "_delivery_protocol"
 _DELIVERY_PROTOCOL_ACK = "command_ack_v1"
 _DELIVERY_PROTOCOL_LEGACY = "legacy"
+REPOSITORY_WRITE_BUDGET_GATE = "_repository_write_budget_gate"
 _DOWNLINK_ERRORS = (
+    AppError,
     RuntimeError,
     OSError,
     PermissionDenied,
@@ -835,6 +838,7 @@ def _without_delivery_runtime_state(result: dict[str, Any] | None) -> dict[str, 
     }:
         merged.pop("diagnostic_error_code", None)
     merged.pop(_DELIVERY_PROTOCOL_KEY, None)
+    merged.pop(REPOSITORY_WRITE_BUDGET_GATE, None)
     return merged
 
 
@@ -960,6 +964,9 @@ def create_agent_task(
         parent_task=parent_task,
         kind=kind,
         payload=payload or {},
+        # Only tasks created by the budget-aware dispatcher can prove that a
+        # pristine PENDING row has not yet reached an unbudgeted writer.
+        result={REPOSITORY_WRITE_BUDGET_GATE: True},
         status=NodeTask.Status.PENDING,
         watchdog_deadline_at=_initial_watchdog_deadline(
             correlation_type=correlation_type or "",
@@ -1120,6 +1127,11 @@ def _deliver_agent_task(
                 candidate_payload = delivery_payload
             else:
                 raise RuntimeError("Managed Repository execution authorization is unavailable")
+        if isinstance(candidate_payload, dict):
+            from apps.storage.services.internal.repository_write_budget import attach_delivery_budget
+
+            candidate_payload = attach_delivery_budget(task, candidate_payload)
+            delivery_payload = candidate_payload
         if (
             isinstance(candidate_payload, dict)
             and isinstance(candidate_payload.get("repository"), dict)
@@ -1185,8 +1197,8 @@ def _deliver_agent_task(
         task.refresh_from_db()
         _sync_task_info(task)
         logger.info("agent task dispatched %s status=%s", ctx, task.status)
-    except ManagedRepositoryAgentUpgradeRequired as exc:
-        # Retrying an unsupported credential protocol cannot make progress.
+    except RepositoryAgentUpgradeRequired as exc:
+        # Retrying an unsupported repository protocol cannot make progress.
         # Keep this distinct from ambiguous transport failures, which must
         # remain retryable for durable ACK commands.
         task = _fail_task_delivery(
@@ -1692,6 +1704,15 @@ def complete_task(
     )
     if task is None:
         raise LookupError("task not found")
+
+    from apps.storage.services.internal.repository_write_budget import settle_task_receipt
+
+    try:
+        settle_task_receipt(task, result or {})
+    except AppError:
+        # Invalid/conflicting receipts retain exposure, but must not prevent
+        # the Agent's terminal result from being durably acknowledged.
+        logger.warning("repository budget receipt rejected task_id=%s", task.pk)
 
     incoming = status.lower()
     if (

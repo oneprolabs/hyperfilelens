@@ -893,6 +893,33 @@ def collect_usage_candidates(repository: Repository) -> RepositoryUsageProbeResu
     capacity_error = ""
 
     if repository.repo_type == Repository.Type.S3:
+        from apps.storage.budget.models import RepositoryWriteBudget
+        from .repository_write_budget import reconcile, measure_physical_usage
+
+        if (
+            capacity_bytes_from_config(repository.config) > 0
+            or RepositoryWriteBudget.objects.filter(repository=repository).exists()
+        ):
+            # Only this fenced path can replace the accounting baseline.
+            # Concurrent observations remain UI-only measurements.
+            try:
+                if reconcile(repository):
+                    physical = RepositoryWriteBudget.objects.get(repository=repository).baseline_bytes
+                else:
+                    physical = measure_physical_usage(repository)
+            except (KopiaExecutionLeaseLost, KopiaRepositoryBusyError, KopiaCliCancelled, SoftTimeLimitExceeded):
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Budgeted physical usage unavailable repository_id=%s error_type=%s",
+                    repository.pk, type(exc).__name__,
+                )
+                return RepositoryUsageProbeResult(
+                    None, None, usage_error="Unable to verify physical repository usage.",
+                )
+            return RepositoryUsageProbeResult(
+                physical, None, physical_usage_bytes=physical,
+            )
         from apps.storage.services.internal.repository_provider import managed_repository_provider
 
         provider = managed_repository_provider(repository)

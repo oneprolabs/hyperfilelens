@@ -232,6 +232,10 @@ class QuotaProvider(Protocol):
         """Charge target storage ownership, not the caller's administrator role."""
         ...
 
+    def repository_write_budget_pool(self, repository: Any) -> dict | None:
+        """Optional finite Owner pool: limit_bytes and authoritative repository_ids."""
+        ...
+
     def get_limits(self, organization: Any) -> dict[str, int]:
         """Authoritative org limits map for UI / gateway select caps."""
         ...

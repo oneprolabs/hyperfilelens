@@ -539,6 +539,26 @@ def _run_repository_command_unlocked(
     config_file: Path | None = None,
     control: KopiaControlCallback | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    from .repository_write_controller import controller_write_budget
+
+    read_only = (
+        args[:2] in (
+            ["repository", "status"], ["manifest", "list"], ["content", "stats"],
+            ["snapshot", "list"], ["maintenance", "info"],
+        )
+        or args[:3] == ["repository", "connect", "s3"] and "--readonly" in args
+        or args and args[0] in {"ls", "show"}
+    )
+    with controller_write_budget(repository, binary=_kopia_path(), read_only=bool(read_only)):
+        return _run_repository_budgeted_command(
+            repository, args, timeout_seconds=timeout_seconds,
+            config_file=config_file, control=control,
+        )
+
+
+def _run_repository_budgeted_command(
+    repository, args, *, timeout_seconds, config_file=None, control=None,
+):
     from .repository_provider import managed_repository_provider
 
     provider = managed_repository_provider(repository)
@@ -569,6 +589,14 @@ def _run_repository_process(
     config_file = config_file or _config_file(repository)
     _invalidate_changed_s3_connection(repository, config_file)
     env = _environment(repository)
+    from .repository_write_controller import _current
+
+    write_budget = _current.get()
+    if write_budget is not None:
+        env.update(write_budget.environment())
+    else:
+        for key in ("HFL_WRITE_BUDGET_URL", "HFL_WRITE_BUDGET_TOKEN", "HFL_WRITE_BUDGET_READ_ONLY"):
+            env.pop(key, None)
     if identity_environment is not None:
         env.update(identity_environment)
     from .repository_health_budget import health_budget_active, remaining_health_seconds

@@ -20,14 +20,16 @@ MANAGED_REPOSITORY_AGENT_UPGRADE_MESSAGE = (
 )
 
 
-class ManagedRepositoryAgentUpgradeRequired(ValidationError):
+class RepositoryAgentUpgradeRequired(ValidationError):
     """A deterministic incompatibility, not a retryable transport failure."""
 
+    def __init__(self, message: str) -> None:
+        super().__init__(message, code="AGENT_UPGRADE_REQUIRED")
+
+
+class ManagedRepositoryAgentUpgradeRequired(RepositoryAgentUpgradeRequired):
     def __init__(self) -> None:
-        super().__init__(
-            MANAGED_REPOSITORY_AGENT_UPGRADE_MESSAGE,
-            code="AGENT_UPGRADE_REQUIRED",
-        )
+        super().__init__(MANAGED_REPOSITORY_AGENT_UPGRADE_MESSAGE)
 
 
 def assert_managed_repository_agent_compatible(node: Node) -> None:

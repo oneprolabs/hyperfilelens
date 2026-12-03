@@ -2,6 +2,7 @@
 
 from django.core.exceptions import ValidationError
 
+from common.errors import AppError
 from apps.storage.services.internal.kopia_cli import KopiaCliError
 from apps.storage.services.internal.repository_ownership import RepositoryOwnershipError
 from apps.storage.services.internal.repository_errors import ManagedRepositoryAuthorizationLost
@@ -19,6 +20,12 @@ def classify_reconciliation_error(error, stage):
     """Never echo CLI output or arbitrary exceptions that can contain secrets."""
     if isinstance(error, OrphanReconciliationError):
         code, message = error.code, error.message
+    elif isinstance(error, AppError) and error.code.startswith("STORAGE.WRITE_BUDGET_"):
+        from .repository_write_budget import ERROR_MESSAGE, MESSAGES
+
+        code = error.code
+        reason = code.removeprefix("STORAGE.WRITE_BUDGET_")
+        message = MESSAGES.get(reason, ERROR_MESSAGE)
     elif isinstance(error, ManagedRepositoryAuthorizationLost):
         code, message = error.error_code, error.public_message
     elif isinstance(error, RepositoryOwnershipError):

@@ -2351,6 +2351,13 @@ def classify_kopia_execution_failure(
 ) -> tuple[str, str]:
     """Classify a failed Kopia execution from its most specific evidence."""
     result = result if isinstance(result, dict) else {}
+    if result.get("error_code") in {
+        "STORAGE.WRITE_BUDGET_EXCEEDED", "STORAGE.WRITE_BUDGET_RESERVED",
+        "STORAGE.WRITE_BUDGET_RECONCILING", "STORAGE.WRITE_BUDGET_UNAVAILABLE",
+        "STORAGE.WRITE_BUDGET_EXECUTION_CLOSED",
+        "STORAGE.WRITE_BUDGET_UNSETTLED",
+    }:
+        return result["error_code"], str(last_error or "Repository write capacity is unavailable.")[:2000]
     if result.get("error_code") == "USER_BACKUP_STORAGE_LIMIT_REACHED":
         return (
             "USER_BACKUP_STORAGE_LIMIT_REACHED",

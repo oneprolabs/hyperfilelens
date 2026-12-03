@@ -386,6 +386,9 @@ def run_orphan_reconciliation(repository_task_id):
                     outcome = "absent"
                 else:
                     with controller_delete_execution(rt, candidate) as execution:
+                        from .repository_write_budget import prepare_orphan_write_budget
+
+                        prepare_orphan_write_budget(execution)
                         results = delete_s3_snapshots(rt.repository, snapshot_ids=[sid]).get("results", [])
                     from apps.protection.services.kopia_snapshot_delete import classify_kopia_snapshot_delete_results
                     deleted, absent, failures = classify_kopia_snapshot_delete_results(results)

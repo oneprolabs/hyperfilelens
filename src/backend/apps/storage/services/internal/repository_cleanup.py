@@ -750,6 +750,9 @@ def create_repository_cleanup_task(
                     {"detail": "Repository physical cleanup target was not found."}
                 )
 
+        from .repository_write_budget import assert_no_active_writers
+
+        assert_no_active_writers(locked)
         locked.status = Repository.Status.REMOVING
         update_fields = ["status", "updated_at"]
         if residual_cleanup and locked.removed_at is None:
@@ -3037,6 +3040,10 @@ def _tombstone_repository(
             "updated_at",
         ]
     )
+    if repository.cleanup_result == Repository.CleanupResult.DELETED:
+        from .repository_write_budget import release_deleted_budget
+
+        release_deleted_budget(repository)
     RepositoryExecutionTarget.objects.filter(repository=repository).update(
         is_active=False, active_task=None
     )

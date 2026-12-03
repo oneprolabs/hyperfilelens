@@ -562,6 +562,7 @@ func (e *Engine) prepareManagedRepositoryLocked(
 		env[key] = value
 	}
 	env = performance.KopiaLogEnv(env)
+	env = repositoryWriteBudgetEnv(ctx, env)
 	// A shared Kopia cache can retain an encrypted format blob from another
 	// repository. Creating a repository with a different password then writes
 	// the new format but fails to reopen it with "invalid repository password".
