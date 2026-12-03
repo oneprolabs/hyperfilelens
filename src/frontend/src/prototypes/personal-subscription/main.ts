@@ -2,8 +2,13 @@ import { createApp, watch } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { ElButton, ElEmpty, ElLoading } from 'element-plus'
 import 'element-plus/es/components/button/style/css'
+import 'element-plus/es/components/dropdown/style/css'
 import 'element-plus/es/components/empty/style/css'
+import 'element-plus/es/components/message-box/style/css'
 import 'element-plus/es/components/tooltip/style/css'
+import '../../styles/element-plus-message-box.css'
+import '../../styles/nav-dropdown-panel.css'
+import '../../styles/element-plus-popper.css'
 import { en } from '../../locales/en'
 import zhHans from '../../../../../language-packs/packs/zh-hans/frontend/messages.json'
 import App from './App.vue'
@@ -12,8 +17,8 @@ import { router } from './previewRouter'
 import './preview.css'
 
 const previewMessages: Record<string, Record<string, string | object>> = {
-  en: { ...messages.en, dashboard: en.dashboard, common: en.common },
-  zh: { ...messages.zh, dashboard: zhHans.dashboard, common: zhHans.common },
+  en: { ...messages.en, dashboard: en.dashboard, common: en.common, nav: en.nav },
+  zh: { ...messages.zh, dashboard: zhHans.dashboard, common: zhHans.common, nav: zhHans.nav },
 }
 
 const languageKey = 'hfl-personal-subscription-language'

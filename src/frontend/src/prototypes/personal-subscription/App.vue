@@ -9,16 +9,20 @@ import WebsiteLogin from './WebsiteLogin.vue'
 import StripeCheckoutPreview from './StripeCheckoutPreview.vue'
 import StripeHostedDemo from './StripeHostedDemo.vue'
 import HflToastViewport from '../../components/feedback/HflToastViewport.vue'
+import OrgSwitcher from '../../components/OrgSwitcher.vue'
+import OrganizationConfiguration from './OrganizationConfiguration.vue'
+import ConfigurationFrame from './ConfigurationFrame.vue'
 import { notifyError, notifySuccess } from '../../lib/notify'
 import { copyTextToClipboard } from '../../lib/clipboard'
-import { ArrowDown, ArrowLeft, ArrowUp, Bell, CalendarX, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Clock, Copy, CreditCard, FlaskConical, Gauge, HardDrive, Layers, Mail, Network, ReceiptText, RefreshCw, ShieldCheck, Sparkles, UserRound, XCircle } from 'lucide-vue-next'
+import { ArrowDown, ArrowLeft, ArrowUp, Bell, Building2, CalendarX, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Clock, Copy, CreditCard, FlaskConical, Gauge, HardDrive, Layers, Mail, Network, ReceiptText, RefreshCw, ShieldCheck, Sparkles, UserRound, Users, XCircle } from 'lucide-vue-next'
 import logo from '../../../public/brand/images/hyperfilelens-lockup-on-dark.png'
-import { billingRecordFor, checkoutAutoRenewal, confirmDemoRenewalCard, createOrder, isAwaitingCompletion, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, planFor, planPrice, publicPlans, publicGatewayCapacityMb, refreshDemoPayment, renewalPaymentMethodFor, renewalReminderDays, renewalReminderFor, settle, submitDemoPayment, submitDemoRenewalCard, urgentRenewalReminderDays, walletMethods, yearlySavings } from './model'
+import { billingRecordFor, checkoutAutoRenewal, confirmDemoRenewalCard, createOrder, isAwaitingCompletion, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, planFor, planPrice, publicPlans, publicGatewayCapacityMiB, refreshDemoPayment, renewalPaymentMethodFor, renewalReminderDays, renewalReminderFor, settle, submitDemoPayment, submitDemoRenewalCard, urgentRenewalReminderDays, walletMethods, yearlySavings } from './model'
 import type { Account, Choice, Cycle, Order, Outcome, PaymentMethod, PlanId, RenewalCardSetupResult, StripePreviewCharge } from './model'
 import { addDays, checkoutLifetimeMinutes, demoCheckoutTaxBreakdown, demoRecoveryDays, existingCheckoutOrder, expireCheckoutOrders, quoteCheckout, reconcileDemoPayment, recoveryFor, setOrderIssue, setScheduledChange, submitCheckoutOrder, switchToFree } from './model'
 import { formatRecoveryDeadline } from './recoveryTime'
 import { paymentTimestampLabel } from './subscriptionRecords'
 import { isWebsiteEntry } from './websiteEntry'
+import { accountPages, organizationEntry, organizationMenus, organizationPageLabels, resolveOrganizationPreviewPage, type OrganizationPreviewPage, type OrganizationPreviewRole } from './organizationConfiguration'
 
 const WebsiteOverview = defineAsyncComponent(() => import('./WebsiteOverview.vue'))
 const { t, locale } = useI18n()
@@ -33,7 +37,18 @@ const websiteHome = computed(() => {
 })
 const storageKey = 'hfl-personal-subscription-preview-v6'
 const websiteAccountKey = 'hfl-personal-subscription-website-account-v6'
+const organizationContextKey = 'hfl-personal-subscription-organization-context'
 const profiles = ['personalA', 'organizationMember'] as const
+const membershipScenes = ['personalOnlyMember', 'multiOrgMember', 'otherOrgOnlyMember', 'multiOrgAdmin'] as const
+type MembershipScene = typeof membershipScenes[number]
+function restoreOrganizationContext(): { scene: MembershipScene; profile: typeof profiles[number] } {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(organizationContextKey) ?? 'null')
+    if (saved?.scene === 'otherOrgOnlyMember') return { scene: saved.scene, profile: 'organizationMember' }
+    if (saved?.scene === 'multiOrgMember' || saved?.scene === 'multiOrgAdmin') return { scene: saved.scene, profile: saved.profile === 'organizationMember' ? 'organizationMember' : 'personalA' }
+  } catch { }
+  return { scene: 'personalOnlyMember', profile: 'personalA' }
+}
 type PreviewAccount = Account & { loadedScenario?: typeof scenarios[number] }
 type WebsiteAccount = { profile: 'personalA'; account: PreviewAccount }
 function restoreWebsiteAccount(): WebsiteAccount | null {
@@ -45,31 +60,65 @@ function restoreWebsiteAccount(): WebsiteAccount | null {
   return null
 }
 const websiteAccount = ref(restoreWebsiteAccount())
-const profile = ref<typeof profiles[number]>(websiteAccount.value?.profile ?? 'personalA')
+const organizationContext = restoreOrganizationContext()
+const profile = ref(organizationContext.profile)
 const personal = computed(() => profile.value !== 'organizationMember')
+const membershipScene = ref(organizationContext.scene)
+const canSwitchOrganization = computed(() => membershipScene.value === 'multiOrgMember' || membershipScene.value === 'multiOrgAdmin')
+const otherOrganizationRole = computed<OrganizationPreviewRole>(() => membershipScene.value === 'multiOrgAdmin' ? 'admin' : membershipScene.value === 'otherOrgOnlyMember' ? 'account-only' : 'member')
+const otherOrganizationPage = ref<OrganizationPreviewPage>('/account/profile')
+const useProductConfiguration = computed(() => __HFL_EXTENSIONS_FRONTEND__ || otherOrganizationRole.value === 'account-only')
+function navigateProductConfiguration(page: OrganizationPreviewPage) {
+  if (!personal.value && location.hash !== `#${page}`) location.hash = page
+}
+const otherOrganizationMenus = computed(() => organizationMenus(otherOrganizationRole.value))
+const organizationIcons = {
+  '/node/organization': Building2, '/node/members': Users, '/node/resource-groups': Layers,
+  '/node/roles': ShieldCheck, '/node/resources': HardDrive, '/node/subscription': Gauge,
+  '/account/profile': UserRound, '/account/usage': Gauge, '/account/notifications': Bell,
+}
+const organizationSwitcher = ref<InstanceType<typeof OrgSwitcher>>()
+const previewOrganizations = computed(() => [
+  { id: 1, key: 'personalA', name: t('personal') },
+  { id: 2, key: 'organizationMember', name: t('otherOrganization') },
+])
+const organizationSource = {
+  organizations: previewOrganizations,
+  currentKey: computed(() => profile.value),
+  currentName: computed(() => previewOrganizations.value.find(organization => organization.key === profile.value)?.name ?? ''),
+  showSwitcher: canSwitchOrganization,
+  loading: ref(false),
+  switching: ref(false),
+  async switchOrganization(key: string) {
+    if (!canSwitchOrganization.value || key === profile.value || (key !== 'personalA' && key !== 'organizationMember')) return false
+    switchProfile(key)
+    return true
+  },
+}
+watch([membershipScene, profile], ([scene, activeProfile]) => {
+  try { sessionStorage.setItem(organizationContextKey, JSON.stringify({ scene, profile: activeProfile })) } catch { }
+})
 const websiteSignIn = ref(false)
 const websitePricing = computed(() => `${websiteHome.value}#personal-plans`)
-type PreviewAccounts = Record<typeof profiles[number], PreviewAccount>
+type PreviewAccounts = { personalA: PreviewAccount }
 function readSavedAccounts(): PreviewAccounts | undefined {
   const stored = localStorage.getItem(storageKey)
   const saved = stored ? JSON.parse(stored) as PreviewAccounts | null : null
-  if (saved && profiles.every(key => Array.isArray(saved[key]?.orders))) {
-    return { personalA: saved.personalA, organizationMember: saved.organizationMember }
-  }
+  if (Array.isArray(saved?.personalA?.orders)) return { personalA: saved.personalA }
 }
 function load(): PreviewAccounts {
   try {
     const saved = readSavedAccounts()
     if (saved) return saved
   } catch { /* Local persistence is optional. */ }
-  return { personalA: newAccount(), organizationMember: newAccount() }
+  return { personalA: newAccount() }
 }
 const accounts = ref(load())
 const account = computed({
-  get: () => websiteAccount.value?.account ?? accounts.value[profile.value],
+  get: () => websiteAccount.value?.account ?? accounts.value.personalA,
   set: value => {
     if (websiteAccount.value) websiteAccount.value.account = value
-    else accounts.value[profile.value] = value
+    else accounts.value.personalA = value
   },
 })
 watch(websiteAccount, value => {
@@ -88,7 +137,6 @@ const supplementalUsage = [
   { key: 'proxyHosts', used: 0 },
   { key: 'backupConfigurations', used: 3, limit: 100 },
   { key: 'privateGateways', used: 0 },
-  { key: 'publicGatewayCapacity', used: 0, limit: publicGatewayCapacityMb, unit: 'MB' },
   { key: 'alertRules', used: 0 },
 ] as const
 const collapsed = ref(false)
@@ -122,7 +170,7 @@ const renewalScenarios: Partial<Record<typeof scenarios[number], { cycle: Cycle;
 }
 const outcomes = ['paid', 'failed', 'processing', 'activating', 'activationIssue'] as const
 const orderStatuses = ['pending', ...outcomes, 'cancelled', 'orderExpired', 'replaced', 'superseded'] as const
-type View = 'overview' | 'home' | 'usage' | 'restore' | 'plans' | 'subscription-history' | 'billing' | 'payments' | 'checkout' | 'hosted-preview' | 'renewal-setup' | 'payment' | 'order' | 'unavailable'
+type View = 'overview' | 'home' | 'usage' | 'restore' | 'plans' | 'subscription-history' | 'billing' | 'payments' | 'checkout' | 'hosted-preview' | 'renewal-setup' | 'payment' | 'order' | 'unavailable' | 'organization-configuration'
 type ProgressSource = 'bill' | 'banner'
 type ProgressReturn = {
   source: ProgressSource
@@ -152,7 +200,13 @@ function syncRoute() {
     return
   }
   if (!personal.value) {
-    route.value = { view: 'unavailable', id: '' }
+    const configurationPath = (path ?? '').replace(/\/+$/, '')
+    const belongsToConfiguration = /^(?:\/node(?:\/|$)|\/account(?:\/|$))/.test(configurationPath)
+    if (belongsToConfiguration) {
+      otherOrganizationPage.value = resolveOrganizationPreviewPage(configurationPath, otherOrganizationRole.value)
+      if (otherOrganizationPage.value !== configurationPath) history.replaceState(null, '', `#${otherOrganizationPage.value}`)
+    }
+    route.value = { view: belongsToConfiguration ? 'organization-configuration' : 'unavailable', id: '' }
     progressReturn.value = undefined
     return
   }
@@ -209,11 +263,21 @@ function routeHash(view: View, id = '', renewalOnly = false) {
   if (view !== 'home' && view !== 'usage') params.set('view', view)
   if (id) params.set('order', id)
   if (view === 'plans' && renewalOnly) params.set('eligible', 'renewal')
-  return personal.value ? `${base}${view === 'usage' ? 'resource-usage' : 'subscription'}${params.size ? `?${params}` : ''}` : `${base}profile`
+  return `${base}${view === 'usage' ? 'resource-usage' : 'subscription'}${params.size ? `?${params}` : ''}`
 }
 function go(view: View, id = '', renewalOnly = false) {
   location.hash = routeHash(view, id, renewalOnly)
   syncRoute()
+}
+function openOrganizationPage(path: OrganizationPreviewPage) {
+  if (personal.value) return
+  if (accountMenu.value) accountMenu.value.open = false
+  location.hash = path
+  syncRoute()
+}
+function openConfiguration() {
+  if (personal.value) go('home')
+  else openOrganizationPage(organizationEntry(otherOrganizationRole.value))
 }
 function plansHash(choice: Choice) {
   const params = new URLSearchParams({ view: 'plans', plan: choice.plan, cycle: choice.cycle })
@@ -225,6 +289,7 @@ function draftHash(choice: Choice, action: Order['action']) {
 }
 function completeWebsiteSelection() {
   websiteAccount.value = null
+  membershipScene.value = 'personalOnlyMember'
   profile.value = 'personalA'
   history.replaceState(null, '', routeHash('overview'))
   syncRoute()
@@ -241,8 +306,8 @@ onMounted(() => {
       const returnedToken = new URLSearchParams(location.search).get('stripePreview')
       const currentCheckout = new URLSearchParams(location.hash.split('?')[1])
       if (saved?.token && (returnedToken === saved.token || (!returnedToken && currentCheckout.get('view') === 'checkout' && currentCheckout.get('order') === saved.order)) &&
-        saved.variant === 'hosted' && profiles.includes(saved.profile)) {
-        profile.value = saved.profile
+        saved.variant === 'hosted' && saved.profile === 'personalA' && membershipScene.value !== 'otherOrgOnlyMember') {
+        profile.value = 'personalA'
         if (account.value.orders.some(order => order.id === saved.order && order.action === 'purchase' && ['pending', 'failed'].includes(order.status))) {
           history.replaceState(history.state, '', routeHash('checkout', saved.order))
         }
@@ -670,7 +735,7 @@ function refreshBilling() {
   const dedupeKey = `subscription:refresh-billing:${profile.value}`
   try {
     const saved = readSavedAccounts()
-    if (saved && profiles.every(key => Array.isArray(saved[key]?.orders))) accounts.value = saved
+    if (saved && Array.isArray(saved.personalA?.orders)) accounts.value = saved
     else if (saved) throw new Error('Invalid saved accounts')
     notifySuccess({ message: t('billingRefreshed'), dedupeKey: `${dedupeKey}:success` })
   } catch {
@@ -714,7 +779,6 @@ function refreshUsage() {
 watch([view, createUsageSnapshot], ([currentView, snapshot]) => {
   if (currentView === 'usage') usageSnapshot.value = snapshot
 })
-const tokenResetDate = computed(() => nextTokenResetDate(account.value))
 const inactive = computed(() => subscription.value !== null && subscription.value.status !== 'active')
 const number = (value: number) => new Intl.NumberFormat(locale.value).format(value)
 const usd = computed(() => new Intl.NumberFormat(locale.value, { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol' }))
@@ -799,9 +863,8 @@ const meters = computed(() => {
   const tokens = usageStatus === 'complete' || usageStatus === 'partial' ? totalTokens : null
   const complete = usageStatus === 'complete' && tokens !== null
   const remaining = complete ? t('remaining', { count: number(Math.max(0, current.value.tokens - tokens)) }) : ''
-  const resetDate = tokenResetDate.value ?? (subscription.value?.autoRenew && account.value.tokenReset === subscription.value.end ? account.value.tokenReset : null)
   const tokenNote = !complete ? t(`usage_${usageStatus === 'complete' ? 'unknown' : usageStatus}`)
-    : resetDate ? t('tokensRemaining', { remaining, date: date(resetDate) }) : remaining
+    : remaining
   const storageRemaining = size(Math.max(0, Math.round((current.value.storage - storage) * 100) / 100))
   const upgradeAction = subscription.value ? 'viewHigherPlans' : 'viewPaidPlans'
   const storageFull = storage >= current.value.storage
@@ -814,13 +877,14 @@ const meters = computed(() => {
     ? storageFull ? upgradeAction : 'viewLargerStoragePlans'
     : null
   const tokenNotice = !complete ? null : tokensFull
-    ? !subscription.value ? 'freeTokenLimit' : !resetDate ? 'tokenLimitBeforeExpiry' : canUpgradeTokens ? 'tokenLimit' : 'maxTokenLimit'
+    ? !subscription.value ? 'freeTokenLimit' : canUpgradeTokens ? 'tokenLimit' : 'maxTokenLimit'
     : nearingQuota(tokens, current.value.tokens) ? 'tokenNearLimit' : null
   const tokenUpgradeAction = canUpgradeTokens && tokenNotice
     ? tokensFull ? upgradeAction : 'viewHigherAITokenPlans'
     : null
   return [
     { key: 'storage', label: t('usedStorage'), used: size(storage), limit: inactive.value ? null : size(current.value.storage), percent: inactive.value ? null : percent(storage, current.value.storage), full: storageFull, notice: inactive.value ? null : storageNotice, upgradeAction: storageUpgradeAction, note: inactive.value ? null : t('capacity', { remaining: storageRemaining }) },
+    ...(!inactive.value ? [{ key: 'gateway', label: t('publicGatewayCapacity'), used: '0 MiB', limit: `${publicGatewayCapacityMiB} MiB`, percent: 0, full: false, note: null }] : []),
     inactive.value
       ? { key: 'token', label: t('aiAccess'), used: t('aiAccessPaused'), limit: null, percent: null, full: false, note: null }
       : { key: 'token', label: t('tokenUsage'), used: tokens === null ? '—' : number(tokens), limit: number(current.value.tokens), percent: complete ? percent(tokens, current.value.tokens) : null, full: tokensFull, notice: tokenNotice, upgradeAction: tokenUpgradeAction, note: tokenNote, breakdown: { input: tokens === null ? '—' : number(input), output: tokens === null ? '—' : number(output) } },
@@ -998,14 +1062,21 @@ function switchProfile(value: typeof profiles[number]) {
   if (value === profile.value) return
   subscriptionFeedback.value = ''
   cancelledBillId.value = ''
-  websiteAccount.value = null
   profile.value = value
   cycle.value = 'yearly'
   outcome.value = 'paid'
   walletAvailability.value = 'available'
   clearBillingFilters()
   dialog.value?.close()
-  go('home')
+  go('overview')
+}
+function selectMembershipScene(value: MembershipScene) {
+  membershipScene.value = value
+  switchProfile(value === 'otherOrgOnlyMember' ? 'organizationMember' : 'personalA')
+  if (canSwitchOrganization.value) dialog.value?.close()
+}
+async function requestPersonalOrganization() {
+  if (await organizationSwitcher.value?.chooseOrganization('personalA')) go('home')
 }
 function changePlan() {
   go('plans')
@@ -1047,11 +1118,7 @@ function loadScenario(scene: typeof scenarios[number]) {
       if (renewal?.days !== undefined && next.subscription) {
         const reminderDate = new Date(next.subscription.end)
         reminderDate.setUTCDate(reminderDate.getUTCDate() - renewal.days)
-        const target = reminderDate.toISOString().slice(0, 10)
-        for (let reset = nextTokenResetDate(next); reset && reset <= target; reset = nextTokenResetDate(next)) {
-          nextTokenPeriod(next)
-        }
-        next.today = target
+        next.today = reminderDate.toISOString().slice(0, 10)
       }
       const plan = planFor(order.plan)
       next.storage = scheduledStorageExceeded ? 105 : scene === 'demoStorage' ? plan.storage + 5 : scene === 'demoUsageNearLimits' ? plan.storage * 0.95 : 28.6
@@ -1154,12 +1221,13 @@ function confirmModal() {
     @pay="payHostedDemo(checkoutOrder, $event)"
   />
   <template v-else>
-  <header class="topbar" :class="{ 'topbar--checkout': checkoutOrder }">
+  <header class="topbar" :class="{ 'topbar--checkout': checkoutOrder, 'topbar--multi-org': canSwitchOrganization }">
     <a class="brand" :href="websiteHome"><img :src="logo" alt="HyperFileLens"></a>
     <nav class="topnav" :aria-label="t('configuration')">
-      <button v-for="item in navItems" :key="item" type="button" :class="{ active: item === activeNavItem }" :aria-current="item === activeNavItem ? 'page' : undefined" @click="item === 'overview' ? go('overview') : item === 'configuration' ? go('home') : item === 'protection' && recovery ? go('restore') : openModal('scope')">{{ t(item) }}</button>
+      <button v-for="item in navItems" :key="item" type="button" :class="{ active: item === activeNavItem }" :aria-current="item === activeNavItem ? 'page' : undefined" @click="item === 'overview' ? go('overview') : item === 'configuration' ? openConfiguration() : item === 'protection' && recovery ? go('restore') : openModal('scope')">{{ t(item) }}</button>
     </nav>
     <div class="toptools">
+      <OrgSwitcher v-if="canSwitchOrganization" ref="organizationSwitcher" :organization-source="organizationSource" />
       <button
         type="button"
         class="scenario-trigger"
@@ -1173,11 +1241,11 @@ function confirmModal() {
         <span>{{ t('scenarios') }}</span>
       </button>
       <LanguageMenu />
-      <button type="button" class="notification-trigger" :title="t('notifications')" :aria-label="t('notifications')" @click="openModal('notifications')"><Bell /></button>
+      <button type="button" class="notification-trigger" :title="t('notifications')" :aria-label="t('notifications')" @click="personal ? openModal('notifications') : openOrganizationPage('/account/notifications')"><Bell /></button>
       <details ref="accountMenu" class="account-menu" @keydown.esc="accountMenu?.removeAttribute('open')">
-        <summary class="user-chip" :aria-label="t(profile)"><UserRound v-if="checkoutOrder" class="checkout-account-icon" aria-hidden="true" /><span>{{ t(profile) }}</span><ChevronDown aria-hidden="true" /></summary>
+        <summary class="user-chip" :aria-label="t('account')"><UserRound v-if="checkoutOrder" class="checkout-account-icon" aria-hidden="true" /><span>{{ t('account') }}</span><ChevronDown aria-hidden="true" /></summary>
         <div class="account-menu-items">
-          <button type="button" @click="openModal('personalSettings')"><UserRound />{{ t('personalSettings') }}</button>
+          <button type="button" @click="personal ? openModal('personalSettings') : openOrganizationPage('/account/profile')"><UserRound />{{ t('personalSettings') }}</button>
         </div>
       </details>
     </div>
@@ -1215,8 +1283,22 @@ function confirmModal() {
     <iframe v-show="recoveryFrameState === 'ready'" :key="`${recoveryPreviewUrl}:${recoveryFrameAttempt}`" ref="recoveryFrame" class="bc-recovery-product-preview" :src="recoveryPreviewUrl" :title="t('protection')" />
   </main>
   <div v-if="view !== 'restore'" class="app">
-    <aside v-if="view !== 'overview'" class="sidebar" :class="{ collapsed }">
-      <div class="bc-sidebar-navigation">
+    <aside v-if="view !== 'overview' && !(view === 'organization-configuration' && useProductConfiguration)" class="sidebar" :class="{ collapsed }">
+      <div v-if="!personal" class="bc-sidebar-navigation">
+        <nav v-if="otherOrganizationMenus.length" :aria-label="t('orgManagement')">
+          <h2><button type="button" :aria-expanded="subscriptionNavigation || collapsed" aria-controls="org-links" @click="subscriptionNavigation = !subscriptionNavigation">{{ t('orgManagement') }} <ChevronDown /></button></h2>
+          <div v-show="subscriptionNavigation || collapsed" id="org-links" class="bc-sidebar-links">
+            <a v-for="{ path } in otherOrganizationMenus" :key="path" :href="`#${path}`" :title="t(organizationPageLabels[path])" :aria-label="t(organizationPageLabels[path])" :aria-current="view === 'organization-configuration' && otherOrganizationPage === path ? 'page' : undefined"><component :is="organizationIcons[path]" aria-hidden="true" /><span>{{ t(organizationPageLabels[path]) }}</span></a>
+          </div>
+        </nav>
+        <nav :aria-label="t('account')">
+          <h2><button type="button" :aria-expanded="accountNavigation || collapsed" aria-controls="org-account-links" @click="accountNavigation = !accountNavigation">{{ t('account') }} <ChevronDown /></button></h2>
+          <div v-show="accountNavigation || collapsed" id="org-account-links" class="bc-sidebar-links">
+            <a v-for="path in accountPages" :key="path" :href="`#${path}`" :title="t(organizationPageLabels[path])" :aria-label="t(organizationPageLabels[path])" :aria-current="view === 'organization-configuration' && otherOrganizationPage === path ? 'page' : undefined"><component :is="organizationIcons[path]" aria-hidden="true" /><span>{{ t(organizationPageLabels[path]) }}</span></a>
+          </div>
+        </nav>
+      </div>
+      <div v-else class="bc-sidebar-navigation">
         <nav :aria-label="t('account')">
           <h2><button type="button" :aria-expanded="accountNavigation || collapsed" aria-controls="account-links" @click="accountNavigation = !accountNavigation">{{ t('account') }} <ChevronDown /></button></h2>
           <div v-show="accountNavigation || collapsed" id="account-links" class="bc-sidebar-links">
@@ -1233,7 +1315,9 @@ function confirmModal() {
       </div>
       <button type="button" class="sidebar-footer" :aria-label="t(collapsed ? 'expandSidebar' : 'collapseSidebar')" :title="t(collapsed ? 'expandSidebar' : 'collapseSidebar')" @click="collapsed = !collapsed"><ChevronRight v-if="collapsed" /><ChevronLeft v-else /></button>
     </aside>
-    <WebsiteOverview v-if="view === 'overview'" :plan="current" :account="account" @subscription="go('home')" @plans="go('plans')" @usage="go('usage')" @scope="openModal('scope')" />
+    <WebsiteOverview v-if="view === 'overview'" :plan="current" :account="account" :personal="personal" @subscription="go('home')" @plans="go('plans')" @usage="go('usage')" @order="openOrder" @scope="openModal('scope')" />
+    <ConfigurationFrame v-else-if="view === 'organization-configuration' && useProductConfiguration" :key="`${otherOrganizationRole}:${locale}`" :page="otherOrganizationPage" :role="otherOrganizationRole" :language="locale" :title="t('configuration')" @navigate="navigateProductConfiguration" />
+    <OrganizationConfiguration v-else-if="view === 'organization-configuration'" :key="otherOrganizationPage" :page="otherOrganizationPage" :role="otherOrganizationRole" />
     <main v-else class="main">
       <div v-if="view === 'usage'" class="bc-usage-page-heading">
         <h1 class="page-title">{{ t('usage') }}</h1>
@@ -1241,7 +1325,10 @@ function confirmModal() {
       </div>
       <h1 v-else class="page-title">{{ t(subscriptionPageTitle) }}</h1>
       <div ref="billingPanel" class="panel billing-panel" :class="{ 'usage-panel': view === 'usage', 'checkout-panel': checkoutOrder }"><div class="billing-page" :class="{ 'usage-page': view === 'usage' }">
-        <section v-if="view === 'unavailable'" class="billing-card"><h3>{{ t('personalOnly') }}</h3><p>{{ t('personalOnlyNote') }}</p></section>
+        <section v-if="view === 'unavailable'" class="billing-card">
+          <h3>{{ t('personalOnly') }}</h3><p>{{ t('personalOnlyNote') }}</p>
+          <div v-if="canSwitchOrganization" class="bc-page-actions"><button type="button" class="btn primary" @click="requestPersonalOrganization">{{ t('switchToPersonal') }}</button></div>
+        </section>
         <section v-if="showRecoveryPanel && recovery" class="billing-card bc-recovery-card" aria-labelledby="recovery-heading">
           <span class="billing-icon"><ShieldCheck class="icon" aria-hidden="true" /></span>
           <div class="bc-recovery-content">
@@ -1365,13 +1452,9 @@ function confirmModal() {
                   <span v-else-if="account.storage > 0" :id="`storage-${plan.id}`" class="plan-storage-fit">{{ t('planStorageFits', { used: size(account.storage), remaining: size(Math.round((plan.storage - account.storage) * 100) / 100) }) }}</span>
                 </li>
                 <li>
-                  <strong>{{ number(plan.tokens) }}</strong> {{ t('quotaMonthly') }}
+                  <strong>{{ number(plan.tokens) }}</strong> {{ t('checkoutTokenQuota') }}
                 </li>
-                <i18n-t keypath="planHostLimit" tag="li" scope="global">
-                  <template #count><strong>{{ number(plan.hosts) }}</strong></template>
-                </i18n-t>
-                <li><strong>{{ size(plan.downloadGb) }}</strong> {{ t('planDownloadAllowance') }}</li>
-                <li><strong>{{ publicGatewayCapacityMb }} MB</strong> {{ t('publicGatewayCapacity') }}</li>
+                <li><strong>{{ publicGatewayCapacityMiB }} MiB</strong> {{ t('publicGatewayCapacity') }}</li>
               </ul>
               <button v-if="plan.id !== 'free' || !subscription" type="button" class="btn" :class="{ primary: plan.id === (route.selectedPlan ?? 'plus') && !planButton(plan.id).disabled, 'billing-free-current': plan.id === 'free' }" :disabled="planButton(plan.id).disabled" :aria-label="planButton(plan.id).accessibleName" :aria-describedby="account.storage > 0 ? `storage-${plan.id}` : undefined" @click="pick(plan.id)">{{ planButton(plan.id).label }}</button>
               <p v-if="plan.id === 'free'" class="billing-shop-credit"><button type="button" class="btn link" @click="go('usage')">{{ t('viewUsage') }}</button></p>
@@ -1386,7 +1469,6 @@ function confirmModal() {
             </i18n-t>
             <i18n-t keypath="aiNote" tag="p" scope="global">
               <template #title><strong>{{ t('tokens') }}</strong></template>
-              <template #noRollover><strong>{{ t('checkoutQuotaNoRollover') }}</strong></template>
             </i18n-t>
             <i18n-t keypath="cancellationNote" tag="p" scope="global">
               <template #title><strong>{{ t('renewal') }}</strong></template>
@@ -1410,8 +1492,8 @@ function confirmModal() {
               <p v-else class="bc-free-plan-note">{{ t('freeNoPayment') }}</p>
               <div class="bundle-inclusions">
                 <div><HardDrive class="icon" /><span><strong>{{ size(current.storage) }}</strong> {{ t('planStorageCapacity') }}</span></div>
-                <div><Sparkles class="icon" /><span><strong>{{ number(current.tokens) }}</strong> {{ t('quotaMonthly') }}</span></div>
-                <div v-if="!inactive"><Network class="icon" aria-hidden="true" /><span><strong>{{ publicGatewayCapacityMb }} MB</strong> {{ t('publicGatewayCapacity') }}</span></div>
+                <div><Sparkles class="icon" /><span><strong>{{ number(current.tokens) }}</strong> {{ t('checkoutTokenQuota') }}</span></div>
+                <div v-if="!inactive"><Network class="icon" aria-hidden="true" /><span><strong>{{ publicGatewayCapacityMiB }} MiB</strong> {{ t('publicGatewayCapacity') }}</span></div>
                 <div><ShieldCheck class="icon" /><span>{{ t('included') }}</span></div>
               </div>
             </template>
@@ -1712,19 +1794,11 @@ function confirmModal() {
                   <div class="bc-checkout-quota">
                     <dt>{{ t('checkoutTokenQuota') }}</dt>
                     <dd>{{ number(planFor(currentOrder.plan).tokens) }}</dd>
-                    <dd class="bc-checkout-quota-note">{{ t('checkoutQuotaNote', { noRollover: t('checkoutQuotaNoRollover') }) }}</dd>
+                    <dd class="bc-checkout-quota-note">{{ t('checkoutQuotaNote') }}</dd>
                   </div>
                   <div class="bc-checkout-quota">
                     <dt>{{ t('publicGatewayCapacity') }}</dt>
-                    <dd>{{ publicGatewayCapacityMb }} MB</dd>
-                  </div>
-                  <div class="bc-checkout-quota">
-                    <dt>{{ t('planHosts') }}</dt>
-                    <dd>{{ number(planFor(currentOrder.plan).hosts) }}</dd>
-                  </div>
-                  <div class="bc-checkout-quota">
-                    <dt>{{ t('planDownloadAllowance') }}</dt>
-                    <dd>{{ size(planFor(currentOrder.plan).downloadGb) }}</dd>
+                    <dd>{{ publicGatewayCapacityMiB }} MiB</dd>
                   </div>
                 </dl>
               </section>
@@ -1902,8 +1976,9 @@ function confirmModal() {
     <div class="dialog-title"><h2 id="modal-title" ref="dialogHeading" tabindex="-1">{{ t(modalTitle) }}</h2><button type="button" class="btn icon-only" :aria-label="t('close')" @click="dialog?.close()">×</button></div>
     <div class="dialog-content">
       <template v-if="modal === 'scenarios'">
-        <fieldset class="scenario-profiles"><legend>{{ t('demoProfile') }}</legend><button v-for="item in profiles" :key="item" type="button" class="btn" :aria-pressed="profile === item" @click="switchProfile(item)">{{ t(item) }}</button></fieldset>
-        <p v-if="!personal" class="scenario-profile-note">{{ t('organizationMemberNote') }}</p>
+        <fieldset class="scenario-profiles"><legend>{{ t('demoMembership') }}</legend><button v-for="item in membershipScenes" :key="item" type="button" class="btn" :aria-pressed="membershipScene === item" @click="selectMembershipScene(item)">{{ t(item) }}</button></fieldset>
+        <p v-if="canSwitchOrganization" class="scenario-profile-note">{{ t('multiOrgSceneNote') }}</p>
+        <p v-else-if="!personal" class="scenario-profile-note">{{ t('personalOnlyNote') }}</p>
         <template v-if="personal">
         <p>{{ t('demoHint') }}</p>
         <div v-if="loadedScenario" class="scenario-reload">
@@ -1925,7 +2000,6 @@ function confirmModal() {
             <option v-for="(label, value) in walletAvailabilityOptions" :key="value" :value="value">{{ t(label) }}</option>
           </select>
         </label>
-        <div v-if="!inFlight && tokenResetDate" class="bc-page-actions"><button type="button" class="btn" @click="nextTokenPeriod(account); dialog?.close(); go('usage')">{{ t('demoTokenReset') }}</button></div>
         <div v-if="subscription?.status === 'active' && !inFlight" class="bc-page-actions"><button type="button" class="btn" @click="nextRenewal(account, 'paid'); dialog?.close(); go('home')">{{ t('demoRenewal') }}</button><button type="button" class="btn" @click="nextRenewal(account, 'failed'); dialog?.close(); go('home')">{{ t('demoFailedRenewal') }}</button></div>
         </template>
       </template>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { publicPlans, planPrice, publicGatewayCapacityMb, yearlySavings } from '@hfl/subscription-preview-model'
+import { publicPlans, planPrice, publicGatewayCapacityMiB, yearlySavings } from '@hfl/subscription-preview-model'
 import { enterpriseContactHref, type HomeLocale } from './homeCopy'
 import { subscriptionPreviewCopy } from './subscriptionPreviewCopy'
 
@@ -59,9 +59,7 @@ function subscriptionLink() {
         <ul>
           <li><strong>{{ number.format(plan.storage) }} GB</strong> {{ copy.storage }}</li>
           <li><strong>{{ number.format(plan.tokens) }}</strong> {{ copy.tokens }}</li>
-          <li><strong>{{ number.format(plan.hosts) }}</strong> {{ copy.hosts }}</li>
-          <li><strong>{{ number.format(plan.downloadGb) }} GB</strong> {{ copy.download }}</li>
-          <li><strong>{{ publicGatewayCapacityMb }} MB</strong> {{ copy.gateway }}</li>
+          <li><strong>{{ publicGatewayCapacityMiB }} MiB</strong> {{ copy.gateway }}</li>
         </ul>
         <a class="button" :class="plan.id === 'plus' ? 'button-primary' : 'button-secondary'" :href="subscriptionLink()">
           {{ copy.signInToStart }}

@@ -70,7 +70,7 @@ button:disabled {
   outline-offset: 3px;
 }
 
-.icon, .topbar svg, .sidebar svg {
+.icon, .topbar svg:not(.org-switcher svg), .sidebar svg {
   width: 16px;
   height: 16px;
   flex: none;
@@ -109,11 +109,35 @@ button:disabled {
 }
 
 .toptools {
+  --nav-utility-border-hover: rgba(109, 94, 246, 0.52);
+  --nav-utility-hover-bg: rgba(109, 94, 246, 0.1);
   margin-left: auto;
   gap: 10px;
 }
 
-.topbar button, .user-chip {
+.topbar .org-switcher {
+  --tnav-text: #f8fafc;
+  --tz-border: rgba(34, 197, 94, 0.24);
+  --el-color-primary: var(--purple);
+}
+
+.org-switcher-popover.el-popper,
+.el-message-box.hfl-message-box--organization-switch {
+  --color-primary: var(--purple);
+  --color-primary-hover: #4e3fd4;
+  --color-primary-light: #f2f0fe;
+  --color-primary-hover-gradient-start: #4e3fd4;
+  --color-primary-hover-gradient-end: #4e3fd4;
+  --color-border-light: #f2f2f6;
+  --el-bg-color-overlay: #fff;
+  --el-text-color-primary: #1c1c26;
+  --el-text-color-regular: var(--text);
+  --el-text-color-secondary: #70707e;
+  --el-border-color-lighter: #f2f2f6;
+  --el-fill-color-light: #fafafa;
+}
+
+.topbar button:not(.org-switcher__trigger), .user-chip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -235,6 +259,7 @@ button:disabled {
 
 .bc-console { display: flex; flex-direction: column; height: calc(100dvh - var(--header)); }
 .bc-console > .app { flex: 1; height: auto; min-height: 0; }
+.bc-configuration-frame { display: block; flex: 1; min-width: 0; height: 100%; border: 0; }
 .bc-recovery-strip { display: flex; align-items: center; gap: 12px; padding: 10px clamp(12px, 3vw, 40px); background: #fff5df; color: #674410; border-bottom: 1px solid #ead6ad; font-size: 13px; }
 .bc-recovery-strip[data-urgent='true'] { background: #fff0ed; color: #8b352a; border-color: #f1cfc8; }
 .bc-recovery-strip--quiet { background: #f3efff; color: #514182; border-color: #e0d7f8; }
@@ -2918,6 +2943,14 @@ button:disabled {
   .toptools {
     gap: 4px;
     min-width: 0;
+  }
+
+  .topbar--multi-org .org-switcher__trigger {
+    max-width: clamp(92px, 34vw, 210px);
+  }
+
+  .topbar--multi-org :is(.subscription-language-trigger, .user-chip) > span {
+    display: none;
   }
 
   .account-menu {

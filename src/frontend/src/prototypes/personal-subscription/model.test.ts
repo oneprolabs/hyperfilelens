@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { existingCheckoutOrder, expireCheckoutOrders, quoteCheckout, submitCheckoutOrder } from './model'
 import { changePurchaseCycle, checkoutAutoRenewal, confirmDemoRenewalCard, publicPlans, reconcileDemoPayment, submitDemoRenewalCard } from './model'
-import { addDays, billingRecordFor, canManuallyRenew, changeRenewalPaymentMethod, createOrder, demoCheckoutTaxBreakdown, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, nextTokenPeriod, nextTokenResetDate, periodEnd, planFor, planPrice, plans, recoveryFor, refreshDemoPayment, renewalPaymentMethodFor, settle, submitDemoPayment, switchToFree, willAutoRenew, renewalReminderFor, yearlySavings } from './model'
+import { addDays, billingRecordFor, canManuallyRenew, changeRenewalPaymentMethod, createOrder, demoCheckoutTaxBreakdown, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, periodEnd, planFor, planPrice, plans, recoveryFor, refreshDemoPayment, renewalPaymentMethodFor, settle, submitDemoPayment, switchToFree, willAutoRenew, renewalReminderFor, yearlySavings } from './model'
 
 describe('personal subscription preview', () => {
   const checkoutTime = Date.parse('2026-12-01T12:00:00Z')
@@ -426,16 +426,14 @@ describe('personal subscription preview', () => {
     expect(order.status).toBe('paid')
   })
 
-  it('resets free AI on the first of the next calendar month without changing storage', () => {
+  it('preserves cumulative AI usage when a free user starts a paid plan', () => {
     const account = newAccount()
     account.totalTokens = planFor('free').tokens
     account.input = account.totalTokens
     account.storage = 0.5
 
-    expect(nextTokenResetDate(account)).toBe('2026-12-01')
-    nextTokenPeriod(account)
-    expect(account).toMatchObject({ today: '2026-12-01', totalTokens: 0, input: 0, storage: 0.5 })
-    expect(nextTokenResetDate(account)).toBe('2027-01-01')
+    settle(account, createOrder(account, { plan: 'plus', cycle: 'monthly' }, 'purchase'), 'paid')
+    expect(account).toMatchObject({ totalTokens: 100_000, input: 100_000, storage: 0.5, subscription: { plan: 'plus' } })
   })
 
   it.each([
@@ -467,8 +465,8 @@ describe('personal subscription preview', () => {
   })
 
   it('uses trial pricing for public plans without changing allowances or Max pricing', () => {
-    expect(plans.map(({ id, storage, tokens, monthly, hosts, downloadGb }) => [id, storage, tokens, monthly, hosts, downloadGb])).toEqual([
-      ['free', 1, 100_000, 0, 1, 1], ['plus', 50, 2_000_000, 5.81, 3, 10], ['pro', 200, 10_000_000, 24.99, 5, 50], ['max', 500, 30_000_000, 44.57, 10, 100],
+    expect(plans.map(({ id, storage, tokens, monthly }) => [id, storage, tokens, monthly])).toEqual([
+      ['free', 1, 100_000, 0], ['plus', 50, 2_000_000, 5.81], ['pro', 200, 10_000_000, 24.99], ['max', 500, 30_000_000, 44.57],
     ])
     expect(plans.map(({ id }) => planPrice({ plan: id, cycle: 'yearly' }))).toEqual([0, 63.91, 274.89, 445.70])
     expect(plans.map(({ id }) => yearlySavings(id))).toEqual([0, 5.81, 24.99, 89.14])
@@ -571,17 +569,16 @@ describe('personal subscription preview', () => {
     expect(Date.parse(upgrade.paidAt!)).toBeGreaterThan(Date.parse(upgrade.createdAt!))
   })
 
-  it('resets yearly AI usage monthly without changing the storage or billing period', () => {
+  it('preserves cumulative AI usage and storage across yearly renewal', () => {
     const account = newAccount()
     const order = createOrder(account, { plan: 'plus', cycle: 'yearly' }, 'purchase')
     settle(account, order, 'paid')
     account.input = 2500
+    account.output = 500
+    account.totalTokens = 3000
     account.storage = 7
-    nextTokenPeriod(account)
-    expect(account.input).toBe(0)
-    expect(account.tokenReset).toBe('2027-01-11')
-    expect(account.storage).toBe(7)
-    expect(account.subscription?.end).toBe('2027-11-11')
+    nextRenewal(account, 'paid')
+    expect(account).toMatchObject({ input: 2500, output: 500, totalTokens: 3000, storage: 7, subscription: { end: '2028-11-11' } })
   })
 
   it('preserves storage on failed renewal and retries the same order', () => {
@@ -606,7 +603,7 @@ describe('personal subscription preview', () => {
   it('prorates a late yearly upgrade and keeps the original renewal date', () => {
     const account = newAccount()
     settle(account, createOrder(account, { plan: 'plus', cycle: 'yearly' }, 'purchase'), 'paid')
-    for (let month = 0; month < 11; month++) nextTokenPeriod(account)
+    account.today = '2027-10-11'
     const upgrade = createOrder(account, { plan: 'pro', cycle: 'yearly' }, 'upgrade')
     expect(upgrade).toMatchObject({ effective: '2027-10-11', end: '2027-11-11', amount: 17.92, price: 274.89 })
     settle(account, upgrade, 'paid')

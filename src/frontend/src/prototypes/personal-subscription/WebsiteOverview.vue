@@ -5,15 +5,15 @@ import { useI18n } from 'vue-i18n'
 import { ChevronRight } from 'lucide-vue-next'
 import Dashboard from '../../pages/Dashboard.vue'
 import type { DashboardOverview } from '../../lib/dashboardApi'
-import type { Account, planFor } from './model'
+import { publicGatewayCapacityMiB, type Account, type Order, type planFor } from './model'
 
-const props = defineProps<{ plan: ReturnType<typeof planFor>; account: Account }>()
-const emit = defineEmits<{ subscription: []; plans: []; usage: []; scope: [] }>()
+const props = defineProps<{ plan: ReturnType<typeof planFor>; account: Account; personal: boolean }>()
+const emit = defineEmits<{ subscription: []; plans: []; usage: []; scope: []; order: [Order] }>()
 const { t, locale } = useI18n()
 const router = useRouter()
 const stopGuard = router.beforeEach((to) => {
   if (to.path === '/') return
-  if (to.path === '/node/subscription') emit('subscription')
+  if (props.personal && to.path === '/node/subscription') emit('subscription')
   else emit('scope')
   return false
 })
@@ -28,6 +28,7 @@ const tokenUsageHint = computed(() => {
   if (props.account.usageStatus === 'partial') return 'demoUsagePartial'
 })
 const subscriptionStatus = computed(() => props.account.subscription?.status)
+const pendingOrder = computed(() => props.account.orders.find(order => order.status === 'pending'))
 const isPreviousPlan = computed(() => subscriptionStatus.value !== undefined && subscriptionStatus.value !== 'active')
 const quotaWarning = computed(() => {
   if (isPreviousPlan.value) return
@@ -74,7 +75,7 @@ const snapshot = computed<DashboardOverview>(() => ({
   <main class="preview-overview">
     <Dashboard :key="plan.id" :overview-snapshot="snapshot">
       <template #overview-quota>
-        <section class="overview-plan-summary" aria-labelledby="overview-quota-title">
+        <section v-if="personal" class="overview-plan-summary" aria-labelledby="overview-quota-title">
           <header class="overview-plan-heading">
             <h3 id="overview-quota-title">{{ t('overviewPlanAndUsage') }}</h3>
             <p class="overview-plan-identity">
@@ -90,8 +91,8 @@ const snapshot = computed<DashboardOverview>(() => ({
               <dd><strong>{{ number(account.storage) }}</strong><span> / {{ number(plan.storage) }} GB</span></dd>
             </div>
             <div>
-              <dt>{{ t('overviewDownloadAllowance') }}</dt>
-              <dd><strong>{{ number(plan.downloadGb) }}</strong><span> GB</span></dd>
+              <dt>{{ t('publicGatewayCapacity') }}</dt>
+              <dd><strong>0</strong><span> / {{ publicGatewayCapacityMiB }} MiB</span></dd>
             </div>
             <div>
               <dt>{{ t('tokenUsage') }}</dt>
@@ -108,6 +109,10 @@ const snapshot = computed<DashboardOverview>(() => ({
           </div>
           <p v-if="isPreviousPlan" id="overview-previous-allowances" class="overview-plan-note">{{ t('overviewPreviousAllowances') }}</p>
           <p v-else-if="quotaWarning" class="overview-plan-note overview-quota-warning" role="status">{{ t(quotaWarning) }}</p>
+          <p v-if="pendingOrder" class="overview-plan-note overview-quota-warning overview-pending-order" role="status">
+            <span>{{ t('overviewPendingOrder', { plan: t(pendingOrder.plan), cycle: t(pendingOrder.cycle) }) }}</span>
+            <button type="button" class="btn link" @click="emit('order', pendingOrder)">{{ t('orderDetails') }}</button>
+          </p>
         </section>
       </template>
     </Dashboard>
@@ -219,6 +224,13 @@ const snapshot = computed<DashboardOverview>(() => ({
   font-weight: 650;
   color: var(--ink);
 }
+.overview-pending-order {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
 .overview-plan-actions {
   grid-area: actions;
   display: flex;

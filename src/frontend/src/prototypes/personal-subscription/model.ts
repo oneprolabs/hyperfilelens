@@ -1,8 +1,8 @@
 export const plans = [
-  { id: 'free', storage: 1, tokens: 100_000, monthly: 0, hosts: 1, downloadGb: 1 },
-  { id: 'plus', storage: 50, tokens: 2_000_000, monthly: 5.81, hosts: 3, downloadGb: 10 },
-  { id: 'pro', storage: 200, tokens: 10_000_000, monthly: 24.99, hosts: 5, downloadGb: 50 },
-  { id: 'max', storage: 500, tokens: 30_000_000, monthly: 44.57, hosts: 10, downloadGb: 100 },
+  { id: 'free', storage: 1, tokens: 100_000, monthly: 0 },
+  { id: 'plus', storage: 50, tokens: 2_000_000, monthly: 5.81 },
+  { id: 'pro', storage: 200, tokens: 10_000_000, monthly: 24.99 },
+  { id: 'max', storage: 500, tokens: 30_000_000, monthly: 44.57 },
 ] as const
 
 export const publicPlans = plans.filter(plan => plan.id !== 'max')
@@ -10,7 +10,7 @@ export const publicPlans = plans.filter(plan => plan.id !== 'max')
 const publicYearlyMonthsSaved = 1
 const legacyMaxYearlyMonthsSaved = 2
 const monthsPerYear = 12
-export const publicGatewayCapacityMb = 100
+export const publicGatewayCapacityMiB = 100
 
 export type PlanId = typeof plans[number]['id']
 export type Cycle = 'monthly' | 'yearly'
@@ -30,7 +30,7 @@ export interface Order extends Choice { id: string; date: string; status: OrderS
 type ScheduleInterruption = { date: string; reason: 'manualRenewal' | 'storage' | 'noPaymentMethod' | 'paymentFailed' | 'unknown'; orderId?: string }
 export interface SubscriptionEvent { id: string; action: 'subscriptionPlanChange' | 'subscriptionEnded' | 'subscriptionSwitchToFree'; before: Choice; after?: Choice; requested?: string; expected?: string; applied?: string; end?: string; status: 'scheduled' | 'applied' | 'cancelled' | 'replaced' | 'blocked' | 'awaitingManualRenewal'; changedOn?: string; orderId?: string; interruption?: ScheduleInterruption }
 export interface Subscription extends Choice { status: 'active' | 'pastDue' | 'expired'; start: string; end: string; billingDay?: number; autoRenew: boolean; scheduled?: Choice; paymentMethod?: PaymentMethod; renewalPaymentMethod?: RenewalPaymentMethod | null; renewalCardLast4?: string; demoRenewalCardPending?: string; authorizedRenewalMethods?: RenewalPaymentMethod[]; renewalBlocked?: 'storage' }
-export interface Account { today: string; tokenReset: string | null; storage: number; input: number; output: number; totalTokens: number | null; usageStatus: UsageStatus; subscription: Subscription | null; orders: Order[]; subscriptionEvents?: SubscriptionEvent[] }
+export interface Account { today: string; storage: number; input: number; output: number; totalTokens: number | null; usageStatus: UsageStatus; subscription: Subscription | null; orders: Order[]; subscriptionEvents?: SubscriptionEvent[] }
 
 const snapshotChoice = ({ plan, cycle }: Choice): Choice => ({ plan, cycle })
 
@@ -95,7 +95,6 @@ export function switchToFree(account: Account): boolean {
   updateScheduledChange(account, 'cancelled')
   recordSubscriptionEvent(account, { action: 'subscriptionSwitchToFree', before: snapshotChoice(account.subscription), after: { plan: 'free', cycle: 'monthly' }, applied: account.today, status: 'applied' })
   account.subscription = null
-  account.tokenReset = periodEnd(account.today, 'monthly', 1)
   for (const order of account.orders) if (order.status === 'pending' || order.status === 'failed') setOrderIssue(account, order, 'superseded')
   return true
 }
@@ -192,7 +191,7 @@ export const periodEnd = (date: string, cycle: Cycle, day = dayOfMonth(date)) =>
 
 export function newAccount(): Account {
   const today = '2026-11-11'
-  return { today, tokenReset: periodEnd(today, 'monthly', 1), storage: 0, input: 0, output: 0, totalTokens: 0, usageStatus: 'complete', subscription: null, orders: [] }
+  return { today, storage: 0, input: 0, output: 0, totalTokens: 0, usageStatus: 'complete', subscription: null, orders: [] }
 }
 
 export const renewalReminderDays = 30
@@ -214,14 +213,6 @@ export const isAwaitingCompletion = (order: Order) => ['processing', 'activating
 export function canManuallyRenew(account: Account) {
   const { subscription, today, orders } = account
   return subscription?.status === 'expired' && today >= subscription.end && account.storage <= planFor((subscription.scheduled ?? subscription).plan).storage && !orders.some(isAwaitingCompletion)
-}
-
-function resetTokens(account: Account, start: string) {
-  account.tokenReset = periodEnd(start, 'monthly', account.subscription?.billingDay ?? (account.subscription ? dayOfMonth(account.subscription.start) : 1))
-  account.input = 0
-  account.output = 0
-  account.totalTokens = 0
-  account.usageStatus = 'complete'
 }
 
 export function quoteCheckout(account: Account, choice: Choice, action: Order['action']): Order {
@@ -364,7 +355,6 @@ export function settle(account: Account, order: Order, outcome: Outcome, charge?
     plan: order.plan, cycle: order.cycle, status: 'active', start, end: order.end, billingDay,
     autoRenew, paymentMethod, renewalPaymentMethod, renewalCardLast4, demoRenewalCardPending: previous?.demoRenewalCardPending, authorizedRenewalMethods,
   }
-  if (!extendsCurrent && order.action !== 'upgrade' && start <= account.today) resetTokens(account, start)
   for (const other of account.orders) {
     if (other.id !== order.id && ['pending', 'failed'].includes(other.status)) setOrderIssue(account, other, 'superseded')
   }
@@ -425,17 +415,4 @@ export function nextRenewal(account: Account, result: 'paid' | 'failed') {
     updateScheduledChange(account, 'blocked', order, 'paymentFailed')
     subscription.status = 'pastDue'
   }
-}
-
-export function nextTokenResetDate(account: Account) {
-  const { subscription, tokenReset } = account
-  if (!subscription) return periodEnd(account.today, 'monthly', 1)
-  return subscription?.status === 'active' && tokenReset && tokenReset < subscription.end ? tokenReset : null
-}
-
-export function nextTokenPeriod(account: Account) {
-  const resetDate = nextTokenResetDate(account)
-  if (!resetDate || account.orders.some(isAwaitingCompletion)) return
-  account.today = resetDate
-  resetTokens(account, account.today)
 }
