@@ -194,6 +194,21 @@ export function newAccount(): Account {
   return { today, storage: 0, input: 0, output: 0, totalTokens: 0, usageStatus: 'complete', subscription: null, orders: [] }
 }
 
+export function nextTokenResetDate(today: string): string {
+  return periodEnd(`${today.slice(0, 7)}-01`, 'monthly')
+}
+
+export function advanceAccountDate(account: Account, today: string) {
+  if (today < account.today) return
+  if (today >= nextTokenResetDate(account.today)) {
+    account.input = 0
+    account.output = 0
+    account.totalTokens = 0
+    account.usageStatus = 'complete'
+  }
+  account.today = today
+}
+
 export const renewalReminderDays = 30
 export const urgentRenewalReminderDays = 7
 const dayMilliseconds = 86_400_000
@@ -386,7 +401,7 @@ export function reconcileDemoPayment(account: Account, order: Order) {
 export function nextRenewal(account: Account, result: 'paid' | 'failed') {
   const subscription = account.subscription
   if (!subscription || subscription.status !== 'active' || account.orders.some(isAwaitingCompletion)) return
-  account.today = subscription.end
+  advanceAccountDate(account, subscription.end)
   if (!subscription.autoRenew) {
     updateScheduledChange(account, 'awaitingManualRenewal', undefined, 'manualRenewal')
     recordSubscriptionEvent(account, { action: 'subscriptionEnded', before: snapshotChoice(subscription), applied: account.today, status: 'applied' })

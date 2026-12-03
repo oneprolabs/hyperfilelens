@@ -16,7 +16,7 @@ import { notifyError, notifySuccess } from '../../lib/notify'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { ArrowDown, ArrowLeft, ArrowUp, Bell, Building2, CalendarX, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Clock, Copy, CreditCard, FlaskConical, Gauge, HardDrive, Layers, Mail, Network, ReceiptText, RefreshCw, ShieldCheck, Sparkles, UserRound, Users, XCircle } from 'lucide-vue-next'
 import logo from '../../../public/brand/images/hyperfilelens-lockup-on-dark.png'
-import { billingRecordFor, checkoutAutoRenewal, confirmDemoRenewalCard, createOrder, isAwaitingCompletion, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, planFor, planPrice, publicPlans, publicGatewayCapacityMiB, refreshDemoPayment, renewalPaymentMethodFor, renewalReminderDays, renewalReminderFor, settle, submitDemoPayment, submitDemoRenewalCard, urgentRenewalReminderDays, walletMethods, yearlySavings } from './model'
+import { advanceAccountDate, billingRecordFor, checkoutAutoRenewal, confirmDemoRenewalCard, createOrder, isAwaitingCompletion, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, nextTokenResetDate, planFor, planPrice, publicPlans, publicGatewayCapacityMiB, refreshDemoPayment, renewalPaymentMethodFor, renewalReminderDays, renewalReminderFor, settle, submitDemoPayment, submitDemoRenewalCard, urgentRenewalReminderDays, walletMethods, yearlySavings } from './model'
 import type { Account, Choice, Cycle, Order, Outcome, PaymentMethod, PlanId, RenewalCardSetupResult, StripePreviewCharge } from './model'
 import { addDays, checkoutLifetimeMinutes, demoCheckoutTaxBreakdown, demoRecoveryDays, existingCheckoutOrder, expireCheckoutOrders, quoteCheckout, reconcileDemoPayment, recoveryFor, setOrderIssue, setScheduledChange, submitCheckoutOrder, switchToFree } from './model'
 import { formatRecoveryDeadline } from './recoveryTime'
@@ -709,6 +709,10 @@ const orderPeriod = computed(() => {
   return null
 })
 const inFlight = computed(() => account.value.orders.find(isAwaitingCompletion))
+const tokenResetDate = computed(() => nextTokenResetDate(account.value.today))
+const canDemoTokenReset = computed(() => !account.value.orders.some(order => order.status === 'pending' || isAwaitingCompletion(order)) && (
+  !subscription.value || (subscription.value.status === 'active' && tokenResetDate.value < subscription.value.end)
+))
 const pending = computed(() => inFlight.value ?? account.value.orders.find(order => ['pending', 'failed'].includes(order.status)))
 const mergedRenewalFailure = computed(() => isFailedRenewalForSubscription(subscription.value, pending.value))
 const orderBannerCopy: Partial<Record<Order['status'], { title: string; action: string; note?: string }>> = {
@@ -1118,7 +1122,7 @@ function loadScenario(scene: typeof scenarios[number]) {
       if (renewal?.days !== undefined && next.subscription) {
         const reminderDate = new Date(next.subscription.end)
         reminderDate.setUTCDate(reminderDate.getUTCDate() - renewal.days)
-        next.today = reminderDate.toISOString().slice(0, 10)
+        advanceAccountDate(next, reminderDate.toISOString().slice(0, 10))
       }
       const plan = planFor(order.plan)
       next.storage = scheduledStorageExceeded ? 105 : scene === 'demoStorage' ? plan.storage + 5 : scene === 'demoUsageNearLimits' ? plan.storage * 0.95 : 28.6
@@ -1144,7 +1148,7 @@ function loadScenario(scene: typeof scenarios[number]) {
       if (offset !== undefined && next.subscription) {
         next.subscription.autoRenew = false
         nextRenewal(next, 'paid')
-        next.today = addDays(next.today, offset)
+        advanceAccountDate(next, addDays(next.today, offset))
         if (scene === 'demoRecoveryProtected') settle(next, createOrder(next, next.subscription, 'renewal'), 'activationIssue')
         if (scene === 'demoRecoveryFreeEligible') next.storage = 0.8
       }
@@ -1625,6 +1629,7 @@ function confirmModal() {
             <div class="bundle-meter-heading"><strong>{{ meter.label }}</strong><span :class="{ 'billing-state neutral': inactive && meter.key === 'token' }">{{ meter.used }}<template v-if="meter.limit !== null"> / {{ meter.limit }}</template></span></div>
             <div v-if="meter.percent !== null" class="bundle-track" :class="{ 'is-full': meter.full }" role="progressbar" :aria-label="meter.label" :aria-valuenow="meter.percent" aria-valuemin="0" aria-valuemax="100"><span :style="{ width: `${meter.percent}%` }" /></div>
             <p v-if="meter.note">{{ meter.note }}</p>
+            <p v-if="view === 'usage' && !inactive && meter.key === 'token'">{{ t('nextTokenReset', { date: date(tokenResetDate) }) }}</p>
             <p v-if="view === 'usage' && meter.key === 'storage' && usageRenewalStorageNote">{{ usageRenewalStorageNote }}</p>
             <div v-if="meter.notice" :class="[meter.full ? 'billing-notice' : 'bc-usage-near-limit', { 'bc-quota-notice-with-action': meter.upgradeAction }]">
               <span>{{ t(meter.notice) }}</span>
@@ -2000,7 +2005,13 @@ function confirmModal() {
             <option v-for="(label, value) in walletAvailabilityOptions" :key="value" :value="value">{{ t(label) }}</option>
           </select>
         </label>
-        <div v-if="subscription?.status === 'active' && !inFlight" class="bc-page-actions"><button type="button" class="btn" @click="nextRenewal(account, 'paid'); dialog?.close(); go('home')">{{ t('demoRenewal') }}</button><button type="button" class="btn" @click="nextRenewal(account, 'failed'); dialog?.close(); go('home')">{{ t('demoFailedRenewal') }}</button></div>
+        <div v-if="canDemoTokenReset || (subscription?.status === 'active' && !inFlight)" class="bc-page-actions">
+          <button v-if="canDemoTokenReset" type="button" class="btn" @click="advanceAccountDate(account, tokenResetDate); refreshUsage(); dialog?.close(); go('usage')">{{ t('demoAdvanceTokenMonth') }}</button>
+          <template v-if="subscription?.status === 'active' && !inFlight">
+            <button type="button" class="btn" @click="nextRenewal(account, 'paid'); dialog?.close(); go('home')">{{ t('demoRenewal') }}</button>
+            <button type="button" class="btn" @click="nextRenewal(account, 'failed'); dialog?.close(); go('home')">{{ t('demoFailedRenewal') }}</button>
+          </template>
+        </div>
         </template>
       </template>
       <template v-else-if="modal === 'cancelOrder' && checkoutOrder">

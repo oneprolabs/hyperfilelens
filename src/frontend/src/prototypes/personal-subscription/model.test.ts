@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { existingCheckoutOrder, expireCheckoutOrders, quoteCheckout, submitCheckoutOrder } from './model'
 import { changePurchaseCycle, checkoutAutoRenewal, confirmDemoRenewalCard, publicPlans, reconcileDemoPayment, submitDemoRenewalCard } from './model'
-import { addDays, billingRecordFor, canManuallyRenew, changeRenewalPaymentMethod, createOrder, demoCheckoutTaxBreakdown, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, periodEnd, planFor, planPrice, plans, recoveryFor, refreshDemoPayment, renewalPaymentMethodFor, settle, submitDemoPayment, switchToFree, willAutoRenew, renewalReminderFor, yearlySavings } from './model'
+import { addDays, advanceAccountDate, billingRecordFor, canManuallyRenew, changeRenewalPaymentMethod, createOrder, demoCheckoutTaxBreakdown, isFailedRenewalForSubscription, nearingQuota, newAccount, nextRenewal, nextTokenResetDate, periodEnd, planFor, planPrice, plans, recoveryFor, refreshDemoPayment, renewalPaymentMethodFor, settle, submitDemoPayment, switchToFree, willAutoRenew, renewalReminderFor, yearlySavings } from './model'
 
 describe('personal subscription preview', () => {
   const checkoutTime = Date.parse('2026-12-01T12:00:00Z')
@@ -245,10 +245,12 @@ describe('personal subscription preview', () => {
     account.totalTokens = 85_000
     account.storage = 2
     nextRenewal(account, 'paid')
+    expect(account.totalTokens).toBe(0)
     expect(switchToFree(account)).toBe(false)
     account.storage = 1
+    account.totalTokens = 5_000
     expect(switchToFree(account)).toBe(true)
-    expect(account).toMatchObject({ subscription: null, totalTokens: 85_000, storage: 1 })
+    expect(account).toMatchObject({ subscription: null, totalTokens: 5_000, storage: 1 })
   })
 
   it('matches a failed renewal only to its overdue subscription and scheduled term', () => {
@@ -426,7 +428,7 @@ describe('personal subscription preview', () => {
     expect(order.status).toBe('paid')
   })
 
-  it('preserves cumulative AI usage when a free user starts a paid plan', () => {
+  it('preserves this month’s AI usage when a free user starts a paid plan', () => {
     const account = newAccount()
     account.totalTokens = planFor('free').tokens
     account.input = account.totalTokens
@@ -569,7 +571,7 @@ describe('personal subscription preview', () => {
     expect(Date.parse(upgrade.paidAt!)).toBeGreaterThan(Date.parse(upgrade.createdAt!))
   })
 
-  it('preserves cumulative AI usage and storage across yearly renewal', () => {
+  it('refreshes AI usage independently of yearly renewal without changing storage or billing', () => {
     const account = newAccount()
     const order = createOrder(account, { plan: 'plus', cycle: 'yearly' }, 'purchase')
     settle(account, order, 'paid')
@@ -577,8 +579,26 @@ describe('personal subscription preview', () => {
     account.output = 500
     account.totalTokens = 3000
     account.storage = 7
+    advanceAccountDate(account, '2026-12-01')
+    expect(account).toMatchObject({ input: 0, output: 0, totalTokens: 0, storage: 7, subscription: { end: '2027-11-11' } })
+    expect(account.orders).toHaveLength(1)
+    account.totalTokens = 500
     nextRenewal(account, 'paid')
-    expect(account).toMatchObject({ input: 2500, output: 500, totalTokens: 3000, storage: 7, subscription: { end: '2028-11-11' } })
+    expect(account).toMatchObject({ input: 0, output: 0, totalTokens: 0, storage: 7, subscription: { end: '2028-11-11' } })
+  })
+
+  it('keeps Free usage through the last day and refreshes it only when the UTC month advances', () => {
+    const account = newAccount()
+    advanceAccountDate(account, '2028-02-27')
+    account.totalTokens = planFor('free').tokens
+    expect(nextTokenResetDate(account.today)).toBe('2028-03-01')
+    advanceAccountDate(account, '2028-02-29')
+    expect(account.totalTokens).toBe(planFor('free').tokens)
+    advanceAccountDate(account, '2028-03-01')
+    expect(account.totalTokens).toBe(0)
+    account.totalTokens = 55
+    advanceAccountDate(account, '2028-03-01')
+    expect(account.totalTokens).toBe(55)
   })
 
   it('preserves storage on failed renewal and retries the same order', () => {
