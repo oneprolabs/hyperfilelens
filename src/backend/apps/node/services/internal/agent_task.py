@@ -309,7 +309,10 @@ def run_agent_task_sync(
     Short tasks (e.g. browse directory): dispatch then block on ``task_stream``.
 
     Delivery runs in the same request after the task row is committed so the
-    caller receives a single synchronous outcome.
+    caller receives a single synchronous outcome. A separate persisted summary
+    uses the same encrypted command envelope as async tasks. For summary-bearing
+    calls, server-bound repository authority enables recoverable delivery;
+    otherwise the original request-scoped delivery semantics are preserved.
     """
     org, node = _resolve_org_and_node(
         organization_id=organization_id,
@@ -336,12 +339,18 @@ def run_agent_task_sync(
         if wait_timeout_seconds is not None
         else node_conf.TASK_SYNC_WAIT_SECONDS,
     )
+    task_payload = payload
+    if persisted_payload is not None:
+        task_payload = protect_task_delivery_payload(
+            delivery_payload=payload or {},
+            persisted_payload=persisted_payload,
+        )
     with transaction.atomic():
         task = create_agent_task(
             org=org,
             node=node,
             kind=kind,
-            payload=persisted_payload if persisted_payload is not None else payload,
+            payload=task_payload,
             correlation_type=correlation_type,
             correlation_id=correlation_id,
             requesting_organization_id=requesting_organization_id,
@@ -362,7 +371,14 @@ def run_agent_task_sync(
     ):
         task = deliver_agent_task(
             task=task,
-            delivery_payload=payload if persisted_payload is not None else None,
+            # An encrypted command alone is not authority to replay an operation.
+            # In particular, NAS mount/unmount must still fail on reconnect
+            # rather than execute stale resource bindings in the background.
+            delivery_payload=(
+                payload
+                if persisted_payload is not None and repository_authority is None
+                else None
+            ),
         )
         outcome = _wait_for_agent_task(
             task_id=task_id,
