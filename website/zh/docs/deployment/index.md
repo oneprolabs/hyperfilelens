@@ -31,4 +31,4 @@ description: 根据使用方式部署 HyperFileLens 控制平面、备份组件�
 
 运营 Personal Edition 时，由具有相应权限的运营人员准备托管对象存储及临时凭证签发身份。此能力需要企业版支持，不是普通个人用户的必做配置。
 
-从[托管存储概述](/zh/docs/deployment/personal-edition/managed-storage/)开始，再按实际服务选择[华为云 OBS](/zh/docs/deployment/personal-edition/managed-storage/huawei)、[阿里云 OSS](/zh/docs/deployment/personal-edition/managed-storage/aliyun)、[AWS S3](/zh/docs/deployment/personal-edition/managed-storage/aws)、[RustFS](/zh/docs/deployment/personal-edition/managed-storage/rustfs)或 [MinIO](/zh/docs/deployment/personal-edition/managed-storage/minio) 的最小权限接入步骤。
+从[托管存储概述](/zh/docs/deployment/personal-edition/managed-storage/)开始，再按实际服务选择[华为云 OBS](/zh/docs/deployment/personal-edition/managed-storage/huawei)、[阿里云 OSS](/zh/docs/deployment/personal-edition/managed-storage/aliyun)或 [RustFS](/zh/docs/deployment/personal-edition/managed-storage/rustfs) 的最小权限接入步骤。

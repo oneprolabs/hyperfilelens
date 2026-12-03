@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { transformWithEsbuild } from 'vite'
+import { resolveConfig } from 'vitepress'
+import { fileURLToPath } from 'node:url'
 
 const website = new URL('../', import.meta.url)
 const directory = 'docs/deployment/personal-edition/managed-storage'
@@ -137,7 +139,7 @@ test('cross-prefix isolation is tested with repository-scoped temporary credenti
   assert.ok(zh.includes(zhCopy.isolationNoParentIdentity))
 })
 
-test('all six operator guides have matching translations and provider ordering', async () => {
+test('retained operator guides keep matching translations and provider ordering', async () => {
   const enNav = await readFile(new URL('.vitepress/config.mts', website), 'utf8')
   const zhNav = await readFile(new URL('.vitepress/navigation/zh.ts', website), 'utf8')
   for (const [locale, nav, label] of [
@@ -169,16 +171,40 @@ test('all six operator guides have matching translations and provider ordering',
   }
 })
 
-test('operator guides retain their page when switching languages in either direction', async () => {
+test('published guides retain their page and unpublished guides use the overview when switching languages', async () => {
   const source = await readFile(new URL('.vitepress/theme/languages.ts', website), 'utf8')
   const { code } = await transformWithEsbuild(source, 'languages.ts', { loader: 'ts' })
-  const { localizedDocPath } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
+  const { localizedDocPath, isPublishedDocRoute } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
   for (const slug of slugs) {
     const route = `/${directory}${slug === 'index' ? '' : `/${slug}`}`
-    const expected = slug === 'index' ? `${route}/` : route
+    const expected = !isPublishedDocRoute(route) || slug === 'index' ? `/${directory}/` : route
     for (const input of [route, `${route}/`, `/zh${route}`, `/zh${route}/`]) {
       assert.equal(localizedDocPath(input, 'en'), expected)
       assert.equal(localizedDocPath(input, 'zh'), `/zh${expected}`)
+    }
+  }
+})
+
+test('AWS and MinIO sources remain available but are excluded from publication in both languages', async () => {
+  const config = await resolveConfig(fileURLToPath(website), 'build')
+  const navigation = JSON.stringify({
+    en: config.site.themeConfig.sidebar,
+    zh: config.site.locales.zh.themeConfig.sidebar,
+  })
+  for (const locale of ['en', 'zh']) {
+    const overview = docs[locale].index
+    const deployment = await readFile(new URL(`${locale}/docs/deployment/index.md`, website), 'utf8')
+    for (const slug of ['aws', 'minio']) {
+      const source = `${locale}/${directory}/${slug}.md`
+      assert.ok(config.userConfig.srcExclude.includes(source), source)
+      assert.ok(!config.pages.includes(source), `${source} must not generate a page or search entry`)
+      assert.ok(docs[locale][slug].length > 1000, `${source} must retain its implementation guide`)
+      assert.ok(!navigation.includes(`${directory}/${slug}`))
+      assert.ok(!overview.includes(`](./${slug})`))
+      assert.ok(!deployment.includes(`${directory}/${slug}`))
+    }
+    for (const slug of ['huawei', 'aliyun', 'rustfs']) {
+      assert.ok(config.pages.includes(`${locale}/${directory}/${slug}.md`))
     }
   }
 })
