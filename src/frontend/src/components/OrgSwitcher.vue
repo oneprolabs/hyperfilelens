@@ -1,19 +1,23 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ElMessageBox } from 'element-plus'
+import { ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessageBox } from 'element-plus'
 import { Building2, ChevronDown } from 'lucide-vue-next'
 import { notifyError } from '../lib/notify'
 import { useOrganizationSwitcher } from '../composables/useOrganizationSwitcher'
 
-withDefaults(defineProps<{ variant?: 'desktop' | 'mobile' }>(), { variant: 'desktop' })
+type SwitcherState = ReturnType<typeof useOrganizationSwitcher>
+const props = withDefaults(defineProps<{
+  variant?: 'desktop' | 'mobile'
+  organizationSource?: Pick<SwitcherState, 'organizations' | 'loading' | 'switching' | 'currentKey' | 'currentName' | 'showSwitcher' | 'switchOrganization'>
+}>(), { variant: 'desktop' })
 const { t } = useI18n()
 const confirming = ref(false)
 const { organizations, loading, switching, currentKey, currentName,
-  showSwitcher, switchOrganization } = useOrganizationSwitcher()
+  showSwitcher, switchOrganization } = props.organizationSource ?? useOrganizationSwitcher()
 
 async function chooseOrganization(value: string) {
-  if (value === currentKey.value || loading.value || switching.value || confirming.value) return
+  if (value === currentKey.value || loading.value || switching.value || confirming.value) return false
   confirming.value = true
   const targetOrganization = organizations.value.find(org => org.key === value)?.name || value
   try {
@@ -27,13 +31,18 @@ async function chooseOrganization(value: string) {
       },
     )
   } catch {
-    return
+    return false
   } finally {
     confirming.value = false
   }
-  try { await switchOrganization(value) }
-  catch { notifyError(t('nav.switchOrganizationFailed')) }
+  try { return await switchOrganization(value) }
+  catch {
+    notifyError(t('nav.switchOrganizationFailed'))
+    return false
+  }
 }
+
+defineExpose({ chooseOrganization })
 </script>
 
 <template>

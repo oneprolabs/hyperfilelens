@@ -31,13 +31,24 @@
   max-width: calc(100vw - 24px);
 }
 
-.nav-dropdown-popover.org-switcher-popover .el-dropdown-menu,
+.nav-dropdown-popover.org-switcher-popover .el-dropdown-menu {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 0 !important;
+  background: transparent !important;
+}
+
 .hfl-language-switcher-popper .el-dropdown-menu {
   display: flex;
   flex-direction: column;
   gap: 2px;
   padding: 0 !important;
   background: transparent !important;
+}
+
+.nav-dropdown-popover.org-switcher-popover .el-dropdown-menu__item {
+  min-width: 0;
 }
 
 .nav-dropdown-popover.org-switcher-popover .el-dropdown-menu__item,
