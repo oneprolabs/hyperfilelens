@@ -10681,7 +10681,7 @@
     "limitsNotConfigured": "个人版用户限额尚未配置。仍可查看用量，但新增消耗仍受限制。请联系平台管理员。",
     "reasons": {
       "storage_attribution": "备份存储用量尚无法完整归属到各个用户。",
-      "workspace_attribution": "部分工作区容量尚无法完整归属或计量。",
+      "workspace_attribution": "部分工作区容量尚无法完整归属或计量。请联系管理员。",
       "unattributed_history": "部分历史 AI 用量没有记录所属用户。",
       "unavailable": "当前无法完整计量用量。"
     }
