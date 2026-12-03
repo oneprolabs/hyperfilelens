@@ -176,6 +176,7 @@ def create_workspace_binding(
     tenant_organization: Organization,
     knowledge_source: LensKnowledgeSource,
     require_ready: bool = True,
+    billing_user_id: int | None = None,
 ) -> LensWorkspaceBinding:
     """Create the immutable execution and filesystem identity for a new KS."""
 
@@ -220,6 +221,7 @@ def create_workspace_binding(
         organization=tenant_organization,
         knowledge_source=knowledge_source,
         defaults={
+            "billing_user_id": billing_user_id,
             "gateway_link": context.gateway_link,
             "execution_organization_id": context.execution_organization_id,
             "execution_node_id": context.gateway.id,
@@ -238,6 +240,17 @@ def create_workspace_binding(
         },
     )
     if not created:
+        if billing_user_id is not None:
+            if binding.billing_user_id not in (None, billing_user_id):
+                raise ValidationError({"workspace": "Workspace billing ownership is inconsistent."})
+            if binding.billing_user_id is None:
+                # Never overwrite a concurrently established billing identity.
+                LensWorkspaceBinding.all_objects.filter(
+                    pk=binding.pk, billing_user_id__isnull=True,
+                ).update(billing_user_id=billing_user_id)
+                binding.refresh_from_db(fields=["billing_user_id"])
+                if binding.billing_user_id != billing_user_id:
+                    raise ValidationError({"workspace": "Workspace billing ownership is inconsistent."})
         expected = (
             context.gateway_link.id,
             context.execution_organization_id,

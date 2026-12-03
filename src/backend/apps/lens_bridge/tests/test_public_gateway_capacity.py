@@ -518,11 +518,11 @@ class PublicGatewayCapacityServiceTests(TestCase):
                 return_value=gateway_qs,
             ),
             patch(
-                "apps.lens_bridge.models.LensWorkspaceBinding.objects.filter",
+                "apps.lens_bridge.models.LensWorkspaceBinding.all_objects.filter",
                 return_value=binding_qs,
             ),
             patch(
-                "apps.lens_bridge.models.LensSessionLink.objects.filter",
+                "apps.lens_bridge.models.LensSessionLink.all_objects.filter",
                 return_value=session_qs,
             ),
         ):

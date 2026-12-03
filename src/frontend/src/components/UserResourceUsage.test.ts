@@ -222,6 +222,20 @@ describe('organization-user resource usage', () => {
     expect(wrapper.get('[data-meter="max_storage_bytes"] .user-resource-usage__value').text()).toBe('—')
   })
 
+  it('explains persistent workspace attribution conflicts without displaying zero usage', async () => {
+    const data = payload()
+    Object.assign(data.items.find(i => i.key === 'max_public_gateway_capacity_bytes')!, {
+      used: null, known_used: 0, status: 'unknown', limit: 1024,
+      limit_source: 'personal_default', reason: 'workspace_attribution_conflict',
+    })
+    mocks.api.mockResolvedValue(data)
+    const wrapper = render()
+    await flushPromises()
+    const card = wrapper.get('[data-meter="max_public_gateway_capacity_bytes"]')
+    expect(card.text()).toContain(en.accountUsage.reasons.workspace_attribution)
+    expect(card.get('.user-resource-usage__value').text()).toBe('—')
+  })
+
   it('rejects invalid allowance values and mismatched policy sources', () => {
     for (const limit of [-1, -2, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
       const data = payload()

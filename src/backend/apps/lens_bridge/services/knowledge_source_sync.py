@@ -1405,7 +1405,7 @@ def maybe_refresh_degraded_status(*, ks: LensKnowledgeSource) -> LensKnowledgeSo
 
 
 def prepare_new_knowledge_source(
-    *, org: Organization, ks: LensKnowledgeSource
+    *, org: Organization, ks: LensKnowledgeSource, billing_user_id: int | None = None,
 ) -> LensKnowledgeSource:
     """Allocate workspace paths and mark the row syncing before async pipeline starts."""
     from apps.lens_bridge.services.gateway_execution import create_workspace_binding
@@ -1413,6 +1413,7 @@ def prepare_new_knowledge_source(
     workspace_binding = create_workspace_binding(
         tenant_organization=org,
         knowledge_source=ks,
+        billing_user_id=billing_user_id,
     )
     gateway_link = workspace_binding.gateway_link
     ks.sl_lensnode_uuid = gateway_link.sl_lensnode_uuid

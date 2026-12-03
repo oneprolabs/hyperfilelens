@@ -506,6 +506,9 @@ def create_copilot_chat(
     gateway_selection_token: str | None = None,
 ) -> LensSessionLink:
     """Persist an idempotent local Chat shell without remote service calls."""
+    from apps.lens_bridge.services.user_lifecycle import lock_chat_user
+
+    lock_chat_user(user_id=user.pk)
     request_key = str(idempotency_key or "").strip()
     if not request_key:
         raise ValidationError({"idempotency_key": "A chat request key is required."})
@@ -852,6 +855,9 @@ def create_copilot_chat_from_existing(
     title: str | None = None,
 ) -> LensSessionLink:
     """Create a new Chat session while reusing a prepared Chat workspace."""
+    from apps.lens_bridge.services.user_lifecycle import lock_chat_user
+
+    lock_chat_user(user_id=user.pk)
 
     request_key = str(idempotency_key or "").strip()
     if not request_key:
@@ -1026,8 +1032,10 @@ def create_copilot_chat_from_existing(
 @transaction.atomic
 def request_copilot_chat_teardown(link: LensSessionLink) -> LensSessionLink:
     """Mark chat deleting and enqueue teardown. Never touches DG."""
+    from apps.lens_bridge.services.user_lifecycle import pending_chat_cleanup_q
+
     resource_id = (
-        LensSessionLink.objects.filter(pk=link.pk)
+        LensSessionLink.all_objects.filter(pk=link.pk)
         .values_list("knowledge_source_id", flat=True)
         .first()
     )
@@ -1035,13 +1043,21 @@ def request_copilot_chat_teardown(link: LensSessionLink) -> LensSessionLink:
         LensKnowledgeSource.all_objects.select_for_update().filter(
             pk=resource_id
         ).first()
-    locked = LensSessionLink.objects.select_for_update().get(pk=link.pk)
+    locked = LensSessionLink.all_objects.select_for_update().get(pk=link.pk)
     if locked.knowledge_source_id != resource_id:
         raise ChatTeardownIncompleteError(
             "Chat resources changed while deletion was requested."
         )
-    if locked.lifecycle_status == LensSessionLink.LifecycleStatus.DELETED:
+    if not LensSessionLink.all_objects.filter(
+        pk=locked.pk,
+    ).filter(pending_chat_cleanup_q()).exists():
         return locked
+    # Recover hidden, incompletely deleted rows into the existing teardown
+    # queue. This does not restore a usable Chat or release any capacity.
+    if locked.is_deleted:
+        locked.is_deleted = False
+        locked.deleted_at = None
+        locked.save(update_fields=["is_deleted", "deleted_at", "updated_at"])
 
     legacy_teardown_intent = str((locked.teardown_state_json or {}).get("intent") or "")
     delete_intent_already_active = (
@@ -1129,7 +1145,13 @@ def request_copilot_chat_teardown(link: LensSessionLink) -> LensSessionLink:
         locked.teardown_claim_token = None
         locked.teardown_claimed_at = None
         locked.teardown_next_retry_at = None
-        locked.teardown_state_json = {"intent": _TEARDOWN_INTENT_DELETE}
+        # Reopening historical cleanup must not erase resource ownership or
+        # executor-stop evidence. Only ordinary failure backoff is reset.
+        retry_state = dict(locked.teardown_state_json or {})
+        if not teardown_blocking.is_safety_blocking(retry_state):
+            retry_state = teardown_blocking.clear_blocking(retry_state)
+        retry_state["intent"] = _TEARDOWN_INTENT_DELETE
+        locked.teardown_state_json = retry_state
         locked.save(
             update_fields=[
                 "lifecycle_status",
@@ -1721,7 +1743,9 @@ def _run_copilot_chat_provision(
             ),
             created_by=user,
         )
-        ks = knowledge_source_sync.prepare_new_knowledge_source(org=org, ks=ks)
+        ks = knowledge_source_sync.prepare_new_knowledge_source(
+            org=org, ks=ks, billing_user_id=user.pk,
+        )
         link.knowledge_source = ks
         try:
             _update_provision_claim(link, claim_token, "knowledge_source")
@@ -3507,7 +3531,8 @@ def _claim_shared_chat_resource_teardown(
     owner_session_link_id: int,
     claim_token: str | None = None,
 ) -> bool:
-    """Claim final cleanup or durably detach this Chat under one KS lock."""
+    """Claim/confirm final cleanup or durably detach this Chat under a KS lock."""
+    from apps.lens_bridge.services.user_lifecycle import pending_chat_cleanup_q
 
     locked_ks = (
         LensKnowledgeSource.all_objects.select_for_update()
@@ -3516,6 +3541,25 @@ def _claim_shared_chat_resource_teardown(
     )
     if locked_ks is None:
         raise ChatTeardownIncompleteError("Chat Knowledge Source is missing.")
+
+    if locked_ks.lifecycle_status == LensKnowledgeSource.LifecycleStatus.DELETED:
+        # A worker can finish KS cleanup before persisting the Chat detach.
+        # Resume that finalization, not the shared-session-only branch. A
+        # terminal label without matching resource evidence is not sufficient.
+        workspace_deleted = LensWorkspaceBinding.all_objects.filter(
+            organization_id=locked_ks.organization_id,
+            knowledge_source_id=locked_ks.pk,
+            state=LensWorkspaceBinding.State.DELETED,
+        ).exists()
+        if (
+            not workspace_deleted
+            or locked_ks.sl_assistant_uuid is not None
+            or locked_ks.sl_datasource_uuid is not None
+        ):
+            raise ChatTeardownIncompleteError(
+                "Knowledge Source is deleted but resource cleanup is incomplete."
+            )
+        return True
 
     def detach_session_only() -> None:
         if claim_token is None:
@@ -3569,11 +3613,9 @@ def _claim_shared_chat_resource_teardown(
                 and locked_ks.teardown_claimed_at
                 > timezone.now() - timedelta(seconds=TEARDOWN_CLAIM_TTL_SECONDS)
             )
-            and not LensSessionLink.objects.filter(
+            and not LensSessionLink.all_objects.filter(
                 knowledge_source_id=locked_ks.id,
-            ).exclude(pk=owner_session_link_id).exclude(
-                lifecycle_status=LensSessionLink.LifecycleStatus.DELETED,
-            ).exists()
+            ).exclude(pk=owner_session_link_id).filter(pending_chat_cleanup_q()).exists()
         ):
             # Older 1:1 Chat deletions may have begun KS cleanup before the
             # durable owner marker existed. Adopt only that exclusive legacy
@@ -3591,9 +3633,9 @@ def _claim_shared_chat_resource_teardown(
     # create journal. Finalization is serialized on KS; do not lock sibling
     # Chat rows in the opposite order to request_copilot_chat_teardown.
     if (
-        LensSessionLink.objects.filter(knowledge_source_id=locked_ks.id)
+        LensSessionLink.all_objects.filter(knowledge_source_id=locked_ks.id)
         .exclude(pk=owner_session_link_id)
-        .exclude(lifecycle_status=LensSessionLink.LifecycleStatus.DELETED)
+        .filter(pending_chat_cleanup_q())
         .exists()
     ):
         detach_session_only()
@@ -3819,7 +3861,10 @@ def run_copilot_chat_teardown(*, session_link_id: int) -> dict[str, Any]:
             if item is not None
         }
         assistant_uuids.update(_late_remote_uuids(link, "assistant"))
-        if shared_session_only:
+        if shared_session_only or ks is None:
+            # Detached historical rows may have lost their session-only
+            # marker. A creation journal alone is not proof that this Chat
+            # may delete an Assistant still owned by another Chat or KS.
             marker = teardown_state.get(_SHARED_SESSION_ONLY_STATE_KEY) or {}
             shared_uuid = str(marker.get("assistant_uuid") or "")
             assistant_uuids = {

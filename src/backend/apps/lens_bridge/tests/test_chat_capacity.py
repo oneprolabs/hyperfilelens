@@ -70,6 +70,17 @@ class ChatCapacityProjectionTests(SimpleTestCase):
                     capacity=capacity, requested_bytes=requested,
                 ), ["capacity_exceeded"])
 
+    def test_persistent_attribution_failure_is_distinct_from_transient_metering(self):
+        capacity = project_public_capacity(
+            usage={"used": None, "status": "unknown", "reason": "workspace_attribution_conflict"},
+            constraints=[(100, None)], requested_bytes=1,
+        )
+        self.assertFalse(capacity["available"])
+        self.assertEqual(capacity["unavailable_reason"], "workspace_attribution")
+        self.assertEqual(public_capacity_admission_reasons(
+            capacity=capacity, requested_bytes=1,
+        ), ["capacity_unavailable"])
+
     def test_exact_fit_is_allowed_but_excess_is_not(self):
         for requested, reasons in ((80, []), (81, ["capacity_exceeded"])):
             capacity = self.project([(100, 20)], requested=requested)

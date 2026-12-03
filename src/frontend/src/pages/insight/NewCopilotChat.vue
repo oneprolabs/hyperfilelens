@@ -388,7 +388,9 @@ const submitBlocker = computed<SubmitBlocker | null>(() => {
   if (reasons.includes('capacity_unavailable')) {
     return {
       code: 'selection_preview',
-      message: t('insight.copilot.capacityUnavailable'),
+      message: selectionAdmission.value?.capacity.unavailable_reason === 'workspace_attribution'
+        ? t('accountUsage.reasons.workspace_attribution')
+        : t('insight.copilot.capacityUnavailable'),
     }
   }
   return null

@@ -102,6 +102,7 @@ def _default_session_title(assistant_name: str | None) -> str:
     return f"{name} · {stamp}"
 
 
+@transaction.atomic
 def create_copilot_session(
     org: Organization,
     *,
@@ -110,6 +111,9 @@ def create_copilot_session(
     title: str | None = None,
     chat_binding: LensChatBinding | None = None,
 ) -> LensSessionLink:
+    from apps.lens_bridge.services.user_lifecycle import lock_chat_user
+
+    lock_chat_user(user_id=user.pk)
     chat_user_provisioning.ensure_sl_chat_user(user)
     assistant = get_org_assistant(
         org,

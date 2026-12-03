@@ -432,6 +432,9 @@ class LensKnowledgeSource(OrganizationScopedModel):
 class LensWorkspaceBinding(OrganizationScopedModel):
     """Immutable authorization and filesystem identity for one KS workspace."""
 
+    # Consumption identity, not access authorization. Survives user/Chat deletion.
+    billing_user_id = models.PositiveBigIntegerField(null=True, blank=True, db_index=True)
+
     class WorkspaceKind(models.TextChoices):
         MANAGED_RESTORE = "managed_restore", "Managed restore"
         GATEWAY_LOCAL = "gateway_local", "Gateway local"
@@ -533,7 +536,21 @@ class LensWorkspaceBinding(OrganizationScopedModel):
                 fields=["execution_node_id", "state"],
                 name="lens_bws_node_state_idx",
             ),
+            models.Index(
+                fields=["organization", "billing_user_id"],
+                name="lens_bws_org_billusr_idx",
+            ),
         ]
+
+    def save(self, *args, **kwargs):
+        fields = kwargs.get("update_fields")
+        if not self._state.adding and (fields is None or "billing_user_id" in fields):
+            previous = type(self).all_objects.using(
+                kwargs.get("using") or self._state.db
+            ).filter(pk=self.pk).values_list("billing_user_id", flat=True).first()
+            if previous is not None and previous != self.billing_user_id:
+                raise ValueError("A workspace billing user cannot be reassigned.")
+        super().save(*args, **kwargs)
 
     def resolved_path(self) -> str:
         from apps.lens_bridge.services.gateway_paths import path_within_root

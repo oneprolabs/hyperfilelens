@@ -41,6 +41,37 @@ afterEach(() => {
 })
 
 describe('managed gateway preview recovery', () => {
+  it('does not repeatedly poll a persistent attribution conflict', async () => {
+    vi.useFakeTimers()
+    mocks.previewCopilotAdmission.mockResolvedValueOnce({
+      gateway_scope: 'platform',
+      selection: { file_count: 1, size_bytes: 256 },
+      selection_limits: { max_files: -1, max_bytes: -1 },
+      capacity: {
+        applicable: true, scope: 'organization_user', available: false, unlimited: false,
+        used_bytes: null, usage_incomplete: true, remaining_bytes: null, after_create_bytes: null,
+        unavailable_reason: 'workspace_attribution',
+      },
+      admission: { allowed: false, reasons: ['capacity_unavailable'] },
+    })
+    const selected = scope('known', '/file.txt')
+    selected.pathType = 'file'
+    selected.knownFileCount = 1
+    selected.knownSizeBytes = 256
+    const vueScope = effectScope()
+    const preview = vueScope.run(() => useCopilotSelectionPreview({
+      snapshotId: ref(17), gatewayLinkId: computed(() => 23), gatewayMode: ref('auto'),
+      scopes: computed(() => [selected]),
+    }))!
+    try {
+      await vi.advanceTimersByTimeAsync(500)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mocks.previewCopilotAdmission).toHaveBeenCalledTimes(1)
+      expect(preview.ready.value).toBe(false)
+    } finally {
+      vueScope.stop()
+    }
+  })
   it('discards late capacity results after the organization-user context changes', async () => {
     vi.useFakeTimers()
     const context = ref('org-a:user-1')

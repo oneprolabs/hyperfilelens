@@ -538,7 +538,9 @@ describe('New Chat Public Data Gateway warning', () => {
     await wrapper.get('.new-chat-gateway-select-row__refresh').trigger('click')
     await flushPromises()
 
-    expect(wrapper.find('.new-chat-choice--private .new-chat-hint').exists()).toBe(false)
+    await vi.waitFor(() => expect(
+      wrapper.find('.new-chat-choice--private .new-chat-hint').exists(),
+    ).toBe(false))
     expect(wrapper.get('.new-chat-gateway-select .el-select__wrapper').classes()).not.toContain('is-disabled')
     wrapper.unmount()
   })
@@ -616,6 +618,7 @@ describe('New Chat Public Data Gateway warning', () => {
     expect(knowledgeOption.attributes('disabled')).toBeUndefined()
     expect(codeOption.attributes('disabled')).toBeUndefined()
     await codeOption.setValue(true)
+    await vi.waitFor(() => expect(startChatButton(wrapper).attributes('disabled')).toBeUndefined())
     await startChatButton(wrapper).trigger('click')
     await flushPromises()
 
@@ -763,6 +766,22 @@ describe('New Chat Public Data Gateway warning', () => {
 
     expect(summary.text().match(/Unavailable/g)).toHaveLength(3)
     expect(summary.text()).not.toContain('1 KB')
+    expect(startChatButton(wrapper).attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('does not promise automatic recovery for an attribution conflict', async () => {
+    const wrapper = await mountNewChat({
+      gatewayResponse: [publicGateway],
+      selectionReasons: ['capacity_unavailable'],
+      capacity: {
+        applicable: true, scope: 'organization_user', available: false, unlimited: false,
+        used_bytes: null, remaining_bytes: null, after_create_bytes: null, usage_incomplete: true,
+        unavailable_reason: 'workspace_attribution',
+      },
+    })
+    expect(wrapper.text()).toContain(en.accountUsage.reasons.workspace_attribution)
+    expect(wrapper.text()).not.toContain('The system will update automatically.')
     expect(startChatButton(wrapper).attributes('disabled')).toBeDefined()
     wrapper.unmount()
   })

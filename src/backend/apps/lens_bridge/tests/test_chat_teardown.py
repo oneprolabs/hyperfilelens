@@ -1222,10 +1222,12 @@ class CopilotChatTeardownTests(TestCase):
             organization=self.tenant,
             hfl_user=self.user,
             gateway_link=self.gateway_link,
-            knowledge_source=self.knowledge_source,
+            knowledge_source=None,
             sl_session_uuid=None,
             sl_assistant_uuid=None,
             lifecycle_status=LensSessionLink.LifecycleStatus.DELETED,
+            cleanup_status=LensSessionLink.CleanupStatus.COMPLETE,
+            capacity_reservation_status=LensSessionLink.CapacityReservationStatus.RELEASED,
         )
 
         claimed = chat_lifecycle._claim_shared_chat_resource_teardown(
@@ -1471,6 +1473,140 @@ class CopilotChatTeardownTests(TestCase):
         )
         delete_assistant.assert_called_once_with(orphan_uuid)
         teardown_ks.assert_not_called()
+
+    def _assert_recovered_shared_chat_cleanup_is_safe(
+        self, *, hidden: bool, has_shared_marker: bool = True,
+    ):
+        shared_uuid = self.session.sl_assistant_uuid
+        orphan_uuid = uuid.uuid4()
+        sibling = LensSessionLink.objects.create(
+            organization=self.tenant,
+            hfl_user=self.user,
+            gateway_link=self.gateway_link,
+            knowledge_source=self.knowledge_source,
+            sl_session_uuid=uuid.uuid4(),
+            sl_assistant_uuid=shared_uuid,
+            lifecycle_status=LensSessionLink.LifecycleStatus.READY,
+        )
+        shared_assistant = assistant_access.ensure_assistant_link(
+            org=self.tenant,
+            sl_assistant_uuid=shared_uuid,
+            knowledge_source=self.knowledge_source,
+            owner_user=self.user,
+            visibility_scope=LensAssistantLink.VisibilityScope.USER,
+            lifecycle_owner=LensAssistantLink.LifecycleOwner.CHAT,
+        )
+        # Historical terminal rows may retain their own remote Session after
+        # detaching from the shared KS. The creation journal still names the
+        # Assistant that now belongs to the surviving Chat.
+        self.session.knowledge_source = None
+        self.session.sl_assistant_uuid = None
+        self.session.lifecycle_status = LensSessionLink.LifecycleStatus.DELETED
+        self.session.cleanup_status = LensSessionLink.CleanupStatus.COMPLETE
+        self.session.capacity_reservation_status = (
+            LensSessionLink.CapacityReservationStatus.RELEASED
+        )
+        self.session.is_deleted = hidden
+        marker = {
+            "knowledge_source_id": self.knowledge_source.pk,
+            "assistant_uuid": str(shared_uuid),
+        }
+        self.session.teardown_state_json = (
+            {"shared_session_only": marker} if has_shared_marker else {}
+        )
+        self.session.provision_state_json = {
+            "assistant_create": {"status": "bound", "remote_uuid": str(shared_uuid)},
+            "late_resources": [{"kind": "assistant", "remote_uuid": str(orphan_uuid)}],
+        }
+        self.session.save()
+        own_session_uuid = self.session.sl_session_uuid
+        with (
+            mock.patch(
+                "apps.lens_bridge.services.chat_lifecycle._queue_teardown_or_record_error",
+            ),
+            mock.patch(
+                "apps.lens_bridge.services.chat_lifecycle.sl_client.request_json",
+                return_value={},
+            ) as delete_session,
+            mock.patch(
+                "apps.lens_bridge.services.copilot_sharing.revoke_session_shares",
+                return_value=0,
+            ),
+            mock.patch(
+                "apps.lens_bridge.services.assistants._delete_sl_assistant",
+            ) as delete_assistant,
+            mock.patch(
+                "apps.lens_bridge.services.knowledge_source_teardown.run_knowledge_source_teardown",
+            ) as teardown_ks,
+        ):
+            recovered = chat_lifecycle.request_copilot_chat_teardown(self.session)
+            if has_shared_marker:
+                self.assertEqual(recovered.teardown_state_json["shared_session_only"], marker)
+            result = chat_lifecycle.run_copilot_chat_teardown(
+                session_link_id=self.session.pk,
+            )
+
+        self.assertEqual(result["status"], "deleted")
+        delete_session.assert_called_once_with(
+            "DELETE", f"/api/lens/sessions/{own_session_uuid}/", hfl_user=self.user,
+        )
+        delete_assistant.assert_called_once_with(orphan_uuid)
+        teardown_ks.assert_not_called()
+        self.session.refresh_from_db()
+        self.assertIsNone(self.session.sl_session_uuid)
+        self.assertIsNone(self.session.sl_assistant_uuid)
+        self.assertEqual(self.session.cleanup_status, "complete")
+        self.assertEqual(chat_lifecycle._late_remote_uuids(self.session, "assistant"), set())
+        sibling.refresh_from_db()
+        shared_assistant.refresh_from_db()
+        self.knowledge_source.refresh_from_db()
+        self.workspace_binding.refresh_from_db()
+        self.assertEqual(sibling.lifecycle_status, "ready")
+        self.assertEqual(sibling.sl_assistant_uuid, shared_uuid)
+        self.assertFalse(shared_assistant.is_deleted)
+        self.assertEqual(self.knowledge_source.lifecycle_status, "ready")
+        self.assertEqual(self.workspace_binding.state, "ready")
+
+    def test_hidden_terminal_chat_recovery_preserves_shared_resource_ownership(self):
+        self._assert_recovered_shared_chat_cleanup_is_safe(hidden=True)
+
+    def test_terminal_chat_recovery_preserves_shared_resource_ownership(self):
+        self._assert_recovered_shared_chat_cleanup_is_safe(hidden=False)
+
+    def test_detached_chat_recovery_without_marker_protects_live_shared_resources(self):
+        self._assert_recovered_shared_chat_cleanup_is_safe(hidden=True, has_shared_marker=False)
+
+    @mock.patch("apps.lens_bridge.services.chat_lifecycle._queue_teardown_or_record_error")
+    def test_new_delete_intent_preserves_safety_evidence_and_retries_ordinary_failures(
+        self, _queue_teardown,
+    ):
+        evidence = {
+            "cancel_chat_restore": {"status": "waiting", "task_id": "restore-1"},
+            "forced_remote_cleanup": {"status": "pending", "requested_by_user_id": self.user.pk},
+        }
+        for reason, preserve_blocker in (
+            ("restore_executor_still_stopping", True),
+            ("delete_assistant", False),
+        ):
+            with self.subTest(reason=reason):
+                state = {
+                    **evidence,
+                    "intent": "reset_for_retry",
+                    "blocking": {
+                        "reason": reason,
+                        "retry_exhausted": not preserve_blocker,
+                        "task_id": "restore-1",
+                    },
+                }
+                self.session.lifecycle_status = LensSessionLink.LifecycleStatus.FAILED
+                self.session.teardown_state_json = state
+                self.session.save()
+                recovered = chat_lifecycle.request_copilot_chat_teardown(self.session)
+                expected = {**state, "intent": "delete_session"}
+                if not preserve_blocker:
+                    expected.pop("blocking")
+                self.assertEqual(recovered.teardown_state_json, expected)
+                self.assertEqual(recovered.cleanup_status, "pending")
 
     @mock.patch(
         "apps.lens_bridge.services.chat_lifecycle._queue_provision_or_mark_failed"
@@ -1963,6 +2099,131 @@ class CopilotChatTeardownTests(TestCase):
             LensGatewayChatSlot.objects.filter(session_link=self.session).exists()
         )
         self.assertEqual(run_agent_task.call_args.kwargs["kind"], "lens.ks.cleanup")
+
+    def _complete_workspace_cleanup_before_chat_detachment(self):
+        """Model a worker stopping after KS cleanup but before Chat detachment."""
+        self.workspace_binding.billing_user_id = self.user.pk
+        self.workspace_binding.state = LensWorkspaceBinding.State.DELETED
+        self.workspace_binding.save()
+        self.knowledge_source.lifecycle_status = LensKnowledgeSource.LifecycleStatus.DELETED
+        self.knowledge_source.is_deleted = True
+        self.knowledge_source.sl_assistant_uuid = None
+        self.knowledge_source.sl_datasource_uuid = None
+        self.knowledge_source.teardown_state_json = {
+            "chat_cleanup_owner_session_id": self.session.pk,
+            "cleanup_workspace": {"status": "success"},
+        }
+        self.knowledge_source.save()
+        self.session.capacity_reservation_status = (
+            LensSessionLink.CapacityReservationStatus.RESERVED
+        )
+        self.session.capacity_reserved_bytes = 40
+        self.session.save()
+
+    def _assert_completed_workspace_cleanup_can_resume(self, *, hidden: bool):
+        from apps.lens_bridge.services.user_lifecycle import users_pending_chat_cleanup
+
+        self._complete_workspace_cleanup_before_chat_detachment()
+        session_uuid = self.session.sl_session_uuid
+        assistant_uuid = self.session.sl_assistant_uuid
+        self.session.is_deleted = hidden
+        self.session.lifecycle_status = (
+            LensSessionLink.LifecycleStatus.DELETED
+            if hidden else LensSessionLink.LifecycleStatus.DELETING
+        )
+        self.session.save()
+        uid = self.user.pk
+        self.assertIn(uid, users_pending_chat_cleanup([uid]))
+
+        with (
+            mock.patch(
+                "apps.lens_bridge.services.chat_lifecycle._queue_teardown_or_record_error",
+            ),
+            mock.patch(
+                "apps.lens_bridge.services.chat_lifecycle.sl_client.request_json",
+                side_effect=self._not_found(),
+            ) as remote_session,
+            mock.patch(
+                "apps.lens_bridge.services.assistants._delete_sl_assistant",
+            ) as remote_assistant,
+            mock.patch(
+                "apps.node.services.internal.agent_task.run_agent_task_sync",
+            ) as agent_task,
+        ):
+            chat_lifecycle.request_copilot_chat_teardown(self.session)
+            result = chat_lifecycle.run_copilot_chat_teardown(
+                session_link_id=self.session.pk,
+            )
+            # Retrying a completed Chat is also idempotent.
+            self.assertEqual(
+                chat_lifecycle.run_copilot_chat_teardown(
+                    session_link_id=self.session.pk,
+                )["status"],
+                "deleted",
+            )
+
+        self.assertEqual(result["status"], "deleted")
+        remote_session.assert_called_once_with(
+            "DELETE", f"/api/lens/sessions/{session_uuid}/", hfl_user=self.user,
+        )
+        remote_assistant.assert_called_once_with(assistant_uuid)
+        agent_task.assert_not_called()
+        self.session.refresh_from_db()
+        self.assertIsNone(self.session.knowledge_source_id)
+        self.assertIsNone(self.session.sl_session_uuid)
+        self.assertIsNone(self.session.sl_assistant_uuid)
+        self.assertEqual(self.session.cleanup_status, "complete")
+        self.assertEqual(self.session.capacity_reservation_status, "released")
+        self.assertNotIn(uid, users_pending_chat_cleanup([uid]))
+        self.user.delete()
+        self.assertFalse(get_user_model().objects.filter(pk=uid).exists())
+
+    def test_teardown_resumes_after_workspace_cleanup_completed(self):
+        self._assert_completed_workspace_cleanup_can_resume(hidden=False)
+
+    def test_hidden_chat_cleanup_resumes_after_workspace_cleanup_completed(self):
+        self._assert_completed_workspace_cleanup_can_resume(hidden=True)
+
+    def test_deleted_ks_with_incomplete_workspace_cannot_release_chat(self):
+        self._complete_workspace_cleanup_before_chat_detachment()
+        self.workspace_binding.state = LensWorkspaceBinding.State.DELETING
+        self.workspace_binding.save()
+        with self.assertRaises(chat_lifecycle.ChatTeardownIncompleteError):
+            chat_lifecycle._claim_shared_chat_resource_teardown(
+                knowledge_source=self.knowledge_source,
+                owner_session_link_id=self.session.pk,
+            )
+        self.session.refresh_from_db()
+        self.assertEqual(self.session.knowledge_source_id, self.knowledge_source.pk)
+        self.assertEqual(self.session.capacity_reservation_status, "reserved")
+
+    def test_deleted_ks_with_remote_identities_cannot_release_chat(self):
+        self._complete_workspace_cleanup_before_chat_detachment()
+        for field in ("sl_assistant_uuid", "sl_datasource_uuid"):
+            with self.subTest(field=field):
+                setattr(self.knowledge_source, field, uuid.uuid4())
+                self.knowledge_source.save()
+                with self.assertRaises(chat_lifecycle.ChatTeardownIncompleteError):
+                    chat_lifecycle._claim_shared_chat_resource_teardown(
+                        knowledge_source=self.knowledge_source,
+                        owner_session_link_id=self.session.pk,
+                    )
+                setattr(self.knowledge_source, field, None)
+        self.session.refresh_from_db()
+        self.assertEqual(self.session.knowledge_source_id, self.knowledge_source.pk)
+        self.assertEqual(self.session.capacity_reservation_status, "reserved")
+
+    def test_deleted_ks_without_workspace_evidence_cannot_release_chat(self):
+        self._complete_workspace_cleanup_before_chat_detachment()
+        self.workspace_binding.delete()
+        with self.assertRaises(chat_lifecycle.ChatTeardownIncompleteError):
+            chat_lifecycle._claim_shared_chat_resource_teardown(
+                knowledge_source=self.knowledge_source,
+                owner_session_link_id=self.session.pk,
+            )
+        self.session.refresh_from_db()
+        self.assertEqual(self.session.knowledge_source_id, self.knowledge_source.pk)
+        self.assertEqual(self.session.capacity_reservation_status, "reserved")
 
     @mock.patch("apps.lens_bridge.services.chat_lifecycle.sl_client.request_json")
     @mock.patch(
@@ -3150,7 +3411,7 @@ class CopilotChatTeardownTests(TestCase):
     @mock.patch(
         "apps.lens_bridge.services.chat_lifecycle."
         "knowledge_source_sync.prepare_new_knowledge_source",
-        side_effect=lambda *, org, ks: ks,
+        side_effect=lambda *, org, ks, billing_user_id: ks,
     )
     @mock.patch(
         "apps.lens_bridge.services.chat_lifecycle."
@@ -3210,6 +3471,10 @@ class CopilotChatTeardownTests(TestCase):
             LensKnowledgeSource.LinkedVersionMode.PINNED,
         )
         self.assertEqual(knowledge_source.pinned_snapshot_id, 11)
+        self.assertEqual(
+            _prepare_knowledge_source.call_args.kwargs["billing_user_id"],
+            self.session.hfl_user_id,
+        )
 
     @mock.patch("apps.lens_bridge.services.sync_queue.queue_knowledge_source_teardown")
     def test_orphan_ks_cleanup_returns_without_enqueue_when_deleted(
@@ -4191,7 +4456,11 @@ class CopilotChatTeardownTests(TestCase):
         self.assertIsNone(result.teardown_claim_token)
         self.assertIsNone(result.teardown_claimed_at)
         self.assertIsNone(result.teardown_next_retry_at)
-        self.assertEqual(result.teardown_state_json, {"intent": "delete_session"})
+        # Changing intent fences the old worker without erasing its journal.
+        self.assertEqual(result.teardown_state_json, {
+            "intent": "delete_session",
+            "provision_error": "prepare failed",
+        })
         with self.assertRaises(chat_lifecycle.ChatTeardownIncompleteError):
             chat_lifecycle._update_chat_claim(
                 result,

@@ -12,7 +12,13 @@ class LensBridgeConfig(AppConfig):
         from django.db.models.signals import pre_delete
 
         from apps.lens_bridge.services.usage_attribution import preserve_user_usage_before_deletion
+        from apps.lens_bridge.services.user_lifecycle import protect_user_chat_resources
 
+        pre_delete.connect(
+            protect_user_chat_resources,
+            sender=settings.AUTH_USER_MODEL,
+            dispatch_uid="lens-protect-user-chat-resources",
+        )
         pre_delete.connect(
             preserve_user_usage_before_deletion,
             sender=settings.AUTH_USER_MODEL,
