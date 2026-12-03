@@ -5,6 +5,7 @@ from apps.storage.repositories.views import RepositoryViewSet
 from apps.storage.repositories.views import RepositoryTaskCancelView
 from apps.storage.repositories.views import health as repositories_health
 from apps.storage.provider_catalog.views import StorageProviderCatalogView
+from apps.storage.views.write_budget import RepositoryWriteBudgetView
 
 
 router = DefaultRouter()
@@ -13,6 +14,10 @@ router.register(r"repositories", RepositoryViewSet, basename="repository")
 repository_validate_s3 = RepositoryViewSet.as_view({"post": "validate_s3"})
 
 urlpatterns = [
+    path(
+        "write-budgets/<uuid:execution_id>/",
+        RepositoryWriteBudgetView.as_view(), name="repository-write-budget",
+    ),
     path("health", repositories_health, name="storage-health"),
     path(
         "repository-tasks/<uuid:task_uuid>/cancel/",

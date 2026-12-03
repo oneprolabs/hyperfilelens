@@ -84,7 +84,7 @@ func restoreTargetPathOperation(p Payload) bool {
 }
 
 // Run executes a command and reports progress via sink when provided.
-func (e *Engine) Run(ctx context.Context, cmd Command, sink ExecutionSink) Result {
+func (e *Engine) Run(ctx context.Context, cmd Command, sink ExecutionSink) (out Result) {
 	if err := ctx.Err(); err != nil {
 		return Result{Status: "failed", Error: "canceled"}
 	}
@@ -176,6 +176,24 @@ func (e *Engine) Run(ctx context.Context, cmd Command, sink ExecutionSink) Resul
 		releaseClientState := e.acquireEphemeralKopiaServerClientState(ctx, spec)
 		defer releaseClientState()
 	}
+	budgetCtx, budgetBroker, closeBudget, budgetErr := e.startRepositoryWriteBudget(ctx, p.Extra["write_budget"])
+	if budgetErr != nil {
+		return writeBudgetFailure(budgetErr, nil)
+	}
+	defer func() {
+		closeBudget()
+		if budgetBroker != nil {
+			consumed, uncertain := budgetBroker.Settlement()
+			if out.Result == nil {
+				out.Result = map[string]any{}
+			}
+			out.Result["repository_write_budget"] = map[string]any{
+				"consumed_bytes": consumed, "uncertain": uncertain,
+				"runner_id": budgetCtx.Value(writeBudgetRunnerContextKey{}),
+			}
+		}
+	}()
+	ctx = budgetCtx
 	leasePaths := nasLeasePaths(p)
 	if len(leasePaths) > 0 {
 		release, leaseErr := e.nasLeases().acquire(
@@ -378,6 +396,9 @@ func (e *Engine) Run(ctx context.Context, cmd Command, sink ExecutionSink) Resul
 		}
 	}
 
+	if budgetBroker != nil && budgetBroker.Failure() != nil {
+		return writeBudgetFailure(budgetBroker.Failure(), result)
+	}
 	if cause := context.Cause(ctx); errors.Is(cause, errRepositoryCredentialAuthorization) ||
 		errors.Is(cause, errRepositoryCredentialRefresh) || errors.Is(cause, errRepositoryUserStorageLimit) {
 		return repositoryCredentialFailure(cause, result)
@@ -792,6 +813,7 @@ func (e *Engine) runKopia(
 	if envErr != nil {
 		return "failed", nil, envErr.Error()
 	}
+	kopiaEnv = repositoryWriteBudgetEnv(ctx, kopiaEnv)
 	res, runErr := process.Run(runCtx, bin, args, kopiaEnv, "")
 	progress := map[string]any{
 		"phase":     "kopia_finished",

@@ -3,6 +3,59 @@
 HyperFileLens builds Kopia with the patches listed in `common.sh`. Do not edit
 `build/kopia/source` as product source: preparation recreates that cache.
 
+## Repository write budgets
+
+Patch `0010-repository-write-budget.patch` advertises `hfl-write-budget-v1`.
+With an execution-local `HFL_WRITE_BUDGET_URL` and token, the S3 adapter reserves
+the complete object length from a loopback coordinator before any PUT. Internal
+S3 retries reuse that debit. Capacity failures are permanent for Kopia retry
+loops; a missing coordinator never permits an unbudgeted upload. Completion
+acknowledgements distinguish confirmed writes from uncertain operations.
+
+The Agent shares one coordinator across an execution's Kopia processes. Only
+batch refills contact the Controller. Byte budgets are separate from optional,
+fail-open bandwidth pacing and from renewable storage identities.
+`HFL_WRITE_BUDGET_READ_ONLY=1` uses a read-only storage wrapper; read executions
+also disable repository log uploads and do not need a growth budget.
+Physical usage observations are not permission to release an outstanding
+grant. The backend owns durable reservation, settlement and fenced rebasing.
+Each rebase releases only charged executions confirmed closed before its
+physical scan began. Receipts or operator confirmations arriving during a scan
+remain charged until the next successful fenced scan. Reconciliation takes
+the Repository row lock before the organization budget lock in both short
+database phases, and releases both before listing cloud objects.
+New queued commands carry a server-created budget-dispatch marker. They do not
+block baseline preparation only while all delivery and progress evidence is
+absent; historical or ambiguously dispatched commands still have to drain.
+Current Controller maintenance can exclude only its own token-verified,
+uncancelled execution before starting a writer. That token is checked again
+after the scan; other operations and Owner-pool siblings remain fenced.
+Orphan cleanup prepares a missing baseline only inside its exact, unstarted
+Controller deletion context. The active target, candidate, location and token
+must still match, and unresolved deletion intents continue to block it. This
+preparation scope ends before the existing journaled deletion executor starts.
+An Agent missing the write-budget capability fails immediately with
+`AGENT_UPGRADE_REQUIRED`; deterministic incompatibility is not an ACK retry.
+Migrated ordinary S3 scopes without an ownership marker may bootstrap a
+baseline only after namespace/hierarchy checks and an isolated read-only
+Kopia access/password proof. This read-only accounting proof does not establish
+ownership: marker adoption still uses its conditional, budgeted write and
+durable readback. Missing markers from previously verified scopes are not a
+legacy migration exemption.
+Agent terminal results retransmit runner-bound closure receipts if the direct
+settlement endpoint is unavailable. Unknown writes without a final receipt
+remain reserved. Operators can inspect them with
+`manage.py reconcile_repository_write_budget --repository-id ID`.
+Only after independently confirming both execution termination and the end of
+all in-flight storage writes may an operator select exact execution IDs with
+`--execution UUID --confirm-no-pending-writes`. This records the confirmation;
+capacity is not released until fenced physical reconciliation succeeds.
+If that scan fails, retry the same confirmation command after restoring storage
+access. Previously closed executions are checked again without rewriting their
+closure or restoring charges; repeated confirmation never substitutes for a
+successful scan.
+Never use this confirmation merely because a lease expired or a task failed.
+
 ## Refreshable S3 identities
 
 Patch 0009 adds `--credentials-file` / `KOPIA_S3_CREDENTIALS_FILE`. The path is

@@ -1342,7 +1342,11 @@ def _execute_maintenance(
             provider.maintenance_execution(repository_task, execution_token)
             if provider is not None else nullcontext()
         )
-        with execution:
+        from apps.storage.services.internal.repository_write_budget import (
+            controller_budget_preparation,
+        )
+
+        with execution, controller_budget_preparation(repository_task, execution_token):
             result = run_maintenance(
                 repository_task.repository,
                 full=full,

@@ -7,6 +7,8 @@ import hmac
 import json
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from django.core.exceptions import ValidationError
 
@@ -181,6 +183,78 @@ def inspect_s3_repository_initialization(
     return S3RepositoryInitializationState.EMPTY
 
 
+def _put_budgeted_marker(repository: Repository, **kwargs) -> bool:
+    from .repository_write_controller import controller_write_budget
+
+    with controller_write_budget(repository) as budget:
+        if budget is None:
+            return put_s3_object_if_absent(**kwargs)
+        with budget.object_write(len(kwargs["body"])):
+            return put_s3_object_if_absent(**kwargs)
+
+
+def verify_legacy_s3_repository_access(repository: Repository) -> None:
+    """Prove a migrated scope for read-only accounting, never adopt it here."""
+    claims = repository.location_claims.filter(
+        scope="repository",
+        state="owned",
+        legacy_adoption_required=True,
+        ownership_verified_at__isnull=True,
+    )
+    if (
+        repository.repo_type != Repository.Type.S3
+        or repository.status != Repository.Status.CREATED
+        or not claims.exists()
+        or repository.location_claims.filter(
+            ownership_verified_at__isnull=False,
+        ).exists()
+    ):
+        raise RepositoryOwnershipError(
+            "Repository is not eligible for legacy accounting verification."
+        )
+
+    s3_args = _s3_args(repository)
+    _ensure_s3_namespace_resolved(repository, s3_args=s3_args)
+    expected = ownership_payload(repository)
+    _reject_foreign_ancestor_markers(
+        repository=repository, expected=expected, s3_args=s3_args,
+    )
+    _reject_foreign_descendant_markers(
+        repository=repository, expected=expected, s3_args=s3_args,
+    )
+    marker = read_s3_object(**s3_args, key=_marker_key(repository))
+    if marker is not None:
+        _require_matching_marker(marker, expected=expected)
+
+    from .kopia_cli import (
+        KopiaCliCancelled,
+        KopiaCliError,
+        KopiaExecutionLeaseLost,
+        KopiaRepositoryBusyError,
+        connect_s3_repository,
+        status,
+    )
+
+    # A LIST permission alone does not prove this row can open the existing
+    # Kopia repository. Do not upload logs or persist a readonly client over
+    # the Controller's normal connection while proving password/access.
+    try:
+        with TemporaryDirectory(prefix="hfl-legacy-accounting-") as directory:
+            config_file = Path(directory) / "repository.config"
+            connect_s3_repository(repository, config_file=config_file, read_only=True)
+            status(repository, config_file=config_file)
+    except (KopiaCliCancelled, KopiaExecutionLeaseLost, KopiaRepositoryBusyError):
+        raise
+    except KopiaCliError:
+        raise RepositoryOwnershipError(
+            "Legacy repository read-only access could not be verified."
+        ) from None
+    if not claims.filter(namespace_resolved_at__isnull=False).exists():
+        raise RepositoryOwnershipError(
+            "Legacy repository location changed during accounting verification."
+        )
+
+
 def establish_s3_repository_ownership(repository: Repository) -> None:
     """Persist and verify ownership after Kopia has initialized the Prefix."""
     s3_args = _s3_args(repository)
@@ -204,7 +278,8 @@ def establish_s3_repository_ownership(repository: Repository) -> None:
         return
 
     marker_bytes = _encode_marker(expected)
-    if not put_s3_object_if_absent(
+    if not _put_budgeted_marker(
+        repository,
         **s3_args,
         platform=repository.s3_platform,
         key=marker_key,
@@ -308,7 +383,8 @@ def verify_s3_repository_ownership(
             expected=expected,
             s3_args=s3_args,
         )
-        marker_created = put_s3_object_if_absent(
+        marker_created = _put_budgeted_marker(
+            repository,
             **s3_args,
             platform=repository.s3_platform,
             key=marker_key,
@@ -594,4 +670,5 @@ __all__ = [
     "repository_initialization_claim",
     "verify_s3_repository_deletion_ownership",
     "verify_s3_repository_ownership",
+    "verify_legacy_s3_repository_access",
 ]

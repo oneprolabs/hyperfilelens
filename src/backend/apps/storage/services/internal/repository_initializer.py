@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import logging
 from ipaddress import ip_address
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import sleep
 from urllib.parse import urlparse
 
@@ -386,8 +388,14 @@ def check_s3_repository(
             ),
             use_tls=config.get("use_tls") is not False,
         )
-        connect_s3_repository(repository)
-        kopia_status(repository)
+        # Health/access proof must precede legacy ownership adoption without
+        # needing a write budget or changing the normal cached connection.
+        with TemporaryDirectory(prefix="hfl-s3-health-") as directory:
+            config_file = Path(directory) / "repository.config"
+            connect_s3_repository(
+                repository, config_file=config_file, read_only=True,
+            )
+            kopia_status(repository, config_file=config_file)
         verify_s3_repository_ownership(
             repository,
             adopt_legacy=adopt_legacy_ownership,

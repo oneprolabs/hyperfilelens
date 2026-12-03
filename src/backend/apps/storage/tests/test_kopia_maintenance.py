@@ -17,7 +17,6 @@ from apps.storage.services.internal.kopia_cli import (
     KopiaRepositoryAlreadyExistsError,
     _connection_fingerprint_file,
     _invalidate_changed_s3_connection,
-    _run_repository_command_unlocked,
     _run_repository_process,
     _s3_flags,
     _terminate_process_group,
@@ -369,7 +368,7 @@ class KopiaMaintenanceCommandTests(SimpleTestCase):
         )
 
         with self.assertRaises(KopiaCliCancelled):
-            _run_repository_command_unlocked(
+            _run_repository_process(
                 Repository(id=52, repo_type=Repository.Type.S3),
                 ["maintenance", "run"],
                 timeout_seconds=300,
@@ -401,7 +400,7 @@ class KopiaMaintenanceCommandTests(SimpleTestCase):
         process.poll.return_value = -signal.SIGKILL
 
         with self.assertRaises(KopiaProcessTerminatedError) as raised:
-            _run_repository_command_unlocked(
+            _run_repository_process(
                 Repository(id=52, repo_type=Repository.Type.S3),
                 ["repository", "status"],
                 timeout_seconds=300,

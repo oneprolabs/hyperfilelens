@@ -203,10 +203,10 @@ class ControllerDelete:
                 rt.execution_token = attempt_id
                 rt.execution_heartbeat_at = timezone.now()
                 rt.save(update_fields=["execution_token", "execution_heartbeat_at"])
+            self.rt.execution_token = attempt_id
             if provider is not None:
                 # Only the committed host intent may rotate the extension's
                 # execution token. No Agent/request payload can provide this.
-                self.rt.execution_token = attempt_id
                 provider.bind_orphan_delete_attempt(self.rt, self.attempt)
             runner = Path(__file__).with_name("orphan_delete_runner.py")
             process = subprocess.Popen(

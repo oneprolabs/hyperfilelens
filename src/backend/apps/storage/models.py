@@ -21,10 +21,13 @@ from apps.storage.provider_catalog.models import (
     StorageProviderRegionValidation,
     StorageProviderValidationRun,
 )
+from apps.storage.budget.models import RepositoryWriteBudget, RepositoryWriteExecution
 
 __all__ = [
     "Credential",
     "Repository",
+    "RepositoryWriteBudget",
+    "RepositoryWriteExecution",
     "RepositoryExecutionTarget",
     "RepositoryDeploymentIdentity",
     "RepositoryLocationClaim",

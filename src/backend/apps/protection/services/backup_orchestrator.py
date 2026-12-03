@@ -195,7 +195,10 @@ def _node_task_error_code(node_task: NodeTask) -> tuple[str, str]:
         node_task.status in {NodeTask.Status.FAILED, NodeTask.Status.TIMEOUT}
         and diagnostic_error in _DELIVERY_DIAGNOSTIC_MESSAGES
     ):
-        return diagnostic_error, _DELIVERY_DIAGNOSTIC_MESSAGES[diagnostic_error]
+        message = _DELIVERY_DIAGNOSTIC_MESSAGES[diagnostic_error]
+        if diagnostic_error == "AGENT_UPGRADE_REQUIRED" and last_error:
+            message = last_error
+        return diagnostic_error, message
     if node_task.status == NodeTask.Status.TIMEOUT:
         if diagnostic_error == "RESULT_ACK_TIMEOUT":
             return (
@@ -213,6 +216,13 @@ def _node_task_error_code(node_task: NodeTask) -> tuple[str, str]:
         return "KOPIA_PROGRESS_STALL", last_error
     if node_task.status == NodeTask.Status.FAILED:
         structured_error = str(result.get("error_code") or "")
+        if structured_error in {
+            "STORAGE.WRITE_BUDGET_EXCEEDED", "STORAGE.WRITE_BUDGET_RESERVED",
+            "STORAGE.WRITE_BUDGET_RECONCILING", "STORAGE.WRITE_BUDGET_UNAVAILABLE",
+            "STORAGE.WRITE_BUDGET_EXECUTION_CLOSED",
+            "STORAGE.WRITE_BUDGET_UNSETTLED",
+        }:
+            return bt.classify_kopia_execution_failure(result, last_error=last_error)
         if structured_error == "USER_BACKUP_STORAGE_LIMIT_REACHED":
             return bt.classify_kopia_execution_failure(result, last_error=last_error)
         if structured_error in {"CACHE_SPACE_INSUFFICIENT", "CACHE_SPACE_CHECK_FAILED"}:

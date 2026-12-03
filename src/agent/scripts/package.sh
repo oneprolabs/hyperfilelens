@@ -352,6 +352,11 @@ def validate_kopia_info() -> dict:
             "KOPIA_INFO.json is missing the HFL entry-summary capability; "
             "prepare Kopia in build mode before packaging an Agent"
         )
+    if features.get("hfl_repository_write_budget_v1") is not True:
+        raise PrerequisiteError(
+            "KOPIA_INFO.json is missing the HFL repository write-budget capability; "
+            "prepare Kopia in build mode before packaging an Agent"
+        )
     return info
 
 

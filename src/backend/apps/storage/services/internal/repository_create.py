@@ -1565,6 +1565,14 @@ def _fail_create_already_exists(
         repository = Repository.objects.select_for_update().get(
             pk=repository_task.repository_id
         )
+        from .repository_write_budget import discard_unwritten_budget
+
+        if not discard_unwritten_budget(repository):
+            _fail_create_keep_row(
+                repository_task, error_code=REPOSITORY_ALREADY_EXISTS_CODE,
+                message=message, physical_initialize_done=False,
+            )
+            return
         credential_id = repository.credential_id
         organization_id = repository.organization_id
         if not _fail_current_create_step(task):
