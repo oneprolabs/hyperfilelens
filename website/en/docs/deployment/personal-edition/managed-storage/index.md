@@ -23,7 +23,7 @@ Managed Storage is not available in every Enterprise organization. Access requir
 ## Setup Order and Authorization Checks
 
 1. **Bucket:** an administrator creates a dedicated, empty private bucket and records its actual region and API endpoint. No repository directories need to be created.
-2. **Identity:** create the dedicated signing user. For AWS/Alibaba, verify the actual key owner's ARN, then configure both the user's role-call permission and the role's exact trust. For Huawei, verify the two accounts, agency name and caller-group grant. RustFS/MinIO use a regular built-in user's policy instead of a cloud role.
+2. **Identity:** create the dedicated signing user. For Alibaba, verify the actual key owner's ARN, then configure both the user's role-call permission and the role's exact trust. For Huawei, verify the two accounts, agency name and caller-group grant. RustFS uses a regular built-in user's policy instead of a cloud role.
 3. **Data policy:** bind the provider guide's complete prefix policy to the role, agency, or regular user as specified. Merely allowing STS, uploading an object as an administrator, or attaching the policy to the wrong identity is insufficient.
 4. **Form:** use the provider-specific field mapping, save, then validate the repository lifecycle below. Save-time checks do not establish that the bucket is empty or private, or that retention rules are suitable; the storage administrator must verify those properties.
 
@@ -54,11 +54,9 @@ Kopia clients on source Agents connect directly to object storage; backup data d
 | --- | --- | --- |
 | [Huawei Cloud OBS](./huawei) | IAM v3 account agency, returning temporary AK/SK/Token | Dedicated IAM user, agency-specific assume permission, agency and OBS policy, resource account Domain ID |
 | [Alibaba Cloud OSS](./aliyun) | Alibaba STS AssumeRole | Dedicated RAM user, role-specific assume permission, role trust and OSS policy |
-| [AWS S3](./aws) | AWS STS AssumeRole | Dedicated IAM user, role-specific assume permission, role trust and S3 policy |
 | [RustFS](./rustfs) | RustFS's own SigV4 AssumeRole | A compatible deployment, regular IAM user and scoped policy; not a service account |
-| [MinIO](./minio) | MinIO's own SigV4 AssumeRole | A compatible deployment, regular built-in user and scoped policy; not a derived access key |
 
-**S3 API compatibility does not imply compatible STS issuance.** Do not configure Huawei or Alibaba issuing credentials as AWS STS, or assume that S3 read/write support alone makes a service suitable for managed storage.
+**S3 API compatibility does not imply compatible STS issuance.** Use the provider-specific identity configuration; S3 read/write support alone does not make a service suitable for managed storage.
 
 ## Names and Permission Scope
 

@@ -135,7 +135,7 @@ for (const { name, route, heading } of [
 
 test('managed storage guides expose ordered navigation, scoped JSON, and configuration checklists on both layouts', async () => {
   const directory = '/docs/deployment/personal-edition/managed-storage'
-  const providers = ['huawei', 'aliyun', 'aws', 'rustfs', 'minio']
+  const providers = ['huawei', 'aliyun', 'rustfs']
   for (const prefix of ['', '/zh']) {
     for (const width of [1440, 375]) {
       await page.setViewportSize({ width, height: 900 })
@@ -147,6 +147,9 @@ test('managed storage guides expose ordered navigation, scoped JSON, and configu
           .locator('.hfl-sidebar-icon svg').waitFor({ state: 'attached' })
         for (const item of providers) {
           assert.equal(await navigation.locator(`a[href="${prefix}${directory}/${item}"]`).count(), 1)
+        }
+        for (const item of ['aws', 'minio']) {
+          assert.equal(await navigation.locator(`a[href="${prefix}${directory}/${item}"]`).count(), 0)
         }
         await page.locator('.vp-doc div[class*="language-json"] pre').first().waitFor()
         const body = await page.locator('.vp-doc').textContent()

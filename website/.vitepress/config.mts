@@ -1,5 +1,6 @@
 import { defineConfig } from 'vitepress'
 import { zhThemeConfig } from './navigation/zh'
+import { isPublishedDocRoute, unpublishedManagedStorageSources } from './theme/languages'
 
 const enQuickStart = [
   {
@@ -114,7 +115,7 @@ const enOperations = [
       { text: 'Connect AWS S3', link: '/docs/deployment/personal-edition/managed-storage/aws' },
       { text: 'Connect RustFS', link: '/docs/deployment/personal-edition/managed-storage/rustfs' },
       { text: 'Connect MinIO', link: '/docs/deployment/personal-edition/managed-storage/minio' },
-    ],
+    ].filter(item => isPublishedDocRoute(item.link)),
   },
 ]
 
@@ -155,6 +156,7 @@ export default defineConfig({
   title: 'HyperFileLens',
   description: 'Open source backup with agentic AI insight — protect your files without touching production, then ask deep questions, no pre-built index required.',
   cleanUrls: true,
+  srcExclude: unpublishedManagedStorageSources,
   sitemap: { hostname: 'https://hyperfilelens.com' },
   rewrites: (id) => id.startsWith('en/') ? id.slice(3) : id,
   head: [

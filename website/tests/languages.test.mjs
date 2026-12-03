@@ -5,7 +5,7 @@ import { transformWithEsbuild } from 'vite'
 
 const source = await readFile(new URL('../.vitepress/theme/languages.ts', import.meta.url), 'utf8')
 const { code } = await transformWithEsbuild(source, 'languages.ts', { loader: 'ts' })
-const { localizedDocPath, localizedSitePath, pathWithoutLocale } = await import(
+const { localizedDocPath, localizedSitePath, pathWithoutLocale, isPublishedDocRoute } = await import(
   `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
 )
 
@@ -52,6 +52,7 @@ test('every published English document is recognized by the language switcher', 
   for (const file of markdownFiles) {
     const slug = file.replaceAll('\\', '/').replace(/(^|\/)index\.md$/, '').replace(/\.md$/, '')
     const route = `/docs/${slug}`.replace(/\/+$/, '')
+    if (!isPublishedDocRoute(route)) continue
     for (const input of [route, `${route}/`, `/zh${route}`, `/zh${route}/`]) {
       assert.equal(localizedDocPath(input, 'en').replace(/\/+$/, ''), route,
         `${input} must retain its English document`)

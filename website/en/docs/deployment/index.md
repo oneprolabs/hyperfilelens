@@ -31,4 +31,4 @@ description: Deploy the HyperFileLens control plane, backup components, and Priv
 
 Authorized Personal Edition operators prepare managed object storage and temporary-credential issuance. This requires Enterprise and is not a setup task for ordinary personal users.
 
-Start with [Managed Storage Overview](/docs/deployment/personal-edition/managed-storage/), then follow the least-privilege procedure for [Huawei Cloud OBS](/docs/deployment/personal-edition/managed-storage/huawei), [Alibaba Cloud OSS](/docs/deployment/personal-edition/managed-storage/aliyun), [AWS S3](/docs/deployment/personal-edition/managed-storage/aws), [RustFS](/docs/deployment/personal-edition/managed-storage/rustfs), or [MinIO](/docs/deployment/personal-edition/managed-storage/minio).
+Start with [Managed Storage Overview](/docs/deployment/personal-edition/managed-storage/), then follow the least-privilege procedure for [Huawei Cloud OBS](/docs/deployment/personal-edition/managed-storage/huawei), [Alibaba Cloud OSS](/docs/deployment/personal-edition/managed-storage/aliyun), or [RustFS](/docs/deployment/personal-edition/managed-storage/rustfs).

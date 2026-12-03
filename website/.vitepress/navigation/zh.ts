@@ -1,4 +1,5 @@
 import type { DefaultTheme } from 'vitepress'
+import { isPublishedDocRoute } from '../theme/languages'
 
 const quickStart: DefaultTheme.SidebarItem[] = [
   {
@@ -113,7 +114,7 @@ const operations: DefaultTheme.SidebarItem[] = [
       { text: 'AWS S3 接入', link: '/zh/docs/deployment/personal-edition/managed-storage/aws' },
       { text: 'RustFS 接入', link: '/zh/docs/deployment/personal-edition/managed-storage/rustfs' },
       { text: 'MinIO 接入', link: '/zh/docs/deployment/personal-edition/managed-storage/minio' },
-    ],
+    ].filter(item => isPublishedDocRoute(item.link)),
   },
 ]
 

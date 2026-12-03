@@ -80,6 +80,21 @@ export const enDocA11yLabels = {
   codeCopied: 'Copied',
 } as const
 
+// Publication policy shared by the build, navigation and language switcher.
+// Retain the provider guides on disk; remove an entry here to republish it.
+export const unpublishedManagedStorageProviders = ['aws', 'minio'] as const
+export const managedStorageDocDirectory = 'docs/deployment/personal-edition/managed-storage'
+export const unpublishedManagedStorageSources = unpublishedManagedStorageProviders.flatMap(provider =>
+  ['en', 'zh'].map(locale => `${locale}/${managedStorageDocDirectory}/${provider}.md`),
+)
+
+export function isPublishedDocRoute(pathname: string): boolean {
+  const route = pathWithoutLocale(pathname).replace(/\/+$/, '')
+  return !unpublishedManagedStorageProviders.some(provider =>
+    route === `/${managedStorageDocDirectory}/${provider}`,
+  )
+}
+
 const englishDocRoutes = new Set([
   '/docs',
   '/docs/getting-started/install',
@@ -143,11 +158,12 @@ const englishDocRoutes = new Set([
   '/docs/troubleshooting/installation-nodes',
   '/docs/troubleshooting/protection',
   '/docs/troubleshooting/insights',
-])
+].filter(isPublishedDocRoute))
 
 /** Docs use English/Chinese only; fall back when a page has no English version. */
 export function localizedDocPath(pathname: string, locale: 'en' | 'zh'): string {
-  const route = pathWithoutLocale(pathname).replace(/\/+$/, '') || '/docs'
+  let route = pathWithoutLocale(pathname).replace(/\/+$/, '') || '/docs'
+  if (!isPublishedDocRoute(route)) route = `/${managedStorageDocDirectory}`
   // Directory guides registered with a trailing slash must retain it:
   // /guide/index.md is not the same VitePress route as /guide.md.
   const publishedRoute = englishDocRoutes.has(`${route}/`) ? `${route}/` : route
