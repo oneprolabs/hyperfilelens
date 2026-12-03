@@ -369,9 +369,12 @@ def _session_links_blocking_ks_teardown(
     for a deleting row with no cleanup intent or remote operation journal.
     """
 
-    blockers = knowledge_source.session_links.exclude(
-        lifecycle_status=LensSessionLink.LifecycleStatus.DELETED,
-    ).exclude(
+    from apps.lens_bridge.services.user_lifecycle import pending_chat_cleanup_q
+
+    blockers = LensSessionLink.all_objects.filter(
+        knowledge_source_id=knowledge_source.pk,
+        organization_id=knowledge_source.organization_id,
+    ).filter(pending_chat_cleanup_q()).exclude(
         lifecycle_status=LensSessionLink.LifecycleStatus.DELETING,
         cleanup_intent=LensSessionLink.CleanupIntent.NONE,
         cleanup_status=LensSessionLink.CleanupStatus.NONE,

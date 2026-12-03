@@ -131,7 +131,7 @@ def _metered_managed_restore_bindings(
 
     from apps.lens_bridge.models import LensSessionLink, LensWorkspaceBinding
 
-    active_reservation = LensSessionLink.objects.filter(
+    active_reservation = LensSessionLink.all_objects.filter(
         organization_id=OuterRef("organization_id"),
         knowledge_source_id=OuterRef("knowledge_source_id"),
         gateway_link_id=OuterRef("gateway_link_id"),
@@ -150,7 +150,7 @@ def _metered_managed_restore_bindings(
     if organization_id is not None:
         filters["organization_id"] = int(organization_id)
     bindings = (
-        LensWorkspaceBinding.objects.filter(**filters)
+        LensWorkspaceBinding.all_objects.filter(**filters)
         .exclude(state=LensWorkspaceBinding.State.DELETED)
         .annotate(has_chat_reservation=Exists(active_reservation))
         .select_related("knowledge_source")
@@ -450,7 +450,7 @@ def bulk_public_gateway_used_bytes(
         totals[link_id] = totals.get(link_id, 0) + nbytes
         unknowns[link_id] = bool(unknowns.get(link_id) or unknown)
 
-    provisioning = LensSessionLink.objects.filter(
+    provisioning = LensSessionLink.all_objects.filter(
         Q(lifecycle_status__in=(
             LensSessionLink.LifecycleStatus.PROVISIONING,
             LensSessionLink.LifecycleStatus.DELETING,
@@ -548,7 +548,7 @@ def bulk_org_public_gateway_used_bytes(
             unknowns.get(organization_id, False) or unknown
         )
 
-    provisioning = LensSessionLink.objects.filter(
+    provisioning = LensSessionLink.all_objects.filter(
         Q(lifecycle_status__in=(
             LensSessionLink.LifecycleStatus.PROVISIONING,
             LensSessionLink.LifecycleStatus.DELETING,
@@ -592,7 +592,8 @@ def bulk_org_public_gateway_used_bytes(
 def user_public_gateway_usage(*, organization_id: int, user_id: int) -> dict:
     """Count exclusive workspaces once, plus the user's provisioning reservations.
 
-    Shared or unassigned workspaces remain unknown, not charged to every viewer.
+    Conflicting attribution remains unknown for involved users. Unassigned
+    history stays in the organization/pool meter, not in every user's meter.
     Reuse the organization meter's lifecycle and reservation de-duplication.
     """
     from django.db.models import Count, Exists, OuterRef, Q, Sum
@@ -603,7 +604,7 @@ def user_public_gateway_usage(*, organization_id: int, user_id: int) -> dict:
     gateways = list(platform_gateway_links().values_list("id", flat=True))
     if not gateways:
         return {"used": 0, "known_used": 0, "status": "complete", "reason": ""}
-    sessions = LensSessionLink.objects.filter(
+    sessions = LensSessionLink.all_objects.filter(
         organization_id=organization_id, knowledge_source_id=OuterRef("knowledge_source_id"),
     )
     bindings = _metered_managed_restore_bindings(
@@ -612,9 +613,13 @@ def user_public_gateway_usage(*, organization_id: int, user_id: int) -> dict:
     ).select_related(None).exclude(knowledge_source__lifecycle_status="deleted").alias(
         _own=Exists(sessions.filter(hfl_user_id=user_id)),
         _other=Exists(sessions.filter(~Q(hfl_user_id=user_id))),
-        _any=Exists(sessions),
-    ).filter(Q(_own=True) | Q(_any=False))
-    exclusive_unreserved = Q(_own=True, _other=False, has_chat_reservation=False)
+    ).filter(Q(billing_user_id=user_id) | Q(_own=True))
+    # An orphan is still charged to its org/pool, but must not poison unrelated
+    # users. Legacy rows with an exclusive session remain metered during rollout.
+    conflict = Q(_other=True) | (
+        Q(_own=True, billing_user_id__isnull=False) & ~Q(billing_user_id=user_id)
+    )
+    exclusive_unreserved = ~conflict & Q(has_chat_reservation=False)
     status = LensWorkspaceBinding.CapacityAccountingStatus
     complete = Q(
         capacity_accounting_status__in=(status.EXACT, status.CONSERVATIVE),
@@ -631,11 +636,12 @@ def user_public_gateway_usage(*, organization_id: int, user_id: int) -> dict:
     facts = bindings.aggregate(
         total=Sum("capacity_accounted_bytes", filter=exclusive_unreserved & measured),
         incomplete=Count("pk", filter=(
-            Q(_other=True) | Q(_any=False)
+            conflict
             | (exclusive_unreserved & ~complete)
         )),
+        attribution_incomplete=Count("pk", filter=conflict),
     )
-    reservations = LensSessionLink.objects.filter(
+    reservations = LensSessionLink.all_objects.filter(
         Q(lifecycle_status__in=("provisioning", "deleting"))
         | Q(
             lifecycle_status="failed", cleanup_intent="none",
@@ -653,12 +659,15 @@ def user_public_gateway_usage(*, organization_id: int, user_id: int) -> dict:
     )
     total = int((facts["total"] or 0) + (reserved["total"] or 0))
     incomplete = bool(facts["incomplete"] or reserved["incomplete"])
-    return {
+    result = {
         "used": None if incomplete else total,
         "known_used": total,
         "status": ("partial" if total else "unknown") if incomplete else "complete",
         "reason": "workspace_attribution" if incomplete else "",
     }
+    if facts["attribution_incomplete"]:
+        result["reason"] = "workspace_attribution_conflict"
+    return result
 
 
 def org_public_gateway_capacity_used_bytes(*, organization_id: int) -> int:

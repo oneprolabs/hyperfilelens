@@ -1566,6 +1566,7 @@ export type LensAdmissionPreview = {
     remaining_bytes?: number | null
     after_create_bytes?: number | null
     usage_incomplete?: boolean
+    unavailable_reason?: 'workspace_attribution'
   }
   admission: {
     allowed: boolean

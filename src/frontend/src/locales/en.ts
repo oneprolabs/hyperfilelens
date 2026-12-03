@@ -53,7 +53,7 @@ export const en = {
     limitsNotConfigured: 'Personal Edition user limits are not configured. Usage is available, but new consumption remains restricted. Contact your platform administrator.',
     reasons: {
       storage_attribution: 'Backup storage cannot yet be fully attributed to individual users.',
-      workspace_attribution: 'Some workspace capacity cannot be attributed or measured completely.',
+      workspace_attribution: 'Some workspace capacity cannot be attributed or measured completely. Contact your administrator.',
       unattributed_history: 'Some historical AI usage has no recorded user.',
       unavailable: 'Usage cannot be measured completely.',
     },

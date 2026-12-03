@@ -555,7 +555,8 @@ export function useCopilotSelectionPreview(options: PreviewOptions) {
     return calculationStatus.value === 'waiting'
       || admissionRetryable.value
       || Boolean(
-        admission.value?.admission.reasons.includes('capacity_unavailable'),
+        admission.value?.admission.reasons.includes('capacity_unavailable')
+        && admission.value.capacity.unavailable_reason !== 'workspace_attribution',
       )
   }
 

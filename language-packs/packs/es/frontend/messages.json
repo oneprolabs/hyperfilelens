@@ -10681,7 +10681,7 @@
     "limitsNotConfigured": "Los límites de usuario de Personal Edition no están configurados. Puedes consultar el uso, pero el nuevo consumo sigue restringido. Contacta con el administrador de la plataforma.",
     "reasons": {
       "storage_attribution": "Aún no es posible atribuir por completo el almacenamiento de copias de seguridad a cada usuario.",
-      "workspace_attribution": "Parte de la capacidad de los espacios de trabajo no se puede atribuir o medir por completo.",
+      "workspace_attribution": "Parte de la capacidad de los espacios de trabajo no se puede atribuir o medir por completo. Contacta con tu administrador.",
       "unattributed_history": "Parte del uso histórico de IA no tiene un usuario registrado.",
       "unavailable": "No se puede medir el uso por completo."
     }

@@ -41,8 +41,9 @@ function percentage(item: UserUsageItem): number {
 function measurementHint(item: UserUsageItem): string {
   if (item.status === 'complete') return ''
   if (item.reason === 'storage_attribution') return ''
-  const key = ['storage_attribution', 'workspace_attribution', 'unattributed_history'].includes(item.reason)
-    ? item.reason : 'unavailable'
+  const reason = item.reason === 'workspace_attribution_conflict' ? 'workspace_attribution' : item.reason
+  const key = ['storage_attribution', 'workspace_attribution', 'unattributed_history'].includes(reason)
+    ? reason : 'unavailable'
   return `${t(`accountUsage.reasons.${key}`)}${item.status === 'partial'
     ? ` ${t('accountUsage.knownUsage', { value: display(item, item.known_used) })}` : ''}`
 }

@@ -23,7 +23,7 @@ def project_public_capacity(
         elif limit >= 0:
             remaining.append(max(0, limit - used))
     remaining_bytes = min(remaining) if available and remaining else None
-    return {
+    result = {
         "applicable": True,
         "scope": "organization_user",
         "used_bytes": usage["used"],
@@ -36,6 +36,9 @@ def project_public_capacity(
             if remaining_bytes is not None else None
         ),
     }
+    if not available and usage.get("reason") == "workspace_attribution_conflict":
+        result["unavailable_reason"] = "workspace_attribution"
+    return result
 
 
 def public_capacity_admission_reasons(
