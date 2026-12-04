@@ -1,6 +1,8 @@
+from unittest.mock import patch
+
 from django.test import TestCase
 
-from apps.alert.constants import AlertType, ResourceType
+from apps.alert.constants import AlertSeverity, AlertType, PolicyScope, ResourceType
 from apps.alert.models import AlertPolicy, AlertRecord
 from apps.alert.services.internal.task_events import handle_task_event
 from apps.iam.models import Organization
@@ -15,6 +17,74 @@ from apps.storage.services.internal.repository_location import (
     reserve_repository_location,
 )
 from apps.task.models import Task
+
+
+class TaskTargetSelectionTests(TestCase):
+    """Selected task rules must not silently behave as All rules."""
+
+    def setUp(self):
+        self.org = Organization.objects.create(key="task-targets", name="Task Targets")
+        self.selected = Task.objects.create(
+            organization_id=self.org.pk,
+            task_type=Task.Type.BACKUP,
+            status=Task.Status.FAILED,
+            display_name="Selected backup",
+        )
+        self.other = Task.objects.create(
+            organization_id=self.org.pk,
+            task_type=Task.Type.BACKUP,
+            status=Task.Status.FAILED,
+            display_name="Unselected backup",
+        )
+
+    @patch("apps.alert.services.internal.lifecycle.send_notification")
+    def test_selected_tasks_match_database_ids_and_legacy_uuids(self, _send):
+        identifiers = (
+            self.selected.pk,
+            str(self.selected.pk),
+            str(self.selected.task_uuid),
+        )
+        for identifier in identifiers:
+            with self.subTest(identifier=repr(identifier)):
+                policy = AlertPolicy.objects.create(
+                    organization=self.org,
+                    name="Selected backup failures",
+                    type=AlertType.TASK,
+                    severity=AlertSeverity.WARNING,
+                    resource_type=ResourceType.TASK,
+                    scope=PolicyScope.SELECTED,
+                    resource_ids=[identifier],
+                    trigger_rule={"task_type": "backup", "event_type": "task_failed"},
+                )
+
+                handle_task_event(self.selected)
+                handle_task_event(self.other)
+
+                self.assertEqual(
+                    list(AlertRecord.objects.filter(policy_id=policy.pk).values_list(
+                        "resource_id", flat=True,
+                    )),
+                    [str(self.selected.pk)],
+                )
+
+    @patch("apps.alert.services.internal.lifecycle.send_notification")
+    def test_empty_selected_task_rule_does_not_match_any_task(self, send):
+        policy = AlertPolicy.objects.create(
+            organization=self.org,
+            name="No selected tasks",
+            type=AlertType.TASK,
+            severity=AlertSeverity.WARNING,
+            resource_type=ResourceType.TASK,
+            scope=PolicyScope.SELECTED,
+            resource_ids=[],
+            trigger_rule={"task_type": "backup", "event_type": "task_failed"},
+        )
+
+        handle_task_event(self.selected)
+        handle_task_event(self.other)
+
+        self.assertFalse(AlertRecord.objects.filter(policy_id=policy.pk).exists())
+        send.assert_not_called()
 
 
 class RepositoryTaskAlertTests(TestCase):
