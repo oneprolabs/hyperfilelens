@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from apps.alert.constants import ResourceType
+from apps.alert.services.access import alert_target_action
 from apps.iam.models import Organization
 from apps.node.models import Node
 from apps.node.models.base import NodeRole
@@ -10,7 +11,7 @@ from apps.storage.repositories.models import Repository
 from apps.task.models import Task
 
 
-def _scoped(request, queryset, kind):
+def _scoped(request, queryset, kind, *, action="resource.view"):
     if request is None:
         return queryset
     from apps.iam.resource_access import filter_resource_queryset, filter_task_queryset
@@ -29,7 +30,7 @@ def _scoped(request, queryset, kind):
         return filter_task_detail_queryset(
             queryset, context, action="operations.tasks.view",
         )
-    return filter_resource_queryset(request, queryset, kind, action="resource.view")
+    return filter_resource_queryset(request, queryset, kind, action=action)
 
 
 def _scoped_users(request, queryset, organization_id):
@@ -55,6 +56,8 @@ def resource_options(
     resource_type: str | None,
     owner_scope: str | None = None,
     request=None,
+    limit: int | None = 300,
+    alert_type: str = "health",
 ) -> list[dict]:
     from common.resource_scope import ResourceScope
 
@@ -71,6 +74,7 @@ def resource_options(
             }
         ]
     platform_owned = owner_scope == ResourceScope.PLATFORM or organization_id is None
+    target_action = alert_target_action(resource_type, alert_type)
     if resource_type == ResourceType.AI_MODEL:
         from apps.lens_bridge.models import LensOrgModelLink
 
@@ -84,7 +88,7 @@ def resource_options(
             organization_id=None if platform_owned else organization_id,
             is_deleted=False,
         )
-        return [_option(model.pk, model.display_name) for model in qs.order_by("pk")[:300]]
+        return [_option(model.pk, model.display_name) for model in qs.order_by("pk")[:limit]]
     if resource_type == ResourceType.SYNC_PROXY:
         qs = Node.objects.filter(role=NodeRole.PROXY)
         qs = (
@@ -92,7 +96,7 @@ def resource_options(
             if platform_owned
             else qs.filter(organization_id=organization_id)
         )
-        return [_option(n.id, n.name, n.status) for n in _scoped(request, qs, "node").order_by("name")[:300]]
+        return [_option(n.id, n.name, n.status) for n in _scoped(request, qs, "node", action=target_action).order_by("name")[:limit]]
     if resource_type == ResourceType.AGENT_PROXY:
         qs = Node.objects.filter(role=NodeRole.AGENT)
         qs = (
@@ -100,7 +104,7 @@ def resource_options(
             if platform_owned
             else qs.filter(organization_id=organization_id)
         )
-        return [_option(n.id, n.name, n.status) for n in _scoped(request, qs, "node").order_by("name")[:300]]
+        return [_option(n.id, n.name, n.status) for n in _scoped(request, qs, "node", action=target_action).order_by("name")[:limit]]
     if resource_type == ResourceType.GATEWAY:
         qs = Node.objects.filter(role=NodeRole.GATEWAY)
         qs = (
@@ -108,7 +112,7 @@ def resource_options(
             if platform_owned
             else qs.filter(organization_id=organization_id)
         )
-        return [_option(n.id, n.name, n.status) for n in _scoped(request, qs, "node").order_by("name")[:300]]
+        return [_option(n.id, n.name, n.status) for n in _scoped(request, qs, "node", action=target_action).order_by("name")[:limit]]
     if platform_owned:
         # Platform policies do not target tenant repositories / tasks / sources.
         return []
@@ -119,13 +123,13 @@ def resource_options(
         qs = Repository.objects.filter(organization_id=organization_id)
         return [
             _option(r.id, r.name, getattr(r, "status", "active") or "active")
-            for r in _scoped(request, qs, "repository").order_by("name")[:300]
+            for r in _scoped(request, qs, "repository").order_by("name")[:limit]
         ]
     if resource_type == ResourceType.TASK:
         qs = Task.objects.filter(organization_id=organization_id)
         return [
             _option(j.task_uuid, f"{j.task_type} / {j.display_name}", j.status)
-            for j in _scoped(request, qs, "task").order_by("-created_at", "-id")[:300]
+            for j in _scoped(request, qs, "task").order_by("-created_at", "-id")[:limit]
         ]
     if resource_type == ResourceType.USER:
         from django.contrib.auth import get_user_model
@@ -137,7 +141,7 @@ def resource_options(
                 getattr(u, "email", None) or str(u.id),
                 "active" if u.is_active else "inactive",
             )
-            for u in _scoped_users(request, User.objects.all(), organization_id).order_by("email")[:300]
+            for u in _scoped_users(request, User.objects.all(), organization_id).order_by("email")[:limit]
         ]
     if resource_type == ResourceType.SOURCE_RESOURCE:
         try:
@@ -145,15 +149,20 @@ def resource_options(
 
             return [
                 _option(r.id, r.name, r.status)
-                for r in _scoped(request, SourceResource.objects.filter(organization_id=organization_id), "source_resource").order_by("name")[:300]
+                for r in _scoped(request, SourceResource.objects.filter(organization_id=organization_id), "source_resource").order_by("name")[:limit]
             ]
         except Exception:
             return []
     return []
 
 
-def organization_resource_options(org: Organization, resource_type: str | None, *, request=None) -> list[dict]:
-    return resource_options(organization_id=org.id, resource_type=resource_type, request=request)
+def organization_resource_options(
+    org: Organization, resource_type: str | None, *, request=None, alert_type="health",
+) -> list[dict]:
+    return resource_options(
+        organization_id=org.id, resource_type=resource_type,
+        request=request, alert_type=alert_type,
+    )
 
 
 def selected_resource_options(
@@ -163,6 +172,7 @@ def selected_resource_options(
     resource_ids: list,
     owner_scope: str | None = None,
     request=None,
+    alert_type: str = "health",
 ) -> list[dict]:
     """Resolve persisted policy resource IDs without changing their order."""
     from common.resource_scope import ResourceScope
@@ -209,7 +219,10 @@ def selected_resource_options(
             node_qs = node_qs.filter(organization_id=organization_id)
         rows = [
             _option(node.id, node.name, node.status)
-            for node in _scoped(request, node_qs, "node")
+            for node in _scoped(
+                request, node_qs, "node",
+                action=alert_target_action(resource_type, alert_type),
+            )
         ]
     elif platform_owned:
         rows = []

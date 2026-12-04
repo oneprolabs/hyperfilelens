@@ -58,6 +58,9 @@ class AlertPolicy(models.Model):
     notification_channel_ids = models.JSONField(default=list, blank=True)
     last_evaluated_at = models.DateTimeField(null=True, blank=True, db_index=True)
     created_by = models.BigIntegerField(null=True, blank=True)
+    # Retain the writer's identity after deletion so execution fails closed.
+    # This is an authorization ceiling, not a change of resource ownership.
+    execution_author_id = models.BigIntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

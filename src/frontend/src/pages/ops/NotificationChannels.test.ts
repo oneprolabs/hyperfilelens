@@ -6,6 +6,7 @@ import ElementPlus from 'element-plus'
 import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { en } from '../../locales/en'
+import { currentUser } from '../../composables/useAuth'
 import NotificationChannels from './NotificationChannels.vue'
 
 const mocks = vi.hoisted(() => ({ api: vi.fn(), push: vi.fn() }))
@@ -15,7 +16,19 @@ vi.mock('vue-router', () => ({
 }))
 vi.mock('../../composables/useAuth', async () => {
   const { ref } = await import('vue')
-  return { currentUser: ref({ id: 1 }), getEffectiveOrgKey: () => 'test-org' }
+  return {
+    currentUser: ref({
+      id: 1,
+      access_profile: {
+        org_key: 'test-org', role: 'operator',
+        permissions: [
+          'operations.notification_channels.view', 'operations.notification_channels.manage',
+          'operations.notification_channels.test', 'operations.notification_channels.delete',
+        ],
+      },
+    }),
+    getEffectiveOrgKey: () => 'test-org',
+  }
 })
 vi.mock('../../composables/useOpsMenus', () => ({ useOpsMenus: () => [] }))
 vi.mock('../../lib/api', () => ({
@@ -64,6 +77,17 @@ async function settleCapabilities() {
 describe('Notification Channels capability initialization', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    currentUser.value = {
+      id: 1, username: 'member', email: 'member@example.test',
+      access_profile: {
+        org_key: 'test-org', role: 'operator',
+        permissions: [
+          'operations.notification_channels.view', 'operations.notification_channels.manage',
+          'operations.notification_channels.test', 'operations.notification_channels.delete',
+        ],
+        visible_features: [], available_platforms: [], landing_path: '/',
+      },
+    }
     i18n.global.locale.value = 'en'
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
     vi.stubGlobal('matchMedia', (media: string) => ({
@@ -105,6 +129,28 @@ describe('Notification Channels capability initialization', () => {
     expect(wrapper.findAll('button').find((button) => button.text() === 'Add')!.attributes('disabled')).toBeUndefined()
   })
 
+  it('keeps read-only empty states free of unavailable Add instructions', async () => {
+    currentUser.value!.access_profile!.permissions = ['operations.notification_channels.view']
+    const original = mocks.api.getMockImplementation()!
+    mocks.api.mockImplementation(async (url: string, options?: { body?: string }) => {
+      if (url === '/api/v1/iam/resource-capabilities/') {
+        return { organization_key: 'test-org', resources: [], create: { notification_channel: false } }
+      }
+      if (url.startsWith('/api/v1/notifications/channels/') && !url.includes('/stats/')) {
+        return { count: 0, results: [] }
+      }
+      return original(url, options)
+    })
+    const wrapper = render()
+    await settleCapabilities()
+    expect(wrapper.findAll('button').some(button => button.text() === en.common.add)).toBe(false)
+    expect(wrapper.text()).toContain(en.ops.notification.emptyReadOnlyChannels)
+    expect(wrapper.text()).not.toContain(en.ops.notification.emptyChannels)
+    if (__HFL_EXTENSIONS_FRONTEND__) {
+      expect(wrapper.text()).not.toContain(en.ops.notification.btnMoreActions)
+    }
+  })
+
   it('loads channel details without losing the resource capability reference', async () => {
     const wrapper = render()
     await settleCapabilities()
@@ -127,6 +173,11 @@ describe('Notification Channels capability initialization', () => {
     await settleCapabilities()
     await wrapper.get('.hfl-table-name-link').trigger('click')
     await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.findAll('.el-tabs__item').some(item =>
+        item.text() === i18n.global.t('ops.notification.recentDeliveries'),
+      )).toBe(true)
+    })
     await wrapper.findAll('.el-tabs__item').find(item => item.text() === i18n.global.t('ops.notification.recentDeliveries'))!.trigger('click')
     for (const locale of ['en', 'zh-hans', 'es']) {
       i18n.global.locale.value = locale

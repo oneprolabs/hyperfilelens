@@ -3,6 +3,7 @@ import uuid
 from django.db import transaction
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
@@ -26,6 +27,7 @@ from apps.alert.services.defaults import (
     restore_default_alert_rules,
 )
 from apps.alert.models import AlertPolicy
+from apps.alert.services.access import can_restore_default_rules
 from common.resource_scope import ResourceScope
 
 
@@ -165,6 +167,11 @@ class _AlertPolicyViewSetBase(viewsets.ModelViewSet):
             policy.default_key = None
             if request.user.is_authenticated:
                 policy.created_by = request.user.id
+                from common.extension_spi import get_authz_provider
+
+                policy.execution_author_id = (
+                    request.user.id if get_authz_provider() is not None else None
+                )
             policy.save()
             record_resource_owner(
                 organization_id=org.id, resource_type="alert_policy",
@@ -251,3 +258,12 @@ class AlertPolicyViewSet(GovernedResourceMixin, _AlertPolicyViewSetBase):
 
     governance_resource_type = "alert_policy"
     governance_manage_action = "operations.manage"
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if self.action in (
+            "restore_defaults_preview", "restore_defaults", "restore_default",
+        ) and not can_restore_default_rules(self.request):
+            raise PermissionDenied(
+                "Organization-wide alert rule management is required to restore defaults."
+            )

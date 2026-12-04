@@ -40,13 +40,19 @@ def _channel_for_delivery(channel: NotificationChannel) -> NotificationChannel:
         cfg = dict(channel.config or {})
         cfg["url"] = webhook_url(cfg)
         cfg["webhook_platform"] = channel.channel_type
-        return NotificationChannel(
+        converted = NotificationChannel(
+            id=channel.pk,
             organization_id=channel.organization_id,
+            owner_scope=channel.owner_scope,
+            public_endpoints_only=channel.public_endpoints_only,
             name=channel.name,
             channel_type=ChannelType.WEBHOOK,
             config=cfg,
             is_active=channel.is_active,
         )
+        if hasattr(channel, "_hfl_public_endpoints_only"):
+            converted._hfl_public_endpoints_only = channel._hfl_public_endpoints_only
+        return converted
     return channel
 
 

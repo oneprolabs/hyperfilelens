@@ -371,7 +371,8 @@ class CacheManagementTests(TestCase):
 
         policy = AlertPolicy.objects.create(
             organization=self.org, name="Existing backup failure rule", type="task", resource_type="task",
-            enabled=True, trigger_rule={"task_type": "backup", "event_type": "task_failed"},
+            scope="all", enabled=True,
+            trigger_rule={"task_type": "backup", "event_type": "task_failed"},
         )
         for state, code in (("blocked", "CACHE_SPACE_INSUFFICIENT"), ("check_error", "CACHE_SPACE_CHECK_FAILED")):
             with self.subTest(state=state):

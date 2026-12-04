@@ -510,5 +510,9 @@ def test_byte_metric_threshold_scales_by_unit(db):
         metrics={"used_size": 2.5 * (1024**3)},
         resource_name="repo-1",
     )
+    # This assertion tests unit scaling, not the separate 60-second cadence.
+    AlertPolicy.objects.filter(pk=policy.pk).update(
+        last_evaluated_at=timezone.now() - timedelta(seconds=61),
+    )
     evaluate_organization_policies(organization_id=org.id)
     assert AlertRecord.objects.filter(organization=org, policy_id=policy.id).exists()

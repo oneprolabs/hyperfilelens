@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useResourceCapabilities } from '../../composables/useResourceCapabilities'
+import { useTenantPermissions } from '../../composables/useTenantPermissions'
 import { useI18n } from 'vue-i18n'
 import {
   ChevronDown,
@@ -54,6 +55,10 @@ import DangerConfirmDialog, {
 const router = useRouter()
 const { t, te } = useI18n()
 const opsMenus = useOpsMenus()
+const { has } = useTenantPermissions()
+const canManageChannels = computed(() => has('operations.notification_channels.manage'))
+const canTestChannels = computed(() => has('operations.notification_channels.test'))
+const canDeleteChannels = computed(() => has('operations.notification_channels.delete'))
 const pageRequests = usePageRequestScope()
 const { drawerSize, bindDrawerResize } = useResponsiveDrawerWidth()
 const { tableMaxHeight: policyTableMaxHeight, containerRef: policyTableRef } = useDrawerTableMaxHeight()
@@ -81,7 +86,9 @@ const hasActiveFilters = computed(() => (
   || Boolean(filters.enabled)
 ))
 const emptyDescription = computed(() => (
-  hasActiveFilters.value ? t('ops.notification.emptyFilteredChannels') : t('ops.notification.emptyChannels')
+  hasActiveFilters.value ? t('ops.notification.emptyFilteredChannels')
+    : resourcePermissions.canCreate('notification_channel')
+      ? t('ops.notification.emptyChannels') : t('ops.notification.emptyReadOnlyChannels')
 ))
 
 const showDetails = ref(false)
@@ -1007,14 +1014,15 @@ watch(
       <HflTablePanel fill>
         <template #toolbar>
           <el-button
+            v-if="resourcePermissions.canCreate('notification_channel')"
             type="primary"
             :icon="Plus"
-            :disabled="!resourcePermissions.canCreate('notification_channel')"
             @click="openCreate"
           >
             {{ t('common.add') }}
           </el-button>
           <el-dropdown
+            v-if="canManageChannels || canTestChannels || canDeleteChannels"
             trigger="click"
             popper-class="hfl-actions-dropdown"
             @visible-change="moreActionsOpen = $event"
@@ -1030,6 +1038,7 @@ watch(
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item
+                  v-if="canManageChannels"
                   :disabled="moreEditDisabled"
                   @click="onMoreEdit"
                 >
@@ -1042,6 +1051,7 @@ watch(
                   </span>
                 </el-dropdown-item>
                 <el-dropdown-item
+                  v-if="canTestChannels"
                   :disabled="moreTestDisabled"
                   @click="onMoreTest"
                 >
@@ -1054,6 +1064,7 @@ watch(
                   </span>
                 </el-dropdown-item>
                 <el-dropdown-item
+                  v-if="canManageChannels"
                   divided
                   :disabled="batchEnableDisabled"
                   @click="runBatchEnable"
@@ -1067,6 +1078,7 @@ watch(
                   </span>
                 </el-dropdown-item>
                 <el-dropdown-item
+                  v-if="canManageChannels"
                   :disabled="batchDisableDisabled"
                   @click="runBatchDisable"
                 >
@@ -1079,6 +1091,7 @@ watch(
                   </span>
                 </el-dropdown-item>
                 <el-dropdown-item
+                  v-if="canDeleteChannels"
                   divided
                   class="el-dropdown-menu__item--danger"
                   :disabled="moreBatchDisabled"

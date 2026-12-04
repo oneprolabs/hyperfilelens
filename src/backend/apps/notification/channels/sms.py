@@ -7,6 +7,7 @@ from apps.notification.channels.alert_title import task_alert_title
 from apps.notification.channels.base import BaseChannel
 from apps.notification.exceptions import ChannelConfigError
 from apps.notification.models import NotificationChannel, NotificationDelivery
+from apps.notification.services.outbound import public_urlopen, requires_public_endpoints
 
 
 class SmsChannel(BaseChannel):
@@ -52,8 +53,12 @@ class SmsChannel(BaseChannel):
             headers["Authorization"] = f"Bearer {api_key}"
 
         timeout = float(cfg.get("timeout_seconds") or 8)
+        restricted = requires_public_endpoints(channel)
+        if restricted:
+            timeout = min(max(timeout, 1), 10)
         req = urlrequest.Request(url=url, data=body, headers=headers, method="POST")
-        with urlrequest.urlopen(req, timeout=timeout) as resp:
+        opener = public_urlopen if restricted else urlrequest.urlopen
+        with opener(req, timeout=timeout) as resp:
             code = int(getattr(resp, "status", 200))
             if code < 200 or code >= 300:
                 raise RuntimeError(f"sms gateway non-2xx: {code}")

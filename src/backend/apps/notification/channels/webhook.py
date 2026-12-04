@@ -12,6 +12,7 @@ from urllib.error import HTTPError, URLError
 from apps.notification.channels.base import BaseChannel
 from apps.notification.exceptions import ChannelConfigError, DingTalkDeliveryError, FeishuDeliveryError
 from apps.notification.models import NotificationChannel, NotificationDelivery
+from apps.notification.services.outbound import public_urlopen, requires_public_endpoints
 
 
 def webhook_url(cfg: dict) -> str:
@@ -154,6 +155,10 @@ class WebhookChannel(BaseChannel):
 
         timeout = float(cfg.get("timeout_seconds") or 8)
         max_attempts = int(cfg.get("max_attempts") or 3)
+        restricted = requires_public_endpoints(channel)
+        if restricted:
+            timeout = min(max(timeout, 1), 10)
+            max_attempts = min(max(max_attempts, 1), 3)
 
         payload = _platform_payload(cfg, delivery) or {
             "event_type": delivery.event_type,
@@ -192,11 +197,15 @@ class WebhookChannel(BaseChannel):
         for attempt in range(1, max_attempts + 1):
             try:
                 req = urlrequest.Request(url=url, data=body, headers=headers, method=method)
-                with urlrequest.urlopen(req, timeout=timeout) as resp:
+                opener = public_urlopen if restricted else urlrequest.urlopen
+                with opener(req, timeout=timeout) as resp:
                     code = int(getattr(resp, "status", 200))
                     if code < 200 or code >= 300:
                         raise RuntimeError(f"webhook non-2xx: {code}")
-                    _validate_platform_response(platform, resp.read())
+                    response_body = resp.read(65537) if restricted else resp.read()
+                    if restricted and len(response_body) > 65536:
+                        raise ChannelConfigError("The notification response is too large.")
+                    _validate_platform_response(platform, response_body)
                 return
             except HTTPError as exc:
                 last_err = exc

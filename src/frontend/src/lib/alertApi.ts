@@ -280,8 +280,9 @@ export async function fetchMetadata(kind: string, params?: Record<string, string
   return unwrapApiPayload<unknown>(await api<unknown>(path))
 }
 
-export async function fetchMetadataResources(resourceType: string) {
+export async function fetchMetadataResources(resourceType: string, alertType = 'health') {
+  const query = new URLSearchParams({ resource_type: resourceType, alert_type: alertType })
   return unwrapApiPayload<Array<{ id: string; name: string; status?: string }>>(
-    await api<unknown>(`${base}/metadata/resources/?resource_type=${encodeURIComponent(resourceType)}`),
+    await api<unknown>(`${base}/metadata/resources/?${query}`),
   )
 }

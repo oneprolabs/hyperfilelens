@@ -13,15 +13,30 @@ from apps.iam.models import Organization
 
 
 class CacheWarningRuleMigrationTests(TestCase):
-    def test_cache_warning_is_the_single_leaf_after_ai_credit_migrations(self):
+    def test_cache_warning_remains_on_the_single_chain_after_ai_credit_migrations(self):
         loader = MigrationLoader(None)
         target = ("alerts", "0011_cache_space_warning_rule")
         migration = loader.disk_migrations[target]
 
         self.assertEqual(migration.dependencies, [("alerts", "0010_seed_ai_model_credit_rule")])
-        self.assertEqual(loader.graph.leaf_nodes("alerts"), [target])
+        leaves = loader.graph.leaf_nodes("alerts")
+        self.assertEqual(len(leaves), 1)
+        self.assertIn(target, loader.graph.forwards_plan(leaves[0]))
         self.assertNotIn(("alerts", "0009_cache_space_warning_rule"), loader.disk_migrations)
         self.assertNotIn(("alerts", "0011_merge_ai_credit_cache_space"), loader.disk_migrations)
+
+    def test_execution_author_migration_only_adds_a_nullable_identity(self):
+        from django.db import migrations, models
+
+        loader = MigrationLoader(None)
+        migration = loader.disk_migrations[("alerts", "0012_alertpolicy_execution_author_id")]
+        self.assertEqual(migration.dependencies, [("alerts", "0011_cache_space_warning_rule")])
+        self.assertEqual(len(migration.operations), 1)
+        operation = migration.operations[0]
+        self.assertIsInstance(operation, migrations.AddField)
+        self.assertEqual(operation.name, "execution_author_id")
+        self.assertIsInstance(operation.field, models.BigIntegerField)
+        self.assertTrue(operation.field.null)
 
     def test_seed_is_idempotent_and_preserves_existing_rules_and_custom_warning(self):
         migration = import_module("apps.alert.migrations.0011_cache_space_warning_rule")
