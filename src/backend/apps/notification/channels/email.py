@@ -8,6 +8,7 @@ from apps.notification.channels.alert_title import task_alert_title
 from apps.notification.channels.base import BaseChannel
 from apps.notification.exceptions import ChannelConfigError
 from apps.notification.models import NotificationChannel, NotificationDelivery
+from apps.notification.services.outbound import PublicSMTPBackend, requires_public_endpoints
 
 
 def _connection_from_platform_email():
@@ -60,14 +61,19 @@ class EmailChannel(BaseChannel):
         smtp_host = cfg.get("smtp_host")
         smtp_port = cfg.get("smtp_port")
         if smtp_host and smtp_port:
-            connection = get_connection(
+            restricted = requires_public_endpoints(channel)
+            connection_factory = PublicSMTPBackend if restricted else get_connection
+            timeout = float(cfg.get("timeout_seconds") or 30)
+            if restricted:
+                timeout = min(max(timeout, 1), 30)
+            connection = connection_factory(
                 host=str(smtp_host),
                 port=int(smtp_port),
                 username=cfg.get("smtp_username") or None,
                 password=cfg.get("smtp_password") or None,
                 use_tls=cfg.get("use_tls", True),
                 use_ssl=cfg.get("use_ssl", False),
-                timeout=float(cfg.get("timeout_seconds") or 30),
+                timeout=timeout,
             )
         else:
             connection, platform_cfg = _connection_from_platform_email()

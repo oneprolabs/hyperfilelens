@@ -265,6 +265,7 @@ def _get_or_create_policy(
     organization=None,
     owner_scope: str,
     created_by: int | None = None,
+    execution_author_id: int | None = None,
 ) -> tuple[AlertPolicy, bool]:
     """Create a default safely when two initializers race."""
     values = deepcopy(definition)
@@ -278,6 +279,7 @@ def _get_or_create_policy(
         defaults={
             **values,
             "created_by": created_by,
+            "execution_author_id": execution_author_id,
             "notification_channel_ids": [],
         },
     )
@@ -370,6 +372,12 @@ def restore_default_alert_rules(
     if owner_scope == ResourceScope.PLATFORM and organization is not None:
         raise ValueError("platform defaults cannot belong to an organization")
 
+    from common.extension_spi import get_authz_provider
+
+    execution_author_id = (
+        created_by if owner_scope == ResourceScope.ORGANIZATION
+        and get_authz_provider() is not None else None
+    )
     restored = 0
     created = 0
     unchanged = 0
@@ -389,16 +397,24 @@ def restore_default_alert_rules(
                 organization=organization,
                 owner_scope=owner_scope,
                 created_by=created_by,
+                execution_author_id=execution_author_id,
             )
             created += int(was_created)
             unchanged += int(not was_created)
             continue
         if _definition_matches(policy, definition):
+            # Definition counts stay unchanged, but an explicit authorized
+            # restore also reclaims execution from a departed/revoked editor.
+            if execution_author_id is not None and policy.execution_author_id != execution_author_id:
+                policy.execution_author_id = execution_author_id
+                policy.save(update_fields=["execution_author_id", "updated_at"])
             unchanged += 1
             continue
         routing = list(policy.notification_channel_ids or [])
         values = deepcopy(definition)
         values.pop("default_key", None)
+        if execution_author_id is not None:
+            values["execution_author_id"] = execution_author_id
         for field, value in values.items():
             setattr(policy, field, value)
         # Notification routing is a user preference, not part of the baseline.

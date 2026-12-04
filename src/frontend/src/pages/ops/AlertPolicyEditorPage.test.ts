@@ -12,6 +12,10 @@ const mocks = vi.hoisted(() => ({
   route: { params: {} as { id?: string }, path: '/ops/alerts/rules/create' }, push: vi.fn(),
   getPolicy: vi.fn(), createPolicy: vi.fn(), updatePolicy: vi.fn(),
   fetchMetadata: vi.fn(), fetchMetadataResources: vi.fn(), listChannels: vi.fn(),
+  allowsResourceType: vi.fn(),
+}))
+vi.mock('../../composables/useTenantAlertCapabilities', () => ({
+  useTenantAlertCapabilities: () => ({ allowsResourceType: mocks.allowsResourceType }),
 }))
 vi.mock('vue-router', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-router')>(),
@@ -53,6 +57,7 @@ async function render(locale = 'en') {
     policyPayload: () => Record<string, unknown>
     savePolicy: () => Promise<void>
     selectableResourceTypeOptions: Array<{ value: string; label: string }>
+    resourceOptions: Array<{ id: string; name: string }>
   }
   return { wrapper, state }
 }
@@ -70,6 +75,7 @@ function existing(type: string, recovery: Record<string, unknown> | null, trigge
 describe('alert policy recovery editor', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    mocks.allowsResourceType.mockReturnValue(true)
     mocks.route.params = {}
     mocks.route.path = '/ops/alerts/rules/create'
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
@@ -114,6 +120,28 @@ describe('alert policy recovery editor', () => {
     expect(mocks.createPolicy).toHaveBeenCalledWith(expect.objectContaining({
       name: 'Backup failure', recovery_rule: expect.objectContaining({ enabled: false }),
     }))
+  })
+
+  it('requests type-scoped targets and ignores stale picker responses', async () => {
+    const { state } = await render()
+    let finish!: (rows: Array<{ id: string; name: string }>) => void
+    mocks.fetchMetadataResources.mockImplementation((_resource: string, alertType: string) =>
+      alertType === 'metric'
+        ? new Promise(resolve => { finish = resolve })
+        : Promise.resolve([{ id: 'health-host', name: 'Current health target' }]),
+    )
+    state.form.type = 'metric'
+    state.form.resourceType = 'agent_proxy'
+    state.form.scope = 'selected'
+    await flushPromises()
+    expect(mocks.fetchMetadataResources).toHaveBeenLastCalledWith('agent_proxy', 'metric')
+    state.form.type = 'health'
+    await flushPromises()
+    expect(mocks.fetchMetadataResources).toHaveBeenLastCalledWith('agent_proxy', 'health')
+    expect(state.resourceOptions.map(row => row.id)).toEqual(['health-host'])
+    finish([{ id: 'stale-host', name: 'Old metric target' }])
+    await flushPromises()
+    expect(state.resourceOptions.map(row => row.id)).toEqual(['health-host'])
   })
 
   it.each([null, {}, { enabled: true, notify_on_resolved: false }])(
@@ -252,6 +280,21 @@ describe('alert policy recovery editor', () => {
     await flushPromises()
     await state.savePolicy()
     expect(mocks.updatePolicy).toHaveBeenCalledOnce()
+  })
+
+  it('keeps Personal targets scoped without losing repository and task alerting', async () => {
+    mocks.allowsResourceType.mockImplementation((type: string) =>
+      ['agent_proxy', 'source_resource', 'backup_repository', 'target_storage', 'task'].includes(type),
+    )
+    const { state } = await render()
+    expect(state.selectableResourceTypeOptions.map(option => option.value)).not.toContain('system')
+    expect(state.selectableResourceTypeOptions.map(option => option.value)).not.toContain('sync_proxy')
+    expect(state.selectableResourceTypeOptions.map(option => option.value)).not.toContain('gateway')
+    expect(state.selectableResourceTypeOptions.map(option => option.value)).toContain('backup_repository')
+    state.form.type = 'task'
+    await flushPromises()
+    expect(state.selectableResourceTypeOptions.map(option => option.value)).toEqual(['task'])
+    expect(state.form.resourceType).toBe('task')
   })
 
   it('narrows Task Resource Type to Task only when switching Alert Type', async () => {

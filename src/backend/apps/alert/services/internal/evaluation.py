@@ -79,10 +79,17 @@ def _policy_silenced(policy: AlertPolicy) -> bool:
 
 def _policy_resource_ids(policy: AlertPolicy) -> list[str]:
     if policy.scope == PolicyScope.ALL or policy.resource_type == ResourceType.SYSTEM:
+        if policy.organization_id is not None:
+            from common.extension_spi import get_authz_provider
+
+            resolver = getattr(get_authz_provider(), "authorized_alert_resource_ids", None)
+            if callable(resolver):
+                return resolver(policy)
         options = resource_options(
             organization_id=policy.organization_id,
             resource_type=policy.resource_type,
             owner_scope=policy.owner_scope,
+            limit=None,
         )
         return [str(item["id"]) for item in options]
     return [str(rid) for rid in (policy.resource_ids or [])]

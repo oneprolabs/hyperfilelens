@@ -21,6 +21,11 @@ from apps.notification.exceptions import (
     WebhookTestError,
 )
 from apps.notification.models import NotificationDelivery
+from apps.notification.services.outbound import (
+    PublicSMTPBackend,
+    requires_public_endpoints,
+    validate_public_config,
+)
 
 # Interactive connection tests should fail fast; production delivery may wait longer.
 _EMAIL_TEST_TIMEOUT_SECONDS = 10
@@ -103,13 +108,14 @@ def _classify_email_error(exc: Exception) -> EmailTestError:
     )
 
 
-def _email_connection(*, cfg: dict, timeout: float):
+def _email_connection(*, cfg: dict, timeout: float, restricted: bool = False):
     from django.core.mail import get_connection
 
     smtp_host = cfg.get("smtp_host")
     smtp_port = cfg.get("smtp_port")
     if smtp_host and smtp_port:
-        return get_connection(
+        factory = PublicSMTPBackend if restricted else get_connection
+        return factory(
             host=smtp_host,
             port=int(smtp_port),
             username=cfg.get("smtp_username") or None,
@@ -140,6 +146,9 @@ def test_channel(channel: NotificationChannel) -> dict:
     """Send a lightweight test message through a channel."""
     cfg = channel.config or {}
     channel_type = channel.channel_type
+    restricted = requires_public_endpoints(channel)
+    if restricted:
+        validate_public_config(channel_type, cfg)
 
     if channel_type == ChannelType.EMAIL:
         recipients = cfg.get("to_emails") or cfg.get("to") or cfg.get("recipients") or []
@@ -149,7 +158,9 @@ def test_channel(channel: NotificationChannel) -> dict:
             raise ValueError("Email channel requires to_emails.")
 
         subject = cfg.get("email_subject") or "[HyperFileLens] Notification channel test"
-        connection, from_email = _email_connection(cfg=cfg, timeout=_EMAIL_TEST_TIMEOUT_SECONDS)
+        connection, from_email = _email_connection(
+            cfg=cfg, timeout=_EMAIL_TEST_TIMEOUT_SECONDS, restricted=restricted,
+        )
         email = EmailMessage(
             subject=subject,
             body="This is a test notification from HyperFileLens.",
@@ -197,6 +208,7 @@ def test_channel(channel: NotificationChannel) -> dict:
             status=NotificationDelivery.Status.PENDING,
         )
         patched = NotificationChannel(
+            id=channel.pk,
             owner_scope=channel.owner_scope,
             organization_id=channel.organization_id,
             name=channel.name,
@@ -204,6 +216,7 @@ def test_channel(channel: NotificationChannel) -> dict:
             config=test_cfg,
             is_active=channel.is_active,
         )
+        patched._hfl_public_endpoints_only = restricted
         try:
             WebhookChannel().send(channel=patched, delivery=stub)
         except Exception as exc:

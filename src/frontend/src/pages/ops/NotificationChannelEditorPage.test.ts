@@ -13,6 +13,16 @@ vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { id: '7' }, path: '/ops/channels/7/edit' }),
   useRouter: () => ({ push: mocks.push }),
 }))
+vi.mock('../../composables/useAuth', async () => {
+  const { ref } = await import('vue')
+  return { currentUser: ref(null), getEffectiveOrgKey: () => '' }
+})
+vi.mock('../../composables/useTenantPermissions', () => ({
+  useTenantPermissions: () => ({ has: () => true }),
+}))
+vi.mock('../../composables/useResourceCapabilities', () => ({
+  useResourceCapabilities: () => ({ permitted: () => true }),
+}))
 vi.mock('../../lib/api', () => ({ apiErrorMessageI18n: () => 'Request failed' }))
 vi.mock('../../lib/notificationApi', () => ({
   getChannel: mocks.getChannel,

@@ -2,6 +2,7 @@
 import '../../styles/fullscreen-form-styles'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useTenantAlertCapabilities } from '../../composables/useTenantAlertCapabilities'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
@@ -103,6 +104,7 @@ const PREVIEW_EMPTY_VALUE = '—'
 
 /** Admin Console Alerting reuses this editor for platform-owned alert rules. */
 const isPlatformOps = computed(() => route.path.startsWith('/platform-ops/'))
+const { allowsResourceType } = useTenantAlertCapabilities(() => !isPlatformOps.value)
 const {
   policyTypeLabel,
   policyTypeOptions,
@@ -191,9 +193,11 @@ function syncMetricUnit(metric = String(metricKey.value || '')) {
 }
 /** Per Alert Type: only applicable Resource Types, in canonical product order. */
 const selectableResourceTypeOptions = computed(() => {
-  const options = resourceTypeOptionsFor(form.type)
+  const options = resourceTypeOptionsFor(form.type).filter((option) =>
+    isPlatformOps.value || allowsResourceType(option.value, form.type),
+  )
   if (
-    form.resourceType
+    editingId.value && form.resourceType
     && !options.some((opt) => opt.value === form.resourceType)
   ) {
     return [
@@ -225,6 +229,11 @@ const channels = ref<Array<{ id: number; name: string; type?: string; enabled?: 
 const editingId = computed(() => {
   const id = route.params.id
   return typeof id === 'string' && id ? id : null
+})
+watch(selectableResourceTypeOptions, (options) => {
+  if (!editingId.value && !options.some((option) => option.value === form.resourceType)) {
+    form.resourceType = options[0]?.value || ''
+  }
 })
 const legacyTaskRecovery = computed(() =>
   form.type === 'task' && !!editingId.value && form.recoveryRule.enabled !== false,
@@ -946,18 +955,22 @@ async function loadMetricKeys(resetInvalid = false) {
   }
 }
 
+let resourceRequestId = 0
 async function loadResources() {
+  const requestId = ++resourceRequestId
+  resourceOptions.value = []
   if (!showMonitoringResources.value || !form.resourceType) {
-    resourceOptions.value = []
+    resourcesLoading.value = false
     return
   }
   resourcesLoading.value = true
   try {
-    resourceOptions.value = isPlatformOps.value
+    const options = isPlatformOps.value
       ? await fetchPlatformAlertMetadataResources(form.resourceType)
-      : await fetchMetadataResources(form.resourceType)
+      : await fetchMetadataResources(form.resourceType, form.type)
+    if (requestId === resourceRequestId) resourceOptions.value = options
   } finally {
-    resourcesLoading.value = false
+    if (requestId === resourceRequestId) resourcesLoading.value = false
   }
 }
 

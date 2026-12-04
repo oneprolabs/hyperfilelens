@@ -12,6 +12,8 @@ import {
   loadNotificationChannelConfig,
 } from '../../composables/useNotificationChannelForm'
 import { useNotificationLabels } from '../../composables/useNotificationLabels'
+import { useTenantPermissions } from '../../composables/useTenantPermissions'
+import { useResourceCapabilities } from '../../composables/useResourceCapabilities'
 import { getNotificationTypeIcon } from '../../composables/useNotificationTypeIcon'
 import { apiErrorMessageI18n } from '../../lib/api'
 import { notificationTestFailureDetails } from '../../lib/notificationTestFailure'
@@ -34,6 +36,7 @@ const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
 const { channelTypeLabel } = useNotificationLabels()
+const { has } = useTenantPermissions()
 
 /** Admin Console Alerting reuses this editor for platform-owned channels. */
 const isPlatformOps = computed(() => route.path.startsWith('/platform-ops/'))
@@ -54,6 +57,18 @@ const editingId = computed(() => {
   if (typeof id === 'string' && id) return Number(id)
   return null
 })
+const resourcePermissions = isPlatformOps.value || !__HFL_EXTENSIONS_FRONTEND__
+  ? null : useResourceCapabilities(computed(() => editingId.value
+    ? [{ resource_type: 'notification_channel' as const, resource_id: editingId.value }]
+    : [],
+  ))
+const canTest = computed(() => isPlatformOps.value || !__HFL_EXTENSIONS_FRONTEND__ || (
+  has('operations.notification_channels.manage', true)
+  && (editingId.value
+    ? resourcePermissions?.permitted('notification_channel', editingId.value, 'test')
+      && resourcePermissions?.permitted('notification_channel', editingId.value, 'manage')
+    : has('operations.notification_channels.test', true))
+))
 
 const pageTitle = computed(() =>
   editingId.value
@@ -513,7 +528,7 @@ async function saveChannel() {
 }
 
 async function testFromEditor() {
-  if (saving.value || testing.value) return
+  if (!canTest.value || saving.value || testing.value) return
   if (!(await validateRequiredFields())) return
   testing.value = true
   try {
@@ -1145,6 +1160,7 @@ watch(() => form.type, () => {
           <div class="fullscreen-form-footer fullscreen-form-action-footer">
             <div class="fullscreen-form-footer__actions">
               <ElButton
+                v-if="canTest"
                 :loading="testing"
                 :disabled="testing || saving || form.type === 'sms'"
                 @click="testFromEditor"

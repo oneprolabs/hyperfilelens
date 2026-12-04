@@ -10,6 +10,7 @@ from apps.alert.constants import (
     ResourceType,
 )
 from apps.alert.models import AlertPolicy
+from apps.alert.services.access import tenant_alert_resource_types
 from apps.alert.selectors.interface import notification_channels_for_policy
 from apps.alert.services.internal.metadata_resources import selected_resource_options, _scoped
 from apps.alert.services.internal.recovery import supports_numeric_recovery
@@ -376,17 +377,24 @@ class AlertPolicySerializer(serializers.ModelSerializer):
             from apps.iam.query_authorization import request_authorization
             authority = request_authorization(request, fresh=True)
             if authority is not None:
-                if resource_type in (ResourceType.SYSTEM, ResourceType.USER) and not authority.has_organization_resource_scope():
-                    raise serializers.ValidationError({"resource_type": "Use platform or organization administration for this target."})
-                if scope != PolicyScope.SELECTED and not authority.has_organization_resource_scope():
-                    raise serializers.ValidationError({"scope": "Select resources within your assigned scope."})
+                if resource_type not in tenant_alert_resource_types(request, alert_type):
+                    raise serializers.ValidationError({
+                        "resource_type": "Select a resource type within your assigned scope.",
+                    })
                 if scope == PolicyScope.SELECTED and resource_ids:
                     choices = selected_resource_options(
                         organization_id=org.pk, resource_type=resource_type,
-                        resource_ids=resource_ids, request=request,
+                        resource_ids=resource_ids, request=request, alert_type=alert_type,
                     )
                     if len(choices) != len(resource_ids) or any(row.get("available") is False for row in choices):
                         raise serializers.ValidationError({"resource_ids": "Select resources within your assigned scope."})
+                # Never accept this identity from API input. Workers recheck
+                # this writer as well as the rule's canonical resource Owner.
+                if instance is None or any(field in attrs for field in (
+                    "type", "resource_type", "scope", "resource_ids",
+                    "trigger_rule", "recovery_rule", "notification_channel_ids",
+                )):
+                    attrs["execution_author_id"] = request.user.pk
         return attrs
 
     def create(self, validated_data):
@@ -424,6 +432,7 @@ class AlertPolicySerializer(serializers.ModelSerializer):
             resource_ids=obj.resource_ids or [],
             owner_scope=obj.owner_scope,
             request=self.context.get("request") if obj.organization_id is not None else None,
+            alert_type=obj.type,
         )
 
     def get_is_default(self, obj: AlertPolicy) -> bool:

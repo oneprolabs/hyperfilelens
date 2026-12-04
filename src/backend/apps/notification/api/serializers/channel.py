@@ -1,6 +1,12 @@
 from rest_framework import serializers
 
 from apps.notification.models import NotificationChannel
+from apps.notification.exceptions import ChannelConfigError
+from apps.notification.services.outbound import (
+    configuration_requires_public_endpoints,
+    request_requires_public_endpoints,
+    validate_public_config,
+)
 
 
 class NotificationChannelSerializer(serializers.ModelSerializer):
@@ -52,6 +58,28 @@ class NotificationChannelSerializer(serializers.ModelSerializer):
         attrs = super().validate(attrs)
         channel_type = attrs.get("channel_type") or getattr(self.instance, "channel_type", "")
         config = attrs.get("config")
+        request = self.context.get("request")
+        configuration_changed = "config" in attrs or "channel_type" in attrs
+        restricted_writer = request is not None and request_requires_public_endpoints(request)
+        if configuration_changed and request is not None:
+            # This is deliberately not an API field. Saved tests and workers
+            # must enforce the configuration writer's restriction too.
+            # Merely submitting Type must not trust an untouched configuration.
+            attrs["public_endpoints_only"] = restricted_writer or (
+                "config" not in attrs
+                and bool(getattr(self.instance, "public_endpoints_only", False))
+            )
+        if configuration_changed and request is not None and (
+            attrs.get("public_endpoints_only")
+            or configuration_requires_public_endpoints(request, self.instance)
+        ):
+            try:
+                validate_public_config(
+                    channel_type,
+                    config if config is not None else getattr(self.instance, "config", {}),
+                )
+            except ChannelConfigError as exc:
+                raise serializers.ValidationError({"config": str(exc)}) from exc
         if channel_type == "email" and config is not None:
             recipients = config.get("to_emails") or config.get("to") or config.get("recipients") or []
             if isinstance(recipients, str):

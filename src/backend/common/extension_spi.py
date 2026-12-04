@@ -120,6 +120,10 @@ class AuthzProvider(Protocol):
         """Optional current-owner channel scope for tenant rule delivery."""
         ...
 
+    def authorized_alert_resource_ids(self, policy: Any) -> list[str]:
+        """Optional current-owner targets for All, without UI-picker truncation."""
+        ...
+
     def filter_deleted_alert_records(self, queryset: Any, context: Any, *, action: str) -> Any:
         """Optional SQL history scope using verified deletion evidence."""
         ...

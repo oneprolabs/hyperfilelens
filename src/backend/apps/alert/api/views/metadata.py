@@ -19,6 +19,10 @@ from apps.alert.constants import (
     ResourceType,
 )
 from apps.alert.services.internal.metadata_resources import organization_resource_options
+from apps.alert.services.access import (
+    can_restore_default_rules,
+    tenant_alert_resource_types,
+)
 
 
 def _choices(choice_cls):
@@ -38,6 +42,22 @@ class MetadataView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, kind):
+        if kind == "capabilities":
+            if not IsOrgReader().has_permission(request, self):
+                return Response({"detail": "Forbidden."}, status=403)
+            org = require_org(request)
+            types_by_alert_type = {
+                alert_type: tenant_alert_resource_types(request, alert_type)
+                for alert_type in AlertType.values
+            }
+            return Response({
+                "organization_key": org.key,
+                "resource_types": list(dict.fromkeys(
+                    value for types in types_by_alert_type.values() for value in types
+                )),
+                "resource_types_by_alert_type": types_by_alert_type,
+                "restore_defaults": can_restore_default_rules(request),
+            })
         if kind == "alert-types":
             return Response(_choices(AlertType))
         if kind == "resource-types":
@@ -50,7 +70,10 @@ class MetadataView(APIView):
                 return Response({"detail": "Forbidden."}, status=403)
             org = require_org(request)
             resource_type = request.query_params.get("resource_type")
-            return Response(organization_resource_options(org, resource_type, request=request))
+            return Response(organization_resource_options(
+                org, resource_type, request=request,
+                alert_type=request.query_params.get("alert_type", "health"),
+            ))
         if kind == "task-types":
             return Response(TASK_TYPES)
         if kind == "event-types":
@@ -83,4 +106,7 @@ class MetadataResourcesView(APIView):
     def get(self, request):
         org = require_org(request)
         resource_type = request.query_params.get("resource_type")
-        return Response(organization_resource_options(org, resource_type, request=request))
+        return Response(organization_resource_options(
+            org, resource_type, request=request,
+            alert_type=request.query_params.get("alert_type", "health"),
+        ))

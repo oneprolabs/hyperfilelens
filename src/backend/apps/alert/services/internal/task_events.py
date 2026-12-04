@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from django.db.models import Q
 
-from apps.alert.constants import AlertStatus, AlertType
+from apps.alert.constants import AlertStatus, AlertType, PolicyScope
 from apps.alert.models import AlertPolicy, AlertRecord
 from apps.alert.services.internal.lifecycle import fire_alert, resolve_alert
 from apps.task.models import Task
@@ -45,6 +45,11 @@ def handle_task_event(task: Task) -> None:
     operation_type = operation.operation_type if operation is not None else None
     policies = _task_policies_for(task).filter(enabled=True)
     for policy in policies:
+        if policy.scope == PolicyScope.SELECTED and not (
+            {str(task.pk), str(task.task_uuid)}
+            & {str(value) for value in policy.resource_ids or []}
+        ):
+            continue
         rule = policy.trigger_rule or {}
         rule_task_type = rule.get("task_type")
         rule_event = rule.get("event_type")

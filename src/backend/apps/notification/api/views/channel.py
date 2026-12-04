@@ -4,6 +4,7 @@ from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import UserRateThrottle
 
 from apps.alert.models import AlertPolicy, AlertRecord
 from apps.audit.services.interface import write_audit_log
@@ -30,6 +31,14 @@ from apps.notification.services.internal.channel_bulk import (
     bulk_set_channel_state,
 )
 from apps.iam.models import Organization
+from apps.notification.services.outbound import (
+    configuration_requires_public_endpoints,
+)
+
+
+class NotificationTestThrottle(UserRateThrottle):
+    scope = "notification_test"
+    rate = "10/min"
 
 
 def _test_failure_response(exc: Exception) -> Response:
@@ -55,6 +64,12 @@ class _NotificationChannelViewSetBase(viewsets.ModelViewSet):
     serializer_class = NotificationChannelSerializer
     permission_classes = [IsAuthenticated, IsOrgWriter]
     pagination_class = NotificationPagination
+
+    def get_throttles(self):
+        throttles = super().get_throttles()
+        if self.action in ("test", "test_config"):
+            throttles.append(NotificationTestThrottle())
+        return throttles
 
     def get_permissions(self):
         if self.action in ("list", "retrieve", "details", "stats", "association_summary"):
@@ -218,6 +233,11 @@ class _NotificationChannelViewSetBase(viewsets.ModelViewSet):
                 channel = self.get_queryset().get(pk=channel_id)
             except (NotificationChannel.DoesNotExist, TypeError, ValueError):
                 return Response({"detail": "Channel not found."}, status=status.HTTP_404_NOT_FOUND)
+            from apps.iam.resource_access import assert_resource_access
+
+            assert_resource_access(
+                request, "notification_channel", channel.pk, action="resource.manage",
+            )
 
         channel_type = str(request.data.get("type") or (channel.channel_type if channel else "")).strip()
         config = request.data.get("config")
@@ -252,6 +272,9 @@ class _NotificationChannelViewSetBase(viewsets.ModelViewSet):
             channel_type=channel_type,
             config=config,
             is_active=is_active,
+        )
+        draft._hfl_public_endpoints_only = configuration_requires_public_endpoints(
+            request, channel,
         )
         try:
             return Response(test_channel(draft))

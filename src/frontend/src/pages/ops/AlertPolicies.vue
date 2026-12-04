@@ -2,6 +2,8 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useResourceCapabilities } from '../../composables/useResourceCapabilities'
+import { useTenantAlertCapabilities } from '../../composables/useTenantAlertCapabilities'
+import { useTenantPermissions } from '../../composables/useTenantPermissions'
 import { useI18n } from 'vue-i18n'
 import {
   ChevronDown,
@@ -57,6 +59,10 @@ import DangerConfirmDialog, {
 const router = useRouter()
 const { t, te } = useI18n()
 const opsMenus = useOpsMenus()
+const { has } = useTenantPermissions()
+const { canRestoreDefaults } = useTenantAlertCapabilities()
+const canManagePolicies = computed(() => has('operations.alert_rules.manage'))
+const canDeletePolicies = computed(() => has('operations.alert_rules.delete'))
 const {
   policyTypeLabel,
   resourceTypeLabel,
@@ -97,7 +103,9 @@ const hasActiveFilters = computed(() => (
   || Boolean(filters.enabled)
 ))
 const emptyDescription = computed(() => (
-  hasActiveFilters.value ? t('ops.alerts.rules.emptyFiltered') : t('ops.alerts.rules.emptyNoRules')
+  hasActiveFilters.value ? t('ops.alerts.rules.emptyFiltered')
+    : resourcePermissions.canCreate('alert_policy')
+      ? t('ops.alerts.rules.emptyNoRules') : t('ops.alerts.rules.emptyReadOnly')
 ))
 const hasSelectedPolicies = computed(() => selectedPolicies.value.length > 0)
 const moreEditDisabled = computed(() => selectedPolicies.value.length !== 1 || !selectedWritable.value || batchActionLoading.value)
@@ -262,7 +270,7 @@ function restoreDefaultsActionLabel(action: RestoreDefaultPolicyPreviewItem['act
 }
 
 async function restoreAllDefaults() {
-  if (loading.value || restoreDefaultsLoading.value || restoreDefaultsPreviewLoading.value) return
+  if (!canRestoreDefaults.value || loading.value || restoreDefaultsLoading.value || restoreDefaultsPreviewLoading.value) return
   restoreDefaultsPreviewLoading.value = true
   try {
     const preview = await previewRestoreDefaultPolicies()
@@ -289,7 +297,7 @@ function closeRestoreDefaultsDialog() {
 }
 
 async function confirmRestoreDefaults() {
-  if (!restoreDefaultsOpen.value || restoreDefaultsLoading.value || !restoreDefaultsItems.value.length) return
+  if (!canRestoreDefaults.value || !restoreDefaultsOpen.value || restoreDefaultsLoading.value || !restoreDefaultsItems.value.length) return
   restoreDefaultsLoading.value = true
   try {
     const result = await restoreDefaultPolicies()
@@ -690,14 +698,15 @@ watch(
       <HflTablePanel fill>
         <template #toolbar>
           <el-button
+            v-if="resourcePermissions.canCreate('alert_policy')"
             type="primary"
             :icon="Plus"
-            :disabled="!resourcePermissions.canCreate('alert_policy')"
             @click="openCreate"
           >
             {{ t('common.add') }}
           </el-button>
           <el-dropdown
+            v-if="canManagePolicies || canDeletePolicies || canRestoreDefaults"
             trigger="click"
             popper-class="hfl-actions-dropdown"
             @visible-change="moreActionsOpen = $event"
@@ -713,6 +722,7 @@ watch(
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item
+                  v-if="canManagePolicies"
                   :disabled="moreEditDisabled"
                   @click="onMoreEdit"
                 >
@@ -725,6 +735,7 @@ watch(
                   </span>
                 </el-dropdown-item>
                 <el-dropdown-item
+                  v-if="resourcePermissions.canCreate('alert_policy')"
                   :disabled="moreEditDisabled"
                   @click="onMoreDuplicate"
                 >
@@ -737,6 +748,7 @@ watch(
                   </span>
                 </el-dropdown-item>
                 <el-dropdown-item
+                  v-if="canManagePolicies"
                   divided
                   :disabled="batchEnableDisabled"
                   @click="runBatchState(true)"
@@ -750,6 +762,7 @@ watch(
                   </span>
                 </el-dropdown-item>
                 <el-dropdown-item
+                  v-if="canManagePolicies"
                   :disabled="batchDisableDisabled"
                   @click="runBatchState(false)"
                 >
@@ -762,8 +775,9 @@ watch(
                   </span>
                 </el-dropdown-item>
                 <el-dropdown-item
+                  v-if="canRestoreDefaults"
                   divided
-                  :disabled="loading || restoreDefaultsPreviewLoading || restoreDefaultsLoading || !resourcePermissions.canCreate('alert_policy')"
+                  :disabled="loading || restoreDefaultsPreviewLoading || restoreDefaultsLoading"
                   @click="restoreAllDefaults"
                 >
                   <span class="el-dropdown-menu__item-content">
@@ -775,6 +789,7 @@ watch(
                   </span>
                 </el-dropdown-item>
                 <el-dropdown-item
+                  v-if="canDeletePolicies"
                   divided
                   class="el-dropdown-menu__item--danger"
                   :disabled="moreBatchDisabled"
