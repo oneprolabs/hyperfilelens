@@ -7040,6 +7040,7 @@
       "endTime": "Hora final",
       "searchName": "Nombre",
       "searchUuid": "UUID",
+      "searchTasks": "Buscar tareas",
       "phSearch": "Introduzca el texto de búsqueda",
       "phDisplayName": "por ejemplo, copias de seguridad diarias",
       "phResourceId": "ID de recurso",

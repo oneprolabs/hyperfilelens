@@ -73,6 +73,7 @@ export interface PlatformEnvironmentSettings {
 export interface PlatformExternalAccessSettings {
   external_access_url: string
   effective_url: string
+  default_external_access_url?: string
   source: 'deployment' | 'runtime' | 'default'
   has_runtime_override?: boolean
   suggested_url: string
@@ -177,6 +178,7 @@ export async function fetchPlatformExternalAccess() {
 export async function patchPlatformExternalAccess(
   externalAccessUrl: string | null | undefined,
   productWebsiteUrl?: string,
+  aliyunStsProxyCompatibilityEnabled?: boolean,
 ) {
   return send<PlatformExternalAccessSettings>(
     '/api/v1/platform-ops/platform/settings/external-access',
@@ -185,6 +187,8 @@ export async function patchPlatformExternalAccess(
       body: JSON.stringify({
         ...(externalAccessUrl !== undefined ? { external_access_url: externalAccessUrl } : {}),
         ...(productWebsiteUrl !== undefined ? { product_website_url: productWebsiteUrl } : {}),
+        ...(aliyunStsProxyCompatibilityEnabled !== undefined
+          ? { aliyun_sts_proxy_compatibility_enabled: aliyunStsProxyCompatibilityEnabled } : {}),
       }),
     },
   )

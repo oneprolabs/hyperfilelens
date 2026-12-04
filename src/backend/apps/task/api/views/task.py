@@ -15,6 +15,7 @@ from rest_framework.response import Response
 
 from apps.iam.permissions_org import IsOrgAuthorizedMember, IsOrgOperator, IsOrgReader, get_membership
 from apps.iam.resource_access import filter_task_queryset
+from apps.task.api.pagination import TaskPagination
 from apps.task.api.serializers import (
     DashboardTaskStatisticsSerializer,
     TaskCancelSerializer,
@@ -44,6 +45,7 @@ def health(_request):
 
 class TaskViewSet(viewsets.ModelViewSet):
     serializer_class = TaskSerializer
+    pagination_class = TaskPagination
     permission_classes = [IsAuthenticated, IsOrgOperator]
     lookup_field = "task_uuid"
     lookup_value_regex = "[0-9a-fA-F-]{36}"
@@ -65,6 +67,9 @@ class TaskViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         params = self.request.query_params
+        ordering = (params.get("ordering") or "-started_at").strip()
+        if ordering not in {"started_at", "-started_at", "finished_at", "-finished_at"}:
+            ordering = "-started_at"
         search_field = (params.get("search_field") or "").strip().lower()
         if search_field not in {"", "name", "uuid"}:
             raise ValidationError(
@@ -80,7 +85,8 @@ class TaskViewSet(viewsets.ModelViewSet):
                 {"resource_id": "resource_id must be an integer."}
             ) from exc
         raw_details = None
-        raw_uuids = params.get("task_uuids", "") if self.action == "list" else ""
+        list_query = self.action in {"list", "statistics"}
+        raw_uuids = params.get("task_uuids", "") if list_query else ""
         task_uuids = []
         if raw_uuids:
             values = raw_uuids.split(",")
@@ -91,7 +97,7 @@ class TaskViewSet(viewsets.ModelViewSet):
             except ValueError as exc:
                 raise ValidationError({"task_uuids": "Expected valid task UUIDs."}) from exc
         config_id = None
-        if self.action == "list" and "backup_config_id" in params:
+        if list_query and "backup_config_id" in params:
             try:
                 config_id = int(params["backup_config_id"])
                 if not 0 < config_id <= 2**63 - 1:
@@ -130,9 +136,12 @@ class TaskViewSet(viewsets.ModelViewSet):
             created_before=parse_datetime(params.get("created_before") or ""),
             finished_after=parse_datetime(params.get("finished_after") or ""),
             finished_before=parse_datetime(params.get("finished_before") or ""),
+            active_after=parse_datetime(params.get("active_after") or ""),
+            active_before=parse_datetime(params.get("active_before") or ""),
+            ordering=ordering,
             terminal_only=(params.get("terminal_only") or "").strip().lower() == "true",
             collapse_replacements=(
-                self.action == "list"
+                list_query
                 and not task_uuids
                 and not params.get("finished_after")
                 and not params.get("finished_before")

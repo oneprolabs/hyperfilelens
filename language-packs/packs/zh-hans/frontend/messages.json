@@ -7040,6 +7040,7 @@
       "endTime": "结束时间",
       "searchName": "名称",
       "searchUuid": "UUID",
+      "searchTasks": "搜索任务",
       "phSearch": "请输入搜索内容",
       "phDisplayName": "例如：每日备份",
       "phResourceId": "资源 ID",

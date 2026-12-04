@@ -71,10 +71,10 @@ describe('Dashboard recovery drill metrics', () => {
   })
 
   it('opens the task list with the matching recovery drill filters', () => {
-    expect(dashboard).toContain("recoveryDrillTasks: '/ops/tasks?task_type=restore&time_mode=24h'")
+    expect(dashboard).toContain("recoveryDrillTasks: '/ops/tasks?task_type=restore&time_mode=24h&time_field=created'")
     expect(tasks).toContain("task_type: textQueryValue(route.query.task_type)")
-    expect(tasks).toContain('time_mode: routeTimeModeFromQuery()')
-    expect(tasks).toContain('stats.value = await taskStatistics(filterParams, { signal })')
+    expect(tasks).toContain('useTaskTimeRange(route.query)')
+    expect(tasks).toContain('stats.value = res.stats')
   })
 
   it.each([
@@ -83,11 +83,11 @@ describe('Dashboard recovery drill metrics', () => {
     { label: 'cancelled only', stats: { total: 1, cancelled: 1 }, counts: ['0', '0', '0'] },
   ])('keeps global alerts out of $label drill results and in the Alerts card', async ({ stats, counts }) => {
     const wrapper = await render(stats)
-    const drill = wrapper.get('a[href="/ops/tasks?task_type=restore&time_mode=24h"]')
+    const drill = wrapper.get('a[href="/ops/tasks?task_type=restore&time_mode=24h&time_field=created"]')
     expect(drill.get('.ribbon-card__value').text()).toBe('—')
     expect(drill.find('.ribbon-card__badge').exists()).toBe(false)
     expect(drill.findAll('.ribbon-card__stats strong').map(item => item.text())).toEqual(counts)
-    expect(drill.attributes('href')).toBe('/ops/tasks?task_type=restore&time_mode=24h')
+    expect(drill.attributes('href')).toBe('/ops/tasks?task_type=restore&time_mode=24h&time_field=created')
     const alerts = wrapper.get('.cockpit-alerts')
     expect(alerts.get('.attention-count').text()).toBe('6')
     expect(alerts.text()).toContain('Host unavailable')
@@ -100,7 +100,7 @@ describe('Dashboard recovery drill metrics', () => {
     { success: 10, failed: 0, timeout: 0, rate: '100%', atRisk: false },
   ])('bases the risk badge only on drill outcomes at $rate, despite global alerts', async ({ success, failed, timeout, rate, atRisk }) => {
     const wrapper = await render({ total: 10, success, failed, timeout })
-    const drill = wrapper.get('a[href="/ops/tasks?task_type=restore&time_mode=24h"]')
+    const drill = wrapper.get('a[href="/ops/tasks?task_type=restore&time_mode=24h&time_field=created"]')
     expect(drill.get('.ribbon-card__value').text()).toBe(rate)
     expect(drill.find('.ribbon-card__badge').exists()).toBe(atRisk)
     if (atRisk) expect(drill.get('.ribbon-card__badge').text()).toBe(en.dashboard.ribbon.slaAtRisk)
@@ -110,7 +110,7 @@ describe('Dashboard recovery drill metrics', () => {
 
   it.each([403, 503])('does not present a statistics HTTP %s error as empty drill results', async status => {
     const wrapper = await render({}, status)
-    const drill = wrapper.get('a[href="/ops/tasks?task_type=restore&time_mode=24h"]')
+    const drill = wrapper.get('a[href="/ops/tasks?task_type=restore&time_mode=24h&time_field=created"]')
     expect(drill.text()).toContain(status === 403 ? en.errors.codes.authForbidden : en.errors.generic.loadFailed)
     expect(drill.find('.ribbon-card__value').exists()).toBe(false)
     expect(drill.find('.ribbon-card__stats strong').exists()).toBe(false)

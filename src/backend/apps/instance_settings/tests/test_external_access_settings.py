@@ -93,6 +93,10 @@ class ExternalAccessSettingsTests(TestCase):
             response.data["effective_url"],
             "https://192.168.0.89:11443",
         )
+        self.assertEqual(
+            response.data["default_external_access_url"],
+            "https://192.168.0.89:11443",
+        )
         self.assertEqual(response.data["source"], "deployment")
         self.assertFalse(response.data["has_runtime_override"])
         self.assertEqual(response.data["suggested_url"], "https://113.44.213.250:11443")

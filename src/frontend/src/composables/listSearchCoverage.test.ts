@@ -32,7 +32,9 @@ describe('list search coverage', () => {
         const hasListSearchClass = node.props.some((prop) =>
           prop.type === NodeTypes.ATTRIBUTE &&
           prop.name === 'class' &&
-          prop.value?.content.includes('hfl-list-search'),
+          ['hfl-list-search', 'tasks-tools__search'].some((className) =>
+            prop.value?.content.includes(className),
+          ),
         )
         const isClearable = node.props.some((prop) =>
           prop.type === NodeTypes.ATTRIBUTE && prop.name === 'clearable',
@@ -61,7 +63,6 @@ describe('list search coverage', () => {
     ['pages/node/Repositories.vue', '@change="handleSearchFieldChange"'],
     ['pages/node/Repositories.vue', '@change="handleRepositoryTaskSearchFieldChange"'],
     ['pages/protection/BackupSources.vue', '@change="handleSearchFieldChange"'],
-    ['pages/ops/Tasks.vue', '@change="handleSearchFieldChange"'],
     ['pages/ops/Audit.vue', '@change="handleSearchFieldChange"'],
     ['pages/protection/components/FlowBackupSourceDetailDrawer.vue', '@change="handleSourceTaskSearchFieldChange"'],
   ])('handles prepend search field changes in %s', (relativePath, binding) => {

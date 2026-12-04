@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { i18n } from '../../i18n'
 import { ElMessage } from 'element-plus'
 import {
-  AlertTriangle, Check, ChevronDown, ChevronRight, Circle, CircleStop, Clock3, Copy, Filter, Globe, Link2, RefreshCw, RotateCcw, X,
+  AlertTriangle, Check, ChevronDown, ChevronRight, Circle, CircleStop, Clock3, Copy, Globe, Link2, RefreshCw, RotateCcw, Search, X,
 } from 'lucide-vue-next'
 import ModulePage from '../../components/ModulePage.vue'
 import OpsStatCard from '../../components/ops/OpsStatCard.vue'
@@ -18,6 +18,7 @@ import { defineLazyDrawer, useDrawerMounted } from '../../composables/useLazyDra
 import FlowSourceSummaryCell from '../protection/components/FlowSourceSummaryCell.vue'
 import FlowSourceConnectionCell from '../protection/components/FlowSourceConnectionCell.vue'
 import { useOpsMenus } from '../../composables/useOpsMenus'
+import { useTaskTimeRange } from '../../composables/useTaskTimeRange'
 import { useListSearch } from '../../composables/useListSearch'
 import { useResponsiveDrawerWidth } from '../../composables/useResponsiveDrawerWidth'
 import { useDrawerScrollReset } from '../../composables/useDrawerScrollReset'
@@ -68,7 +69,6 @@ import {
   getTask,
   listTaskEvents,
   listTasks,
-  taskStatistics,
   type TaskEventRow,
   type TaskRow,
   type TaskStatistics,
@@ -83,7 +83,6 @@ const stopConfirmOpen = stopConfirmDialog.open
 const stopConfirmKind = stopConfirmDialog.kind
 const stopConfirmItems = stopConfirmDialog.items
 const { drawerSize, bindDrawerResize, unbindDrawerResize } = useResponsiveDrawerWidth()
-const { drawerSize: nestedDrawerSize } = useResponsiveDrawerWidth(2)
 const { drawerScrollAnchorRef, resetDrawerScroll } = useDrawerScrollReset()
 const pageRequests = usePageRequestScope()
 const route = useRoute()
@@ -96,38 +95,31 @@ const listLoadError = ref<string | null>(null)
 const actionBusy = ref(false)
 const pagination = reactive({ page: 1, pageSize: 20, count: 0 })
 const filters = reactive({
-  search: '',
-  search_field: 'name',
-  status: '',
+  search: textQueryValue(route.query.search),
+  status: textQueryValue(route.query.status),
   task_type: textQueryValue(route.query.task_type),
-  trigger_type: '',
-  time_mode: routeTimeModeFromQuery(),
-  time_field: textQueryValue(route.query.time_field) === 'finished' ? 'finished' : 'created',
-  created_range: routeDateTimeRange(),
-  terminal_only: textQueryValue(route.query.terminal_only) === 'true',
-  resource_type: '',
-  resource_id: '',
+  trigger_type: textQueryValue(route.query.trigger_type),
+  resource_type: textQueryValue(route.query.resource_type),
+  resource_id: textQueryValue(route.query.resource_id),
 })
-const {
-  appliedSearch,
-  clearSearch,
-  handleSearchFieldChange,
-  runSearchNow: runFilterSearch,
-} = useListSearch(toRef(filters, 'search'), () => applyFilters())
-const advancedFilterOpen = ref(false)
-const lastQuickTimeMode = ref(filters.time_mode === 'range' ? '7d' : filters.time_mode)
-const advancedFilterDraft = reactive({
-  created_range: null as [Date, Date] | null,
-  time_field: 'created' as 'created' | 'finished',
-  terminal_only: false,
-  resource_type: '',
-  resource_id: '',
-})
+const timeRange = useTaskTimeRange(route.query)
+const selectedTimePreset = timeRange.selectedPreset
+const timeStart = timeRange.pickerStart
+const timeEnd = timeRange.pickerEnd
+const specialTimeQuery = timeRange.special
+const sort = ref(['started_at', '-started_at', 'finished_at', '-finished_at'].includes(textQueryValue(route.query.ordering))
+  ? textQueryValue(route.query.ordering) : '-started_at')
+const tableDefaultSort = {
+  prop: sort.value.replace(/^-/, ''),
+  order: sort.value.startsWith('-') ? 'descending' as const : 'ascending' as const,
+}
+const { appliedSearch, clearSearch, runSearchNow: runFilterSearch } = useListSearch(
+  toRef(filters, 'search'), () => applyFilters(),
+)
+const queuedCount = computed(() => (stats.value.by_status?.pending ?? 0)
+  + (stats.value.by_status?.waiting ?? stats.value.waiting ?? 0)
+  + (stats.value.by_status?.blocked ?? stats.value.blocked ?? 0))
 
-const searchFieldOptions = computed(() => [
-  { value: 'name', label: t('ops.task.searchName') },
-  { value: 'uuid', label: t('ops.task.searchUuid') },
-])
 const stats = ref<TaskStatistics>({
   total: 0,
   running: 0,
@@ -232,70 +224,19 @@ type ResourceDetailRow = {
 }
 
 const statusOptions = ['pending', 'waiting', 'blocked', 'running', 'success', 'failed', 'cancelled', 'timeout']
-const taskTypeOptions = ['backup', 'restore', 'insight_workspace_restore', 'snapshot_download', 'snapshot_delete', 'backup_config_reset', 'backup_config_provision', 'source_unregister', 'node_lifecycle', 'repository_operation']
+const taskTypeOptions = computed(() => ['backup', 'restore', 'insight_workspace_restore', 'snapshot_download', 'snapshot_delete', 'backup_config_reset', 'backup_config_provision', 'source_unregister', 'node_lifecycle', 'repository_operation']
+  .sort((a, b) => labelFor('taskType', a).localeCompare(labelFor('taskType', b), undefined, { sensitivity: 'base' })))
 const DEFAULT_TRIGGER_TYPE_OPTIONS = ['manual', 'system']
 const triggerTypeOptions = computed(() => Array.from(new Set([
   ...DEFAULT_TRIGGER_TYPE_OPTIONS,
   ...rows.value.map((row) => row.trigger_type).filter(Boolean),
 ])))
-const resourceTypeOptions = ['backup_source', 'repository', 'target_repository', 'snapshot', 'host', 'volume']
-const timeModeOptions = computed(() => [
-  { value: 'all', label: t('ops.task.timeAll') },
-  { value: '24h', label: t('ops.task.time24h') },
-  { value: '7d', label: t('ops.task.time7d') },
-  { value: '30d', label: t('ops.task.time30d') },
-  { value: 'range', label: t('ops.task.timeRange') },
+const timePresets = computed(() => [
+  { value: '1h', label: t('ops.audit.timeRange1h'), hours: 1 },
+  { value: '24h', label: t('ops.audit.timeRange24h'), hours: 24 },
+  { value: '7d', label: t('ops.audit.timeRange7d'), hours: 168 },
+  { value: '30d', label: t('ops.audit.timeRange30d'), hours: 720 },
 ])
-const timeFieldOptions = computed(() => [
-  { value: 'created', label: t('ops.task.timeFieldCreated') },
-  { value: 'finished', label: t('ops.task.endTime') },
-])
-const taskDateTimeRangePresets = computed(() => [
-  { value: '24h', label: t('ops.task.time24h'), hours: 24 },
-  { value: '7d', label: t('ops.task.time7d'), hours: 7 * 24 },
-  { value: '30d', label: t('ops.task.time30d'), hours: 30 * 24 },
-])
-const advancedFilterCount = computed(() => {
-  let count = 0
-  if (filters.resource_type) count += 1
-  if (filters.resource_id) count += 1
-  if (filters.time_mode === 'range' && filters.created_range) count += 1
-  if (filters.terminal_only) count += 1
-  return count
-})
-
-function pad2(n: number) {
-  return String(n).padStart(2, '0')
-}
-
-function formatLocalInputDateTime(date?: Date | null) {
-  if (!(date instanceof Date) || !Number.isFinite(date.getTime())) return ''
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
-}
-
-function parseLocalInputDateTime(value: string) {
-  if (!value) return null
-  const normalized = value.length === 16 ? `${value}:00` : value
-  const date = new Date(normalized)
-  return Number.isFinite(date.getTime()) ? date : null
-}
-
-function routeTimeModeFromQuery() {
-  const value = textQueryValue(route.query.time_mode)
-  return ['all', '24h', '7d', '30d', 'range'].includes(value) ? value : '7d'
-}
-
-function routeDateTimeRange(): [Date, Date] | null {
-  if (textQueryValue(route.query.time_mode) !== 'range') return null
-  const timeField = textQueryValue(route.query.time_field) === 'finished' ? 'finished' : 'created'
-  const after = new Date(textQueryValue(route.query[`${timeField}_after`]))
-  const before = new Date(textQueryValue(route.query[`${timeField}_before`]))
-  if (!Number.isFinite(after.getTime()) || !Number.isFinite(before.getTime()) || after > before) return null
-  return [after, before]
-}
-
-const taskAdvancedRangeStart = computed(() => formatLocalInputDateTime(advancedFilterDraft.created_range?.[0]))
-const taskAdvancedRangeEnd = computed(() => formatLocalInputDateTime(advancedFilterDraft.created_range?.[1]))
 
 const canCancel = computed(() => {
   if (activeTask.value?.actions) return activeTask.value.actions.can_cancel
@@ -393,46 +334,48 @@ function formatTime(iso?: string | null) {
   return formatLocalDateTime(iso, t('ops.task.emptyMark'))
 }
 
-function isoDateParam(date?: Date | null, inclusiveEnd = false) {
-  if (!(date instanceof Date) || !Number.isFinite(date.getTime())) return undefined
-  const normalized = new Date(date)
-  if (inclusiveEnd) normalized.setMilliseconds(999)
-  return normalized.toISOString()
-}
-
-function taskTimeRangeParams() {
-  const now = new Date()
-  let after: string | undefined
-  let before: string | undefined
-  if (filters.time_mode === '24h') after = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString()
-  if (filters.time_mode === '7d') after = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString()
-  if (filters.time_mode === '30d') after = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString()
-  if (filters.time_mode === 'range' && filters.created_range) {
-    after = isoDateParam(filters.created_range[0])
-    before = isoDateParam(filters.created_range[1], true)
-  }
-  if (filters.time_field === 'finished') {
-    return { created_after: undefined, created_before: undefined, finished_after: after, finished_before: before }
-  }
-  return { created_after: after, created_before: before, finished_after: undefined, finished_before: undefined }
-}
-
 function taskFilterParams() {
-  const timeParams = taskTimeRangeParams()
   return {
     search: appliedSearch.value.trim(),
-    search_field: filters.search_field,
     status: filters.status,
     task_type: filters.task_type,
     trigger_type: filters.trigger_type,
     resource_type: filters.resource_type,
     resource_id: filters.resource_id,
-    created_after: timeParams.created_after,
-    created_before: timeParams.created_before,
-    finished_after: timeParams.finished_after,
-    finished_before: timeParams.finished_before,
-    terminal_only: filters.terminal_only ? 'true' : undefined,
+    ordering: sort.value,
+    ...timeRange.params(),
   }
+}
+
+function syncListQuery() {
+  const query: Record<string, string> = { ...timeRange.routeQuery() }
+  for (const [key, value] of Object.entries(filters)) {
+    if (value.trim()) query[key] = value.trim()
+  }
+  if (sort.value !== '-started_at') query.ordering = sort.value
+  for (const key of ['taskUuid', 'taskId', 'org']) {
+    if (textQueryValue(route.query[key])) query[key] = textQueryValue(route.query[key])
+  }
+  void router.replace({ query })
+}
+
+function selectTimePreset(value: string) {
+  timeRange.selectPreset(value)
+  runFilterSearch()
+}
+function applyTimeRange(start: string, end: string) {
+  if (timeRange.applyRange(start, end)) runFilterSearch()
+}
+function clearTimeRange() {
+  timeRange.clear()
+  runFilterSearch()
+}
+function changeSort({ prop, order }: { prop?: string; order?: string | null }) {
+  const field = order && prop === 'finished_at' ? 'finished_at' : 'started_at'
+  const value = `${order === 'ascending' ? '' : '-'}${field}`
+  if (sort.value === value) return
+  sort.value = value
+  runFilterSearch()
 }
 
 function payloadRecord(task?: TaskRow | null) {
@@ -784,26 +727,26 @@ async function load() {
   loading.value = true
   listLoadError.value = null
   try {
-    const filterParams = taskFilterParams()
     const res = await listTasks({
       page: pagination.page,
       page_size: pagination.pageSize,
-      ...filterParams,
+      include_stats: 'true',
+      ...taskFilterParams(),
     }, { signal })
+    if (!pageRequests.isCurrentSignal('task-list', signal)) return
+    if (!res.stats || res.stats.total !== res.count) throw new Error(t('errors.generic.loadFailed'))
     rows.value = res.results
     pagination.count = res.count
-    stats.value = await taskStatistics(filterParams, { signal }).catch((e) => {
-      if (pageRequests.isAbortError(e)) throw e
-      return stats.value
-    })
+    stats.value = res.stats
     if (rows.value.length === 0 && pagination.count > 0 && pagination.page > 1) {
       pagination.page = 1
       await load()
     }
   } catch (err) {
-    if (pageRequests.isAbortError(err)) return
+    if (pageRequests.isAbortError(err) || !pageRequests.isCurrentSignal('task-list', signal)) return
     rows.value = []
     pagination.count = 0
+    stats.value = { total: 0, running: 0, success: 0, failed: 0, cancelled: 0, timeout: 0, by_status: {} }
     listLoadError.value = apiErrorMessage(err)
     ElMessage.error({ message: listLoadError.value, grouping: true })
   } finally {
@@ -814,82 +757,8 @@ async function load() {
 
 function applyFilters() {
   pagination.page = 1
-  load()
-}
-
-function resetAdvancedFilterDraft() {
-  advancedFilterDraft.created_range = null
-  advancedFilterDraft.time_field = 'created'
-  advancedFilterDraft.terminal_only = false
-  advancedFilterDraft.resource_type = ''
-  advancedFilterDraft.resource_id = ''
-}
-
-function setAdvancedDateTimeRange(start: Date, end: Date) {
-  if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())) return
-  advancedFilterDraft.created_range = [start, end]
-}
-
-function onAdvancedDateTimePreset(_value: string, hours?: number) {
-  if (!hours) return
-  const end = new Date()
-  const start = new Date(end.getTime() - hours * 60 * 60 * 1000)
-  setAdvancedDateTimeRange(start, end)
-}
-
-function onAdvancedDateTimeApply(startValue: string, endValue: string) {
-  const start = parseLocalInputDateTime(startValue)
-  const end = parseLocalInputDateTime(endValue)
-  if (!start || !end) return
-  setAdvancedDateTimeRange(start, end)
-}
-
-function onAdvancedDateTimeClear() {
-  advancedFilterDraft.created_range = null
-}
-
-function onTaskTimeModeChange(value: string) {
-  if (value === 'range') {
-    openAdvancedFilterDrawer()
-    return
-  }
-  lastQuickTimeMode.value = value
-  filters.created_range = null
-  runFilterSearch()
-}
-
-function syncAdvancedFilterDraft() {
-  advancedFilterDraft.created_range = filters.created_range
-  advancedFilterDraft.time_field = filters.time_field
-  advancedFilterDraft.terminal_only = filters.terminal_only
-  advancedFilterDraft.resource_type = filters.resource_type
-  advancedFilterDraft.resource_id = filters.resource_id
-}
-
-function openAdvancedFilterDrawer() {
-  syncAdvancedFilterDraft()
-  advancedFilterOpen.value = true
-}
-
-function cancelAdvancedFilter() {
-  advancedFilterOpen.value = false
-}
-
-function applyAdvancedFilters() {
-  filters.created_range = advancedFilterDraft.created_range
-  filters.time_field = advancedFilterDraft.time_field
-  filters.terminal_only = advancedFilterDraft.terminal_only
-  filters.resource_type = advancedFilterDraft.resource_type
-  filters.resource_id = advancedFilterDraft.resource_id
-  if (filters.created_range) filters.time_mode = 'range'
-  else if (filters.time_mode === 'range') filters.time_mode = lastQuickTimeMode.value
-  advancedFilterOpen.value = false
-  runFilterSearch()
-}
-
-function onAdvancedFilterClosed() {
-  if (filters.time_mode === 'range' && !filters.created_range) filters.time_mode = lastQuickTimeMode.value
-  syncAdvancedFilterDraft()
+  syncListQuery()
+  void load()
 }
 
 async function openTaskDetail(row: TaskRow | string) {
@@ -998,7 +867,7 @@ async function cancelActiveTask() {
     syncTask(updated)
     const eventPage = await listTaskEvents(updated.task_uuid, { page_size: 50 })
     detailEvents.value = eventPage.results
-    stats.value = await taskStatistics(taskFilterParams()).catch(() => stats.value)
+    await load()
     if (syncRepositoryCancellation(updated)) {
       ElMessage.success(t('ops.task.repositoryCancelQueued'))
     }
@@ -1025,12 +894,6 @@ watch(
   () => runFilterSearch(),
 )
 
-watch(
-  () => advancedFilterDraft.resource_type,
-  (value) => {
-    if (!value) advancedFilterDraft.resource_id = ''
-  },
-)
 </script>
 
 <template>
@@ -1054,7 +917,7 @@ watch(
         </OpsStatCard>
         <OpsStatCard
           :label="t('ops.task.status.pending')"
-          :value="stats.by_status?.pending ?? 0"
+          :value="queuedCount"
           tone="warning"
           accent-side="left"
         >
@@ -1094,138 +957,115 @@ watch(
         </OpsStatCard>
       </div>
 
-      <HflTablePanel fill>
-        <template #toolbar-actions>
-          <ElInput
-            v-model="filters.search"
-            class="hfl-list-search hfl-list-search-group"
-            clearable
-            :placeholder="t('ops.task.phSearch')"
-            @clear="clearSearch"
-          >
-            <template #prepend>
-              <ElSelect
-                v-model="filters.search_field"
-                @change="handleSearchFieldChange"
-              >
-                <ElOption
-                  v-for="opt in searchFieldOptions"
-                  :key="opt.value"
-                  :value="opt.value"
-                  :label="opt.label"
-                />
-              </ElSelect>
-            </template>
-          </ElInput>
-          <ElSelect
-            v-model="filters.task_type"
-            clearable
-            :placeholder="t('ops.task.filterType')"
-            style="width: 130px"
-          >
-            <ElOption
-              v-for="item in taskTypeOptions"
-              :key="item"
-              :label="labelFor('taskType', item)"
-              :value="item"
-            />
-          </ElSelect>
-          <ElSelect
-            v-model="filters.status"
-            clearable
-            :placeholder="t('ops.task.filterStatus')"
-            style="width: 130px"
-          >
-            <ElOption
-              v-for="item in statusOptions"
-              :key="item"
-              :label="labelFor('status', item)"
-              :value="item"
-            />
-          </ElSelect>
-          <ElSelect
-            v-model="filters.trigger_type"
-            clearable
-            :placeholder="t('ops.task.filterTrigger')"
-            style="width: 130px"
-          >
-            <ElOption
-              v-for="item in triggerTypeOptions"
-              :key="item"
-              :label="labelFor('triggerType', item)"
-              :value="item"
-            />
-          </ElSelect>
-          <ElSelect
-            v-model="filters.time_field"
-            :placeholder="t('ops.task.timeField')"
-            style="width: 140px"
-            @change="runFilterSearch"
-          >
-            <ElOption
-              v-for="item in timeFieldOptions"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            />
-          </ElSelect>
-          <ElSelect
-            v-model="filters.time_mode"
-            :placeholder="t('ops.task.filterTime')"
-            style="width: 130px"
-            @change="onTaskTimeModeChange"
-          >
-            <ElOption
-              v-for="item in timeModeOptions"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            />
-          </ElSelect>
-        </template>
+      <HflTablePanel
+        fill
+        class="tasks-panel"
+      >
         <template #toolbar-utility>
-          <ElButton
-            class="hfl-filter-button"
-            :class="{ 'hfl-filter-button--active': advancedFilterCount > 0 }"
-            :title="t('ops.task.advancedFilter')"
-            :aria-label="t('ops.task.advancedFilter')"
-            @click="openAdvancedFilterDrawer"
-          >
-            <ElBadge
-              v-if="advancedFilterCount > 0"
-              :value="advancedFilterCount"
-              :max="9"
-              class="hfl-filter-badge"
+          <div class="tasks-tools">
+            <ElTag
+              v-if="specialTimeQuery"
+              closable
+              @close="clearTimeRange"
             >
-              <Filter :size="16" />
-            </ElBadge>
-            <Filter
-              v-else
-              :size="16"
+              {{ timeRange.field.value === 'finished' ? t('ops.task.terminalOnly') : t('ops.task.timeFieldCreated') }}
+            </ElTag>
+            <ElSelect
+              v-model="filters.task_type"
+              clearable
+              class="tasks-tools__filter tasks-tools__filter--type"
+              :aria-label="t('ops.task.filterType')"
+              :placeholder="t('ops.task.filterType')"
+            >
+              <ElOption
+                v-for="item in taskTypeOptions"
+                :key="item"
+                :label="labelFor('taskType', item)"
+                :value="item"
+              />
+            </ElSelect>
+            <ElSelect
+              v-model="filters.status"
+              clearable
+              class="tasks-tools__filter"
+              :aria-label="t('ops.task.filterStatus')"
+              :placeholder="t('ops.task.filterStatus')"
+            >
+              <ElOption
+                v-for="item in statusOptions"
+                :key="item"
+                :label="labelFor('status', item)"
+                :value="item"
+              />
+            </ElSelect>
+            <ElSelect
+              v-model="filters.trigger_type"
+              clearable
+              class="tasks-tools__filter"
+              :aria-label="t('ops.task.filterTrigger')"
+              :placeholder="t('ops.task.filterTrigger')"
+            >
+              <ElOption
+                v-for="item in triggerTypeOptions"
+                :key="item"
+                :label="labelFor('triggerType', item)"
+                :value="item"
+              />
+            </ElSelect>
+            <ElInput
+              v-model="filters.search"
+              class="tasks-tools__search"
+              clearable
+              :aria-label="t('ops.task.searchTasks')"
+              :placeholder="t('ops.task.searchTasks')"
+              @clear="clearSearch"
+              @keyup.enter="runFilterSearch"
+            >
+              <template #prefix>
+                <Search :size="16" />
+              </template>
+            </ElInput>
+            <HflDateTimeRangePicker
+              class="tasks-tools__range"
+              :label="t('ops.monitorPage.timeRange')"
+              :start-placeholder="t('ops.monitorPage.startTime')"
+              :end-placeholder="t('ops.monitorPage.endTime')"
+              :presets="timePresets"
+              :selected-preset="selectedTimePreset"
+              :start="timeStart"
+              :end="timeEnd"
+              :clear-text="t('ops.task.resetFilter')"
+              :apply-text="t('ops.task.applyFilter')"
+              @preset="selectTimePreset"
+              @apply="applyTimeRange"
+              @clear="clearTimeRange"
             />
-          </ElButton>
-          <ElButton
-            class="hfl-refresh-button"
-            :title="t('ops.task.btnRefresh')"
-            :aria-label="t('ops.task.btnRefresh')"
-            :disabled="loading"
-            @click="load"
-          >
-            <RefreshCw
-              :size="16"
-              :class="{ 'is-spinning': loading }"
-            />
-          </ElButton>
+            <ElButton
+              class="hfl-refresh-button"
+              :aria-label="t('ops.task.btnRefresh')"
+              :disabled="loading"
+              @click="load"
+            >
+              <RefreshCw
+                :size="16"
+                :class="{ 'is-spinning': loading }"
+              />
+            </ElButton>
+          </div>
         </template>
 
         <template #table="{ tableMaxHeight }">
           <el-table
             v-table-column-resize="'ops.tasks'"
             v-loading="loading"
+            flexible
+            row-key="id"
             :data="rows"
             stripe
             class="hfl-list-table"
             :max-height="tableMaxHeight"
+            :default-sort="tableDefaultSort"
+            @sort-change="changeSort"
           >
             <el-table-column
               :label="t('ops.task.colName')"
@@ -1287,6 +1127,8 @@ watch(
             </el-table-column>
             <el-table-column
               :label="t('ops.task.startTime')"
+              prop="started_at"
+              sortable="custom"
               width="165"
             >
               <template #default="{ row }">
@@ -1298,6 +1140,8 @@ watch(
             </el-table-column>
             <el-table-column
               :label="t('ops.task.endTime')"
+              prop="finished_at"
+              sortable="custom"
               width="165"
             >
               <template #default="{ row }">
@@ -1344,95 +1188,7 @@ watch(
       </HflTablePanel>
     </div>
 
-    <ElDrawer
-      v-model="advancedFilterOpen"
-      :title="t('ops.task.advancedFilter')"
-      :size="nestedDrawerSize"
-      class="hfl-task-filter-drawer"
-      @closed="onAdvancedFilterClosed"
-    >
-      <ElForm
-        label-position="top"
-        class="hfl-task-filter-form"
-      >
-        <ElFormItem :label="t('ops.task.timeField')">
-          <ElSelect
-            v-model="advancedFilterDraft.time_field"
-            class="w-full"
-          >
-            <ElOption
-              v-for="item in timeFieldOptions"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            />
-          </ElSelect>
-        </ElFormItem>
-        <ElFormItem :label="t('ops.task.filterTime')">
-          <HflDateTimeRangePicker
-            class="hfl-filter-range"
-            constrain-to-trigger
-            :label="t('ops.monitorPage.timeRange')"
-            :start-placeholder="t('ops.monitorPage.startTime')"
-            :end-placeholder="t('ops.monitorPage.endTime')"
-            :presets="taskDateTimeRangePresets"
-            :start="taskAdvancedRangeStart"
-            :end="taskAdvancedRangeEnd"
-            :clear-text="t('ops.task.resetFilter')"
-            :apply-text="t('ops.task.applyFilter')"
-            @preset="onAdvancedDateTimePreset"
-            @apply="onAdvancedDateTimeApply"
-            @clear="onAdvancedDateTimeClear"
-          />
-        </ElFormItem>
-        <ElFormItem :label="t('ops.task.terminalOnly')">
-          <ElSwitch v-model="advancedFilterDraft.terminal_only" />
-        </ElFormItem>
-        <ElFormItem :label="t('ops.task.filterResource')">
-          <ElSelect
-            v-model="advancedFilterDraft.resource_type"
-            clearable
-            class="w-full"
-            :placeholder="t('ops.task.filterResource')"
-          >
-            <ElOption
-              v-for="item in resourceTypeOptions"
-              :key="item"
-              :label="labelFor('resourceType', item)"
-              :value="item"
-            />
-          </ElSelect>
-        </ElFormItem>
-        <ElFormItem :label="t('ops.task.resourceId')">
-          <ElInput
-            v-model="advancedFilterDraft.resource_id"
-            clearable
-            :disabled="!advancedFilterDraft.resource_type"
-            :placeholder="t('ops.task.phResourceId')"
-            @keyup.enter="applyAdvancedFilters"
-          />
-        </ElFormItem>
-      </ElForm>
-      <template #footer>
-        <div class="el-drawer__footer-main">
-          <ElButton @click="cancelAdvancedFilter">
-            {{ t('ops.task.cancelFilter') }}
-          </ElButton>
-          <div class="el-drawer__footer-actions">
-            <ElButton @click="resetAdvancedFilterDraft">
-              {{ t('ops.task.resetFilter') }}
-            </ElButton>
-            <ElButton
-              type="primary"
-              :disabled="loading"
-              @click="applyAdvancedFilters"
-            >
-              {{ t('ops.task.applyFilter') }}
-            </ElButton>
-          </div>
-        </div>
-      </template>
-    </ElDrawer>
+
 
     <ElDrawer
       v-model="detailOpen"
@@ -2234,12 +1990,36 @@ watch(
 </template>
 
 <style scoped>
-.hfl-task-filter-drawer :deep(.el-drawer__body) {
-  padding: 18px 20px;
+.tasks-panel :deep(.hfl-list-toolbar__right),
+.tasks-panel :deep(.hfl-list-toolbar__utility) {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.tasks-panel :deep(.hfl-list-toolbar__right) {
+  margin-left: auto;
 }
 
-.hfl-task-filter-form :deep(.el-form-item) {
-  margin-bottom: 18px;
+.tasks-tools {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+}
+.tasks-tools__filter { width: 130px; flex: 0 1 130px; min-width: 120px; }
+.tasks-tools__filter--type { width: 160px; flex-basis: 160px; }
+.tasks-tools__search { width: 280px; flex: 0 1 280px; max-width: 100%; height: 34px; font-size: 13px; }
+.tasks-tools__range { width: 390px; flex: 0 1 390px; max-width: 100%; min-width: 0; }
+.tasks-tools__range :deep(.hfl-date-time-range-picker__trigger) { width: 100%; min-width: 0; }
+@media (max-width: 900px) {
+  .tasks-tools__search { width: 240px; flex-basis: 240px; }
+}
+@media (max-width: 480px) {
+  .tasks-tools__search { width: 100%; flex-basis: 100%; }
+  .tasks-tools__range { width: calc(100% - 42px); flex-basis: calc(100% - 42px); }
 }
 
 .hfl-task-drawer :deep(.el-drawer__header) {

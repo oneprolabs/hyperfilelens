@@ -62,7 +62,6 @@ const Switch = defineComponent({
 const wrappers: ReturnType<typeof mount>[] = []
 let state: Record<string, unknown>
 const path = '/api/v1/platform-ops/platform/settings/external-access'
-const compatibilityPath = '/api/v1/instance-settings/external-access/compatibility'
 
 function render() {
   const wrapper = mount(ExternalAccessSettings, {
@@ -92,16 +91,13 @@ describe('External Access Product Website setting', () => {
     vi.clearAllMocks()
     state = {
       external_access_url: '', effective_url: 'https://agents.example:11443',
+      default_external_access_url: 'https://agents.example:11443',
       source: 'deployment', has_runtime_override: false,
       suggested_url: 'https://192.168.8.69:11443', editable: true,
       product_website_url: '', default_product_website_url: 'https://192.168.8.69:11442',
     }
     mocks.profile.mockResolvedValue(null)
     mocks.api.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url === compatibilityPath && init?.method === 'PATCH') {
-        state.compatibility = JSON.parse(init.body as string)
-        return { compatibility: state.compatibility }
-      }
       if (url !== path) throw new Error(`Unexpected request: ${url}`)
       if (init?.method === 'PATCH') {
         const patch = JSON.parse(init.body as string)
@@ -112,6 +108,9 @@ describe('External Access Product Website setting', () => {
           state.source = patch.external_access_url === null ? 'deployment' : 'runtime'
         }
         if ('product_website_url' in patch) state.product_website_url = patch.product_website_url
+        if ('aliyun_sts_proxy_compatibility_enabled' in patch) {
+          state.compatibility = { aliyun_sts_proxy_compatibility_enabled: patch.aliyun_sts_proxy_compatibility_enabled }
+        }
       }
       return { ...state }
     })
@@ -133,62 +132,132 @@ describe('External Access Product Website setting', () => {
     expect(wrapper.find('[data-testid="sts-compatibility"]').exists()).toBe(false)
   })
 
-  it('saves connection compatibility independently without submitting address drafts', async () => {
+  it('keeps all three settings as drafts and saves them together once', async () => {
     state.compatibility = { aliyun_sts_proxy_compatibility_enabled: false }
     const wrapper = render()
     await flushPromises()
-    expect(wrapper.findAll('.platform-settings__panel')).toHaveLength(1)
     const panel = wrapper.get('.platform-settings__panel')
     expect(panel.get('h3').text()).toBe('Access Configuration')
     const rows = panel.findAll('.platform-settings__rows > .platform-settings__setting-row')
     expect(rows).toHaveLength(3)
-    expect(rows[1]!.find('#product-website-url').exists()).toBe(true)
     expect(rows[2]!.attributes('data-testid')).toBe('sts-compatibility')
     expect(rows[2]!.text()).toContain('Alibaba Cloud STS Proxy Compatibility')
+    await wrapper.findAll('input')[0]!.setValue('https://new-agents.example')
     await wrapper.get('#product-website-url').setValue('https://draft.example/')
     await wrapper.get('#aliyun-sts-proxy-compatibility').setValue(true)
     await flushPromises()
-    const patches = mocks.api.mock.calls.filter(([, init]) => init?.method === 'PATCH')
-    expect(patches).toHaveLength(1)
-    expect(patches[0]![0]).toBe(compatibilityPath)
-    expect(JSON.parse(patches[0]![1].body)).toEqual({ aliyun_sts_proxy_compatibility_enabled: true })
-    expect((wrapper.get('#product-website-url').element as HTMLInputElement).value).toBe('https://draft.example/')
+    expect(body()).toBeUndefined()
+    expect(mocks.success).not.toHaveBeenCalled()
+    expect(state.compatibility).toEqual({ aliyun_sts_proxy_compatibility_enabled: false })
     expect(button(wrapper, en.platformOps.settings.saveChanges).attributes('disabled')).toBeUndefined()
+    await button(wrapper, en.platformOps.settings.saveChanges).trigger('click')
+    await flushPromises()
+    expect(body()).toEqual({
+      external_access_url: 'https://new-agents.example',
+      product_website_url: 'https://draft.example/',
+      aliyun_sts_proxy_compatibility_enabled: true,
+    })
+    expect(mocks.api.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toHaveLength(1)
+    expect(mocks.success).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: en.platformOps.settings.saveSuccess }),
+    )
+    expect(button(wrapper, en.platformOps.settings.saveChanges).attributes('disabled')).toBeDefined()
+  })
+
+  it.each([false, true])('saves a switch-only change from %s and becomes clean when toggled back', async (initial) => {
+    state.compatibility = { aliyun_sts_proxy_compatibility_enabled: initial }
+    const wrapper = render()
+    await flushPromises()
+    const save = button(wrapper, en.platformOps.settings.saveChanges)
+    await wrapper.get('#aliyun-sts-proxy-compatibility').setValue(!initial)
+    expect(save.attributes('disabled')).toBeUndefined()
+    expect(body()).toBeUndefined()
+    await wrapper.get('#aliyun-sts-proxy-compatibility').setValue(initial)
+    expect(save.attributes('disabled')).toBeDefined()
+    await wrapper.get('#aliyun-sts-proxy-compatibility').setValue(!initial)
+    await save.trigger('click')
+    await flushPromises()
+    expect(body()).toEqual({ aliyun_sts_proxy_compatibility_enabled: !initial })
+    expect(save.attributes('disabled')).toBeDefined()
+    expect(mocks.success).toHaveBeenCalledOnce()
     expect(mocks.clear).not.toHaveBeenCalled()
     expect(mocks.profile).not.toHaveBeenCalled()
   })
 
-  it('preserves the switch across address saving and restoring defaults', async () => {
+  it('preserves a saved switch when saving only an address', async () => {
     state.compatibility = { aliyun_sts_proxy_compatibility_enabled: true }
     const wrapper = render()
     await flushPromises()
-    expect(wrapper.get<HTMLInputElement>('#aliyun-sts-proxy-compatibility').element.checked).toBe(true)
     await wrapper.get('#product-website-url').setValue('https://public.example/')
     await button(wrapper, en.platformOps.settings.saveChanges).trigger('click')
     await flushPromises()
-    await button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults).trigger('click')
-    await flushPromises()
+    expect(body()).toEqual({ product_website_url: 'https://public.example/' })
     expect(wrapper.get<HTMLInputElement>('#aliyun-sts-proxy-compatibility').element.checked).toBe(true)
-    expect(mocks.api.mock.calls.filter(([url]) => url === compatibilityPath)).toHaveLength(0)
-    expect(state.compatibility).toEqual({ aliyun_sts_proxy_compatibility_enabled: true })
   })
 
-  it('ignores stale compatibility snapshots from a concurrent address save', async () => {
+  it('discards an unsaved switch draft when reopening the page', async () => {
+    state.compatibility = { aliyun_sts_proxy_compatibility_enabled: false }
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('#aliyun-sts-proxy-compatibility').setValue(true)
+    wrapper.unmount()
+    const reopened = render()
+    await flushPromises()
+    expect(reopened.get<HTMLInputElement>('#aliyun-sts-proxy-compatibility').element.checked).toBe(false)
+    expect(body()).toBeUndefined()
+    expect(mocks.success).not.toHaveBeenCalled()
+  })
+
+  it('locks all fields and actions during a pending save and prevents duplicate requests', async () => {
     state.compatibility = { aliyun_sts_proxy_compatibility_enabled: false }
     const wrapper = render()
     await flushPromises()
     let finish!: (response: unknown) => void
-    const snapshot = { ...state }
     mocks.api.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-    await wrapper.get('#product-website-url').setValue('https://public.example/')
-    await button(wrapper, en.platformOps.settings.saveChanges).trigger('click')
     await wrapper.get('#aliyun-sts-proxy-compatibility').setValue(true)
+    const save = button(wrapper, en.platformOps.settings.saveChanges)
+    await save.trigger('click')
+    expect(wrapper.findAll('input').every(input => input.attributes('disabled') !== undefined)).toBe(true)
+    expect(button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults).attributes('disabled')).toBeDefined()
+    await save.trigger('click')
+    expect(mocks.api.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toHaveLength(1)
+    finish({ ...state, compatibility: { aliyun_sts_proxy_compatibility_enabled: true } })
     await flushPromises()
     expect(wrapper.get<HTMLInputElement>('#aliyun-sts-proxy-compatibility').element.checked).toBe(true)
-    finish({ ...snapshot, product_website_url: 'https://public.example/' })
+    expect(save.attributes('disabled')).toBeDefined()
+    expect(mocks.success).toHaveBeenCalledOnce()
+  })
+
+  it('keeps all drafts on failure and retries them in one request', async () => {
+    state.compatibility = { aliyun_sts_proxy_compatibility_enabled: false }
+    const wrapper = render()
     await flushPromises()
+    await wrapper.findAll('input')[0]!.setValue('https://draft-agents.example')
+    await wrapper.get('#product-website-url').setValue('https://draft.example/')
+    await wrapper.get('#aliyun-sts-proxy-compatibility').setValue(true)
+    mocks.api.mockRejectedValueOnce(new Error('Unable to save settings'))
+    await button(wrapper, en.platformOps.settings.saveChanges).trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('input')[0]!.element.value).toBe('https://draft-agents.example')
+    expect(wrapper.get<HTMLInputElement>('#product-website-url').element.value).toBe('https://draft.example/')
     expect(wrapper.get<HTMLInputElement>('#aliyun-sts-proxy-compatibility').element.checked).toBe(true)
-    expect(mocks.error).not.toHaveBeenCalled()
+    expect(mocks.success).not.toHaveBeenCalled()
+    expect(mocks.error).toHaveBeenCalledOnce()
+    expect(button(wrapper, en.platformOps.settings.saveChanges).attributes('disabled')).toBeUndefined()
+    await button(wrapper, en.platformOps.settings.saveChanges).trigger('click')
+    await flushPromises()
+    expect(mocks.success).toHaveBeenCalledOnce()
+    expect(button(wrapper, en.platformOps.settings.saveChanges).attributes('disabled')).toBeDefined()
+  })
+
+  it('disables the switch and hides save actions for a read-only payload', async () => {
+    state.editable = false
+    state.compatibility = { aliyun_sts_proxy_compatibility_enabled: false }
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.get('#aliyun-sts-proxy-compatibility').attributes('disabled')).toBeDefined()
+    expect(wrapper.findAll('button')).toHaveLength(0)
+    expect(body()).toBeUndefined()
   })
 
   it('hides compatibility controls for community payloads with no supported controls', async () => {
@@ -290,77 +359,89 @@ describe('External Access Product Website setting', () => {
     expect(wrapper.text()).not.toContain('Defaults to https://192.168.8.69:11442.')
   })
 
-  it('restores a Website-only override without changing external access', async () => {
+  it('previews restored defaults for all settings and only persists on Save Changes', async () => {
+    state.external_access_url = 'https://runtime-agents.example'
+    state.effective_url = state.external_access_url
+    state.has_runtime_override = true
+    state.source = 'runtime'
     state.product_website_url = 'https://hyperfilelens.com/'
+    state.compatibility = { aliyun_sts_proxy_compatibility_enabled: true }
     const wrapper = render()
     await flushPromises()
     const restore = button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults)
-    expect(restore.attributes('disabled')).toBeUndefined()
     await restore.trigger('click')
     await flushPromises()
-    expect(body()).toEqual({ product_website_url: '' })
-    expect(wrapper.findAll('input')[0]!.element.value).toBe('https://agents.example:11443')
-    expect((wrapper.get('#product-website-url').element as HTMLInputElement).value).toBe('https://192.168.8.69:11442')
-    expect(restore.attributes('disabled')).toBeDefined()
-    expect(button(wrapper, en.platformOps.settings.saveChanges).attributes('disabled')).toBeDefined()
-    expect(mocks.clear).toHaveBeenCalledOnce()
-    expect(mocks.profile).toHaveBeenCalledWith(true)
-  })
-
-  it('keeps Restore Defaults disabled when neither field has a saved override', async () => {
-    const wrapper = render()
-    await flushPromises()
-    const restore = button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults)
-    expect(restore.attributes('disabled')).toBeDefined()
-    await restore.trigger('click')
     expect(body()).toBeUndefined()
+    expect(mocks.success).not.toHaveBeenCalled()
+    expect(state.external_access_url).toBe('https://runtime-agents.example')
+    expect(state.compatibility).toEqual({ aliyun_sts_proxy_compatibility_enabled: true })
+    expect(wrapper.findAll('input')[0]!.element.value).toBe('https://agents.example:11443')
+    expect(wrapper.get<HTMLInputElement>('#product-website-url').element.value).toBe('https://192.168.8.69:11442')
+    expect(wrapper.get<HTMLInputElement>('#aliyun-sts-proxy-compatibility').element.checked).toBe(false)
+    expect(restore.attributes('disabled')).toBeDefined()
+    expect(button(wrapper, en.platformOps.settings.saveChanges).attributes('disabled')).toBeUndefined()
+    await button(wrapper, en.platformOps.settings.saveChanges).trigger('click')
+    await flushPromises()
+    expect(body()).toEqual({
+      external_access_url: null, product_website_url: '', aliyun_sts_proxy_compatibility_enabled: false,
+    })
+    expect(mocks.api.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toHaveLength(1)
+    expect(mocks.success).toHaveBeenCalledOnce()
+    expect(button(wrapper, en.platformOps.settings.saveChanges).attributes('disabled')).toBeDefined()
+    expect(restore.attributes('disabled')).toBeDefined()
   })
 
-  it('restores both overrides in a single request and displays both effective defaults', async () => {
-    state.external_access_url = 'https://runtime-agents.example'
-    state.effective_url = state.external_access_url
-    state.has_runtime_override = true
-    state.source = 'runtime'
-    state.product_website_url = 'https://hyperfilelens.com/'
+  it('can discard unsaved drafts using Restore Defaults without creating overrides', async () => {
+    state.compatibility = { aliyun_sts_proxy_compatibility_enabled: false }
+    const wrapper = render()
+    await flushPromises()
+    const restore = button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults)
+    expect(restore.attributes('disabled')).toBeDefined()
+    await wrapper.findAll('input')[0]!.setValue('https://draft-agents.example')
+    await wrapper.get('#product-website-url').setValue('https://draft.example/')
+    await wrapper.get('#aliyun-sts-proxy-compatibility').setValue(true)
+    expect(restore.attributes('disabled')).toBeUndefined()
+    await restore.trigger('click')
+    await flushPromises()
+    expect(body()).toBeUndefined()
+    expect(wrapper.findAll('input')[0]!.element.value).toBe('https://agents.example:11443')
+    expect(wrapper.get<HTMLInputElement>('#product-website-url').element.value).toBe('https://192.168.8.69:11442')
+    expect(wrapper.get<HTMLInputElement>('#aliyun-sts-proxy-compatibility').element.checked).toBe(false)
+    expect(button(wrapper, en.platformOps.settings.saveChanges).attributes('disabled')).toBeDefined()
+    expect(restore.attributes('disabled')).toBeDefined()
+  })
+
+  it.each([
+    { product_website_url: 'https://hyperfilelens.com/' },
+    { product_website_url: 'https://192.168.8.69:11442' },
+  ])('clears only the Website override after previewing defaults: %o', async (override) => {
+    Object.assign(state, override)
     const wrapper = render()
     await flushPromises()
     await button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults).trigger('click')
+    expect(body()).toBeUndefined()
+    expect(button(wrapper, en.platformOps.settings.saveChanges).attributes('disabled')).toBeUndefined()
+    await button(wrapper, en.platformOps.settings.saveChanges).trigger('click')
     await flushPromises()
-    expect(body()).toEqual({ external_access_url: null, product_website_url: '' })
-    expect(mocks.api.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toHaveLength(1)
-    expect(wrapper.findAll('input')[0]!.element.value).toBe('https://agents.example:11443')
-    expect((wrapper.get('#product-website-url').element as HTMLInputElement).value).toBe('https://192.168.8.69:11442')
-    expect(button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults).attributes('disabled')).toBeDefined()
+    expect(body()).toEqual({ product_website_url: '' })
+    expect(state.product_website_url).toBe('')
     expect(button(wrapper, en.platformOps.settings.saveChanges).attributes('disabled')).toBeDefined()
   })
 
-  it('preserves an unsaved external access draft when restoring only a Website override', async () => {
-    state.product_website_url = 'https://hyperfilelens.com/'
+  it('restores only a saved switch without pinning either displayed URL default', async () => {
+    state.compatibility = { aliyun_sts_proxy_compatibility_enabled: true }
     const wrapper = render()
     await flushPromises()
-    await wrapper.findAll('input')[0]!.setValue('https://draft-agents.example')
     await button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults).trigger('click')
+    expect(body()).toBeUndefined()
+    await button(wrapper, en.platformOps.settings.saveChanges).trigger('click')
     await flushPromises()
-    expect(body()).toEqual({ product_website_url: '' })
-    expect(wrapper.findAll('input')[0]!.element.value).toBe('https://draft-agents.example')
-    expect((wrapper.get('#product-website-url').element as HTMLInputElement).value).toBe('https://192.168.8.69:11442')
-    expect(button(wrapper, en.platformOps.settings.saveChanges).attributes('disabled')).toBeUndefined()
-  })
-
-  it('removes a saved Website override even when it equals the default address', async () => {
-    state.product_website_url = state.default_product_website_url
-    const wrapper = render()
-    await flushPromises()
-    const restore = button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults)
-    expect(restore.attributes('disabled')).toBeUndefined()
-    await restore.trigger('click')
-    await flushPromises()
-    expect(body()).toEqual({ product_website_url: '' })
+    expect(body()).toEqual({ aliyun_sts_proxy_compatibility_enabled: false })
     expect(state.product_website_url).toBe('')
-    expect(restore.attributes('disabled')).toBeDefined()
+    expect(state.has_runtime_override).toBe(false)
   })
 
-  it('keeps both drafts and saved overrides available for retry when restoring fails', async () => {
+  it('allows editing restored defaults before saving and preserves untouched reset intent', async () => {
     state.external_access_url = 'https://runtime-agents.example'
     state.effective_url = state.external_access_url
     state.has_runtime_override = true
@@ -368,49 +449,56 @@ describe('External Access Product Website setting', () => {
     state.product_website_url = 'https://hyperfilelens.com/'
     const wrapper = render()
     await flushPromises()
-    await wrapper.findAll('input')[0]!.setValue('https://draft-agents.example')
-    await wrapper.get('#product-website-url').setValue('https://draft.example/')
-    mocks.api.mockRejectedValueOnce(new Error('Unable to restore settings'))
     await button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults).trigger('click')
+    await wrapper.findAll('input')[0]!.setValue('https://new-agents.example')
+    await button(wrapper, en.platformOps.settings.saveChanges).trigger('click')
     await flushPromises()
-    expect(body()).toEqual({ external_access_url: null, product_website_url: '' })
-    expect(wrapper.findAll('input')[0]!.element.value).toBe('https://draft-agents.example')
-    expect((wrapper.get('#product-website-url').element as HTMLInputElement).value).toBe('https://draft.example/')
-    expect(wrapper.get('[role="alert"]').text()).toBe('Unable to restore settings')
-    expect(button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults).attributes('disabled')).toBeUndefined()
+    expect(body()).toEqual({ external_access_url: 'https://new-agents.example', product_website_url: '' })
+  })
+
+  it.each(['', 'https://agents.example:11443'])(
+    'clears an explicit external override even when empty or equal to the default: %s',
+    async (override) => {
+      state.external_access_url = override
+      state.effective_url = override
+      state.has_runtime_override = true
+      state.source = 'runtime'
+      const wrapper = render()
+      await flushPromises()
+      await button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults).trigger('click')
+      expect(wrapper.findAll('input')[0]!.element.value).toBe('https://agents.example:11443')
+      expect(body()).toBeUndefined()
+      expect(button(wrapper, en.platformOps.settings.saveChanges).attributes('disabled')).toBeUndefined()
+      await button(wrapper, en.platformOps.settings.saveChanges).trigger('click')
+      await flushPromises()
+      expect(body()).toEqual({ external_access_url: null })
+      expect(state.has_runtime_override).toBe(false)
+    },
+  )
+
+  it('retains the restored draft and reset intent after a failed save for retry', async () => {
+    state.external_access_url = 'https://runtime-agents.example'
+    state.effective_url = state.external_access_url
+    state.has_runtime_override = true
+    state.source = 'runtime'
+    state.compatibility = { aliyun_sts_proxy_compatibility_enabled: true }
+    const wrapper = render()
+    await flushPromises()
+    await button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults).trigger('click')
+    mocks.api.mockRejectedValueOnce(new Error('Unable to save defaults'))
+    await button(wrapper, en.platformOps.settings.saveChanges).trigger('click')
+    await flushPromises()
+    expect(body()).toEqual({ external_access_url: null, aliyun_sts_proxy_compatibility_enabled: false })
+    expect(wrapper.findAll('input')[0]!.element.value).toBe('https://agents.example:11443')
+    expect(wrapper.get<HTMLInputElement>('#aliyun-sts-proxy-compatibility').element.checked).toBe(false)
+    expect(wrapper.get('[role="alert"]').text()).toBe('Unable to save defaults')
     expect(mocks.success).not.toHaveBeenCalled()
-  })
-
-  it('restores only external access and preserves an unsaved Website draft', async () => {
-    state.external_access_url = 'https://runtime-agents.example'
-    state.effective_url = state.external_access_url
-    state.has_runtime_override = true
-    state.source = 'runtime'
-    const wrapper = render()
-    await flushPromises()
-    await wrapper.get('#product-website-url').setValue('https://draft.example/')
-    await button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults).trigger('click')
-    await flushPromises()
-    expect(body()).toEqual({ external_access_url: null })
-    expect((wrapper.get('#product-website-url').element as HTMLInputElement).value).toBe('https://draft.example/')
     expect(button(wrapper, en.platformOps.settings.saveChanges).attributes('disabled')).toBeUndefined()
-  })
-
-  it('restores only external access without pinning the displayed Website default', async () => {
-    state.external_access_url = 'https://runtime-agents.example'
-    state.effective_url = state.external_access_url
-    state.has_runtime_override = true
-    state.source = 'runtime'
-    const wrapper = render()
+    await button(wrapper, en.platformOps.settings.saveChanges).trigger('click')
     await flushPromises()
-    const restore = button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults)
-    expect(restore.attributes('disabled')).toBeUndefined()
-    await restore.trigger('click')
-    await flushPromises()
-    expect(body()).toEqual({ external_access_url: null })
-    expect(state.product_website_url).toBe('')
-    expect((wrapper.get('#product-website-url').element as HTMLInputElement).value).toBe('https://192.168.8.69:11442')
-    expect(restore.attributes('disabled')).toBeDefined()
+    const patches = mocks.api.mock.calls.filter(([, init]) => init?.method === 'PATCH')
+    expect(patches).toHaveLength(2)
+    expect(patches[1]![1].body).toBe(patches[0]![1].body)
     expect(button(wrapper, en.platformOps.settings.saveChanges).attributes('disabled')).toBeDefined()
   })
 
@@ -448,6 +536,8 @@ describe('External Access Product Website setting', () => {
     const wrapper = render()
     await flushPromises()
     await button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults).trigger('click')
+    expect(body()).toBeUndefined()
+    await button(wrapper, en.platformOps.settings.saveChanges).trigger('click')
     await flushPromises()
     expect(body()).toEqual({ external_access_url: null })
     expect(button(wrapper, en.platformOps.settings.externalAccess.restoreDefaults).attributes('disabled')).toBeDefined()

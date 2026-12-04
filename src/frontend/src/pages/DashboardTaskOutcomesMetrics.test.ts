@@ -18,9 +18,9 @@ describe('Dashboard task outcome metrics', () => {
   it('opens a matching completed-task range when a chart day is selected', () => {
     expect(dashboard).toContain("time_field: 'finished'")
     expect(dashboard).toContain('@click="openTaskOutcomes(day)"')
-    expect(tasks).toContain("time_field: textQueryValue(route.query.time_field) === 'finished' ? 'finished' : 'created'")
-    expect(tasks).toContain("terminal_only: textQueryValue(route.query.terminal_only) === 'true'")
-    expect(tasks).toContain('finished_after: timeParams.finished_after')
+    expect(tasks).toContain("useTaskTimeRange(route.query)")
+    expect(tasks).toContain("const specialTimeQuery = timeRange.special")
+    expect(tasks).toContain('...timeRange.params()')
   })
 
   it('shows hover details in a popover without reserving chart space', () => {

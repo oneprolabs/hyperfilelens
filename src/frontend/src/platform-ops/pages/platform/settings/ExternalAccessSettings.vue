@@ -22,33 +22,47 @@ const validationError = ref('')
 const meta = ref<PlatformExternalAccessSettings | null>(null)
 const externalAccessUrl = ref('')
 const productWebsiteUrl = ref('')
+const compatibilityEnabled = ref(false)
+const resetExternalAccess = ref(false)
+const resetWebsite = ref(false)
 const websiteSupported = computed(() => meta.value?.product_website_url !== undefined)
+const compatibilitySupported = computed(
+  () => typeof meta.value?.compatibility?.aliyun_sts_proxy_compatibility_enabled === 'boolean',
+)
 const hasOverride = computed(
   () => meta.value?.has_runtime_override === true || meta.value?.source === 'runtime',
 )
 const hasWebsiteOverride = computed(() => websiteSupported.value
   && Boolean(meta.value?.product_website_url?.trim()))
-const canRestoreDefaults = computed(() => hasOverride.value || hasWebsiteOverride.value)
 const externalChanged = computed(() => {
+  if (resetExternalAccess.value) return hasOverride.value
   const value = externalAccessUrl.value.trim()
   if (!hasOverride.value && !value) return false
   return value !== (meta.value?.external_access_url || meta.value?.effective_url || '').trim()
 })
 const websiteChanged = computed(() => websiteSupported.value
-  && productWebsiteUrl.value.trim()
-    !== (meta.value?.product_website_url || meta.value?.default_product_website_url || '').trim())
+  && (resetWebsite.value ? hasWebsiteOverride.value
+    : productWebsiteUrl.value.trim()
+      !== (meta.value?.product_website_url || meta.value?.default_product_website_url || '').trim()))
+const compatibilityChanged = computed(() => compatibilitySupported.value
+  && compatibilityEnabled.value !== meta.value?.compatibility?.aliyun_sts_proxy_compatibility_enabled)
+const hasChanges = computed(
+  () => externalChanged.value || websiteChanged.value || compatibilityChanged.value,
+)
+const canRestoreDefaults = computed(
+  () => (!resetExternalAccess.value && (hasOverride.value || externalChanged.value))
+    || (!resetWebsite.value && (hasWebsiteOverride.value || websiteChanged.value))
+    || (compatibilitySupported.value && compatibilityEnabled.value),
+)
 
 function applyPayload(payload: PlatformExternalAccessSettings) {
   meta.value = payload
   // Show the URL currently in effect (Runtime override, else Deployment/Default).
   externalAccessUrl.value = payload.external_access_url || payload.effective_url || ''
   productWebsiteUrl.value = payload.product_website_url || payload.default_product_website_url || ''
-}
-
-function compatibilitySaved(enabled: boolean) {
-  if (meta.value) {
-    meta.value.compatibility = { aliyun_sts_proxy_compatibility_enabled: enabled }
-  }
+  compatibilityEnabled.value = payload.compatibility?.aliyun_sts_proxy_compatibility_enabled === true
+  resetExternalAccess.value = false
+  resetWebsite.value = false
 }
 
 async function load() {
@@ -65,29 +79,29 @@ async function load() {
   }
 }
 
-async function update(value: string | null | undefined, website?: string) {
-  if (!meta.value?.editable) return
+async function save() {
+  if (!meta.value?.editable || busy.value || saving.value || !hasChanges.value) return
   saving.value = true
   validationError.value = ''
-  const keepExternalDraft = value === undefined && externalChanged.value
-  const externalDraft = externalAccessUrl.value
-  const keepWebsiteDraft = website === undefined && websiteChanged.value
-  const websiteDraft = productWebsiteUrl.value
+  const refreshProfile = externalChanged.value || websiteChanged.value
   try {
-    const payload =
-      value == null ? value : value.trim()
-    applyPayload(await patchPlatformExternalAccess(payload, website))
-    // Preserve unsaved edits to fields not included in this update.
-    if (keepExternalDraft) externalAccessUrl.value = externalDraft
-    if (keepWebsiteDraft) productWebsiteUrl.value = websiteDraft
-    clearDeployProfileCache()
-    try {
-      await fetchDeployProfile(true)
-    } catch {
-      // Profile refresh is best-effort; the URL save already succeeded.
+    applyPayload(await patchPlatformExternalAccess(
+      externalChanged.value
+        ? (resetExternalAccess.value ? null : externalAccessUrl.value.trim()) : undefined,
+      websiteChanged.value
+        ? (resetWebsite.value ? '' : productWebsiteUrl.value.trim()) : undefined,
+      compatibilityChanged.value ? compatibilityEnabled.value : undefined,
+    ))
+    if (refreshProfile) {
+      clearDeployProfileCache()
+      try {
+        await fetchDeployProfile(true)
+      } catch {
+        // Profile refresh is best-effort; the settings save already succeeded.
+      }
     }
     ElMessage.success({
-      message: t('platformOps.settings.externalAccess.saved'),
+      message: t('platformOps.settings.saveSuccess'),
       grouping: true,
     })
   } catch (err) {
@@ -101,20 +115,15 @@ async function update(value: string | null | undefined, website?: string) {
   }
 }
 
-function save() {
-  if (!externalChanged.value && !websiteChanged.value) return
-  void update(
-    externalChanged.value ? externalAccessUrl.value.trim() : undefined,
-    websiteChanged.value ? productWebsiteUrl.value.trim() : undefined,
-  )
-}
-
 function restoreDefaults() {
-  if (busy.value || saving.value || !canRestoreDefaults.value) return
-  void update(
-    hasOverride.value ? null : undefined,
-    hasWebsiteOverride.value ? '' : undefined,
-  )
+  if (!meta.value?.editable || busy.value || saving.value || !canRestoreDefaults.value) return
+  externalAccessUrl.value = meta.value.default_external_access_url
+    ?? (hasOverride.value ? '' : meta.value.effective_url)
+  productWebsiteUrl.value = meta.value.default_product_website_url || ''
+  resetExternalAccess.value = hasOverride.value
+  resetWebsite.value = hasWebsiteOverride.value
+  compatibilityEnabled.value = false
+  validationError.value = ''
 }
 
 onMounted(load)
@@ -157,7 +166,7 @@ onMounted(load)
                     maxlength="2048"
                     :disabled="!meta.editable || saving"
                     :placeholder="t('platformOps.settings.externalAccess.urlPlaceholder')"
-                    @input="validationError = ''"
+                    @input="resetExternalAccess = false; validationError = ''"
                   />
                   <p class="platform-settings__hint">
                     {{ t('platformOps.settings.externalAccess.urlHint') }}
@@ -183,7 +192,7 @@ onMounted(load)
                     maxlength="2048"
                     :disabled="!meta.editable || saving"
                     :placeholder="meta.default_product_website_url || ''"
-                    @input="validationError = ''"
+                    @input="resetWebsite = false; validationError = ''"
                   />
                   <p class="platform-settings__hint">
                     {{ t('platformOps.settings.externalAccess.productWebsiteHint', { url: meta.default_product_website_url || '' }) }}
@@ -191,9 +200,10 @@ onMounted(load)
                 </div>
               </div>
               <ConnectionCompatibilitySettings
-                v-if="typeof meta.compatibility?.aliyun_sts_proxy_compatibility_enabled === 'boolean'"
-                :initial-value="meta.compatibility?.aliyun_sts_proxy_compatibility_enabled === true"
-                @saved="compatibilitySaved"
+                v-if="compatibilitySupported"
+                v-model="compatibilityEnabled"
+                :disabled="!meta.editable || saving"
+                @update:model-value="validationError = ''"
               />
             </div>
             <p
@@ -218,7 +228,7 @@ onMounted(load)
             <el-button
               type="primary"
               :loading="saving"
-              :disabled="busy || (!externalChanged && !websiteChanged)"
+              :disabled="busy || !hasChanges"
               @click="save"
             >
               {{ t('platformOps.settings.saveChanges') }}

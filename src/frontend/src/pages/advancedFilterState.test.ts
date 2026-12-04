@@ -31,12 +31,22 @@ describe('advanced-filter applied state', () => {
   })
 
   it.each([
-    ['ops/Tasks.vue', 'openAdvancedFilterDrawer', 'syncAdvancedFilterDraft()'],
     ['ops/Audit.vue', 'openAdvancedFilterDrawer', 'syncAdvancedFilterDraft()'],
     ['protection/DataProtection.vue', 'openAdvancedFilters', 'syncStep3AdvancedFilterDrafts()'],
     ['protection/components/FlowBackupSourceDetailDrawer.vue', 'openSourceTaskAdvancedFilterDrawer', 'syncSourceTaskAdvancedFilterDraft()'],
     ['node/Repositories.vue', 'openRepositoryTaskAdvancedFilter', 'repositoryTaskAdvancedFilterDraft.dateRange = repositoryTaskDateRange.value'],
   ])('restores applied conditions before opening %s', (path, openFunction, synchronization) => {
     expect(source(path)).toContain(`function ${openFunction}() { ${synchronization}`)
+  })
+
+  it('keeps Tasks date filtering inline instead of requiring an advanced-filter drawer', () => {
+    const page = source('ops/Tasks.vue')
+    expect(page).toContain('<HflDateTimeRangePicker ')
+    expect(page).toContain('@preset="selectTimePreset"')
+    expect(page).toContain('@apply="applyTimeRange"')
+    expect(page).toContain('@clear="clearTimeRange"')
+    expect(page).not.toContain('openAdvancedFilterDrawer')
+    expect(page).not.toContain('advancedFilterDraft')
+    expect(page).not.toContain('hfl-task-filter-drawer')
   })
 })
