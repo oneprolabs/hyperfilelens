@@ -4876,6 +4876,7 @@ export const en = {
       endTime: 'End Time',
       searchName: 'Name',
       searchUuid: 'UUID',
+      searchTasks: 'Search Tasks',
       phSearch: 'Enter search text',
       phDisplayName: 'e.g. Daily backup',
       phResourceId: 'Resource ID',

@@ -8,6 +8,7 @@ from django.db.models import Case, Count, F, Q, QuerySet, When
 from django.utils import timezone
 
 from apps.task.models import Task, TaskEvent, TaskStep
+from apps.task.selectors.query_filters import filter_task_time_window, order_task_list
 
 
 def collapse_repository_task_replacements(
@@ -52,6 +53,9 @@ def list_tasks(
     created_before: datetime | None = None,
     finished_after: datetime | None = None,
     finished_before: datetime | None = None,
+    active_after: datetime | None = None,
+    active_before: datetime | None = None,
+    ordering: str = "",
     terminal_only: bool = False,
     collapse_replacements: bool = False,
 ) -> QuerySet[Task]:
@@ -127,14 +131,11 @@ def list_tasks(
                 except ValueError:
                     pass
             queryset = queryset.filter(search_filter).distinct()
-    if created_after:
-        queryset = queryset.filter(created_at__gte=created_after)
-    if created_before:
-        queryset = queryset.filter(created_at__lte=created_before)
-    if finished_after:
-        queryset = queryset.filter(finished_at__gte=finished_after)
-    if finished_before:
-        queryset = queryset.filter(finished_at__lte=finished_before)
+    queryset = filter_task_time_window(
+        queryset, active_after=active_after, active_before=active_before,
+        created_after=created_after, created_before=created_before,
+        finished_after=finished_after, finished_before=finished_before,
+    )
     if terminal_only:
         queryset = queryset.filter(
             status__in=[
@@ -148,7 +149,7 @@ def list_tasks(
         queryset = collapse_repository_task_replacements(
             queryset, search=search, search_field=search_field, status=status,
         )
-    return queryset
+    return order_task_list(queryset, ordering)
 
 
 def get_task(*, organization_id: int, task_uuid: UUID | str) -> Task | None:
@@ -235,8 +236,10 @@ def list_task_events(
 
 
 def task_statistics(
-    *, organization_id: int, queryset: QuerySet[Task] | None = None
+    *, organization_id: int | None = None, queryset: QuerySet[Task] | None = None
 ) -> dict:
+    if queryset is None and organization_id is None:
+        raise ValueError("An organization or an explicitly authorized queryset is required.")
     queryset = (
         queryset
         if queryset is not None
@@ -244,7 +247,7 @@ def task_statistics(
     )
     counts: dict[str, int] = {}
     by_type: dict[str, int] = {}
-    for row in queryset.order_by().values("status", "task_type").annotate(count=Count("id")):
+    for row in queryset.order_by().values("status", "task_type").annotate(count=Count("id", distinct=True)):
         counts[row["status"]] = counts.get(row["status"], 0) + row["count"]
         by_type[row["task_type"]] = by_type.get(row["task_type"], 0) + row["count"]
     return _statistics_payload(counts, by_type)

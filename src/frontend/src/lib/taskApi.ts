@@ -171,8 +171,15 @@ function paged<T>(raw: unknown): Paged<T> {
   return { count, results }
 }
 
-export async function listTasks(params?: Record<string, string | number | undefined>, init?: RequestInit) {
-  return paged<TaskRow>(await api<unknown>(withQuery(`${base}/`, params), init))
+export async function listTasks(
+  params?: Record<string, string | number | undefined>, init?: RequestInit,
+): Promise<Paged<TaskRow> & { stats?: TaskStatistics }> {
+  const raw = await api<unknown>(withQuery(`${base}/`, params), init)
+  const payload = unwrapApiPayload<Record<string, unknown>>(raw)
+  const content = payload?.data && typeof payload.data === 'object'
+    ? payload.data as Record<string, unknown> : payload
+  const page = paged<TaskRow>(raw)
+  return content?.stats ? { ...page, stats: content.stats as TaskStatistics } : page
 }
 
 export async function getTask(taskUuid: string, init?: RequestInit, historyBefore?: number) {

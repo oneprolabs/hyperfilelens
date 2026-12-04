@@ -91,7 +91,7 @@ const routes = {
   policies: '/protection/policies',
   repositories: '/node/repositories',
   taskList: '/ops/tasks',
-  recoveryDrillTasks: '/ops/tasks?task_type=restore&time_mode=24h',
+  recoveryDrillTasks: '/ops/tasks?task_type=restore&time_mode=24h&time_field=created',
   events: '/ops/events',
   alerts: '/ops/alerts',
   audit: '/ops/audit-logs',
