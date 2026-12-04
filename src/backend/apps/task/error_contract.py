@@ -371,11 +371,21 @@ def node_task_error_contract(task, *, timed_out=False):
     if status == "success" and not has_warning:
         return None
 
+    raw_error = str(getattr(task, "last_error", "") or "").strip()
+    credential_authorization_failed = (
+        status == "failed"
+        and not timed_out
+        and kind == "repo.status"
+        and raw_error == "temporary storage credential authorization failed"
+        and not result.get("error_code")
+    )
     error_code = str(
         result.get("error_code")
         or (
             "AGENT.TIMEOUT"
             if timed_out or status == "timeout"
+            else "REPOSITORY_CREDENTIAL_AUTHORIZATION_FAILED"
+            if credential_authorization_failed
             else "AGENT.NAS_UNMOUNT_FAILED"
             if "unmount" in kind
             else "AGENT.NAS_MOUNT_FAILED"
@@ -383,7 +393,6 @@ def node_task_error_contract(task, *, timed_out=False):
             else "AGENT.TASK_FAILED"
         )
     )
-    raw_error = str(getattr(task, "last_error", "") or "").strip()
     if timed_out or status in {"timeout"}:
         outcome = "timeout"
         severity = "error"
@@ -415,6 +424,8 @@ def node_task_error_contract(task, *, timed_out=False):
     summary = (
         "S3 repository ownership could not be verified."
         if ownership_invalid
+        else "Temporary storage credential authorization failed."
+        if credential_authorization_failed
         else f"{operation_label} timed out."
         if outcome == "timeout"
         else f"{operation_label} completed with warnings."
@@ -432,6 +443,17 @@ def node_task_error_contract(task, *, timed_out=False):
         result.get("suggestions") or result.get("resolutions"),
         "review_repository_ownership" if ownership_invalid else "review_mount",
     )
+    if credential_authorization_failed:
+        # Existing Agents return this bounded diagnostic without a structured
+        # code. Do not ask users to change NAS shares or assume every 403 is
+        # transient; keep authorization failures distinct from storage I/O.
+        suggestions = [{
+            "code": "review_repository_authorization",
+            "detail": (
+                "Retry validation. If the issue persists, contact your administrator "
+                "to check the task and managed repository authorization."
+            ),
+        }]
     if not suggestions:
         suggestions.append(
             {

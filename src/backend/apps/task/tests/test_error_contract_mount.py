@@ -7,6 +7,53 @@ from apps.task.error_contract import node_task_error_contract
 
 
 class NodeTaskErrorContractTests(SimpleTestCase):
+    def credential_failure(self, **overrides):
+        values = {
+            "id": uuid4(), "node_id": 42, "kind": "repo.status",
+            "status": "failed", "correlation_id": "target-validation",
+            "last_error": "temporary storage credential authorization failed",
+            "payload": {"repository_id": 9}, "result": {},
+        }
+        return SimpleNamespace(**{**values, **overrides})
+
+    def test_existing_agent_credential_denial_gets_repository_guidance(self):
+        contract = node_task_error_contract(self.credential_failure())
+
+        self.assertEqual(contract["error_code"], "REPOSITORY_CREDENTIAL_AUTHORIZATION_FAILED")
+        self.assertEqual(contract["summary"], "Temporary storage credential authorization failed.")
+        self.assertEqual(contract["suggestions"][0]["code"], "review_repository_authorization")
+        self.assertIn("Retry validation", contract["suggestions"][0]["detail"])
+        self.assertNotIn("NAS", str(contract))
+        self.assertNotIn("share permissions", str(contract))
+
+    def test_known_credential_denial_replaces_inapplicable_agent_suggestions(self):
+        contract = node_task_error_contract(self.credential_failure(result={
+            "suggestions": [{"code": "review_mount", "detail": "Check NAS share permissions."}],
+        }))
+        self.assertEqual(contract["suggestions"][0]["code"], "review_repository_authorization")
+        self.assertNotIn("NAS", str(contract["suggestions"]))
+
+    def test_unrelated_denials_and_explicit_agent_codes_are_not_reclassified(self):
+        for overrides in (
+            {"last_error": "HTTP 403 Forbidden"},
+            {"last_error": "untrusted response: temporary storage credential authorization failed"},
+            {"kind": "nas.test"},
+            {"result": {"error_code": "ANOTHER_FAILURE"}},
+        ):
+            with self.subTest(overrides=overrides):
+                contract = node_task_error_contract(self.credential_failure(**overrides))
+                self.assertNotEqual(
+                    contract["error_code"], "REPOSITORY_CREDENTIAL_AUTHORIZATION_FAILED",
+                )
+
+    def test_timeout_and_cancellation_keep_their_original_outcome(self):
+        timeout = node_task_error_contract(self.credential_failure(), timed_out=True)
+        self.assertEqual(timeout["error_code"], "AGENT.TIMEOUT")
+        self.assertEqual(timeout["outcome"], "timeout")
+        cancelled = node_task_error_contract(self.credential_failure(status="canceled"))
+        self.assertEqual(cancelled["outcome"], "cancelled")
+        self.assertNotEqual(cancelled["error_code"], "REPOSITORY_CREDENTIAL_AUTHORIZATION_FAILED")
+
     def test_connection_test_timeout_uses_connection_step_and_timeout_code(self):
         task = SimpleNamespace(
             id=uuid4(),
