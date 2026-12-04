@@ -25,6 +25,7 @@ import { useListSearch } from '../../composables/useListSearch'
 import { usePageRequestScope } from '../../composables/usePageRequestScope'
 import { useProtectionSideNav } from '../../composables/useProtectionSideNav'
 import { useResponsiveDrawerWidth } from '../../composables/useResponsiveDrawerWidth'
+import { useSnapshotDownloadAccess } from '../../composables/useSnapshotDownloadAccess'
 import { apiErrorMessage } from '../../lib/api'
 import { formatAppDateTime } from '../../lib/dateTime'
 import { toApiError } from '../../lib/errors'
@@ -199,6 +200,7 @@ const endpoint = computed<SourceEndpoint | null>(() => {
 const endpointKey = computed(() => endpoint.value?.sourceId || '')
 const hostOnline = computed(() => source.value?.availability === 'online')
 const activeSnapshot = computed(() => activeSnapshotDetail.value ?? activeSnapshotSummary.value)
+const { canDownload, refresh: refreshDownloadAccess } = useSnapshotDownloadAccess(activeSnapshot)
 const activeSnapshotId = computed(() => activeSnapshot.value?.id ?? 0)
 const selectedSnapshotDirectories = computed(() => activeSnapshotDetail.value?.directories || [])
 const selectedCount = computed(() => selectedSnapshotDirectories.value.reduce(
@@ -1028,6 +1030,7 @@ function onBrowserTreeCheckChange(
   data: SnapshotBrowserTreeNode,
   checked: boolean,
 ) {
+  if (!canDownload.value) return
   if (!data.downloadable || data.loadMore) return
   const state = directoryBrowserState(directory)
   if (state.rootChecked) return
@@ -1055,6 +1058,7 @@ function onBrowserTreeCheckChange(
 }
 
 function onSourcePathCheckChange(directory: BackupSourceSnapshotDirectory, checked: unknown) {
+  if (!canDownload.value) return
   if (directory.path_type === 'file') {
     onSnapshotFileCheckChange(directory, checked)
     return
@@ -1078,6 +1082,7 @@ function onSourcePathCheckChange(directory: BackupSourceSnapshotDirectory, check
 }
 
 function onSnapshotFileCheckChange(directory: BackupSourceSnapshotDirectory, checked: unknown) {
+  if (!canDownload.value) return
   const state = directoryBrowserState(directory)
   const nextChecked = Boolean(checked)
   if (nextChecked && !state.fileChecked && selectedCount.value >= snapshotDownloadMaxItems.value) {
@@ -1101,6 +1106,18 @@ function clearDownloadSelection() {
     syncBrowserTreeCheckedKeys(directory.id, state)
   }
 }
+
+watch(canDownload, (allowed) => {
+  if (!allowed) {
+    clearDownloadSelection()
+    requests.abortScope('backup-data-browser-download')
+    downloadPhase.value = 'idle'
+  }
+}, { flush: 'sync' })
+watch(activeSnapshotId, () => {
+  requests.abortScope('backup-data-browser-download')
+  downloadPhase.value = 'idle'
+}, { flush: 'sync' })
 
 function normalizeBrowserDownloadPaths(paths: string[]) {
   const sorted = [...paths].sort((first, second) => first.length - second.length)
@@ -1154,8 +1171,10 @@ async function waitForDownloadArtifact(taskUuid: string, signal: AbortSignal) {
   throw new Error(t('protection.backupsPage.snapshotBrowserDownloadTimeout'))
 }
 
-async function startNativeArtifactDownload(artifactId: number) {
+async function startNativeArtifactDownload(artifactId: number, signal: AbortSignal) {
+  if (signal.aborted || !canDownload.value) return
   const result = await createSnapshotArtifactDownloadUrl(artifactId)
+  if (signal.aborted || !canDownload.value) return
   const anchor = document.createElement('a')
   anchor.href = result.url
   anchor.rel = 'noopener'
@@ -1165,6 +1184,7 @@ async function startNativeArtifactDownload(artifactId: number) {
 }
 
 async function downloadSelection() {
+  if (!canDownload.value) return
   const snapshotId = activeSnapshotId.value
   if (!hostOnline.value || !snapshotId || !selectedCount.value || downloadingSelected.value) {
     showSnapshotBrowserMessage(
@@ -1178,12 +1198,16 @@ async function downloadSelection() {
   downloadPhase.value = 'calculating'
   try {
     const task = await createBackupSnapshotDownloadTask(snapshotId, selectedDownloadGroups.value)
+    if (signal.aborted || !canDownload.value) return
     downloadPhase.value = 'preparing'
     const artifactId = await waitForDownloadArtifact(task.task_uuid, signal)
-    if (!signal.aborted) await startNativeArtifactDownload(artifactId)
+    if (!signal.aborted && canDownload.value) {
+      await startNativeArtifactDownload(artifactId, signal)
+    }
   } catch (error) {
-    if (!requests.isAbortError(error)) {
+    if (!signal.aborted && !requests.isAbortError(error)) {
       const apiError = toApiError(error)
+      if (apiError?.status === 403) void refreshDownloadAccess({ invalidate: true })
       const upgradeRequired = apiError?.errorCode === 'PROTECTION.SNAPSHOT_MULTI_DOWNLOAD_UPGRADE_REQUIRED'
       if (upgradeRequired) {
         showSnapshotBrowserMessage(
@@ -1795,7 +1819,7 @@ watch(
             {{ t('protection.backupsPage.snapshotBrowserPreviewTitle') }}
           </span>
           <div
-            v-if="selectedSnapshotDirectories.length"
+            v-if="canDownload && selectedSnapshotDirectories.length"
             class="backup-data-browser-files__actions"
           >
             <span v-if="activeSnapshotDownloadLimits">
@@ -1857,6 +1881,7 @@ watch(
         <div
           v-if="selectedSnapshotDirectories.length"
           class="backup-data-browser-source-tree"
+          :class="{ 'is-readonly': !canDownload }"
         >
           <div class="backup-data-browser-source-tree__header">
             <span class="backup-data-browser-source-tree__header-path">
@@ -1871,7 +1896,10 @@ watch(
             <span class="backup-data-browser-source-tree__header-status">
               {{ t('protection.backupDetail.labelStatus') }}
             </span>
-            <span class="backup-data-browser-source-tree__header-selected">
+            <span
+              v-if="canDownload"
+              class="backup-data-browser-source-tree__header-selected"
+            >
               {{ t('protection.backupsPage.snapshotBrowserSelected') }}
             </span>
           </div>
@@ -1903,6 +1931,7 @@ watch(
                   />
                 </button>
                 <ElCheckbox
+                  v-if="canDownload"
                   class="backup-data-browser-source-tree__root-checkbox"
                   :model-value="sourcePathChecked(directory)"
                   :disabled="!canBrowseDirectory(directory)"
@@ -1956,7 +1985,10 @@ watch(
                   popper-class="snapshot-source-path-help-popper"
                 />
               </div>
-              <div class="backup-data-browser-source-tree__selected">
+              <div
+                v-if="canDownload"
+                class="backup-data-browser-source-tree__selected"
+              >
                 <span>{{ directorySelectedCount(directory) }}</span>
               </div>
             </div>
@@ -1999,6 +2031,7 @@ watch(
                   class="backup-data-browser-table__row"
                 >
                   <ElCheckbox
+                    v-if="canDownload"
                     :model-value="directoryBrowserState(directory).fileChecked"
                     @change="onSnapshotFileCheckChange(directory, $event)"
                   />
@@ -2019,7 +2052,7 @@ watch(
                   :ref="(instance) => setBrowserTreeRef(directory.id, instance)"
                   :key="`${directory.id}:${directoryBrowserState(directory).path}:${directoryBrowserState(directory).treeVersion}`"
                   node-key="id"
-                  show-checkbox
+                  :show-checkbox="canDownload"
                   check-strictly
                   lazy
                   :load="(node, resolve) => loadBrowserTreeNode(directory, node, resolve)"
@@ -2102,7 +2135,7 @@ watch(
         />
 
         <footer
-          v-if="selectedSnapshotDirectories.length"
+          v-if="canDownload && selectedSnapshotDirectories.length"
           class="backup-data-browser-files__footer"
         >
           <span>{{ t('protection.backupsPage.snapshotBrowserSelectedCount', { n: selectedCount }) }}</span>
@@ -2646,6 +2679,19 @@ watch(
   padding: 0 14px;
 }
 
+.backup-data-browser-source-tree.is-readonly .backup-data-browser-source-tree__header,
+.backup-data-browser-source-tree.is-readonly .backup-data-browser-source-tree__root {
+  grid-template-columns: minmax(360px, 3fr) minmax(92px, 0.55fr) minmax(118px, 0.7fr) 104px;
+}
+
+.backup-data-browser-source-tree.is-readonly .backup-data-browser-source-tree__root-main {
+  grid-template-columns: 20px 18px minmax(0, 1fr);
+}
+
+.backup-data-browser-source-tree.is-readonly .backup-data-browser-source-tree__header-path {
+  padding-left: 60px !important;
+}
+
 .backup-data-browser-source-tree__header-path {
   padding-left: 84px !important;
 }
@@ -2878,6 +2924,11 @@ watch(
   border-bottom: 1px solid rgb(241 245 249);
   color: rgb(51 65 85);
   font-size: 12px;
+}
+
+.backup-data-browser-source-tree.is-readonly .backup-data-browser-table__row {
+  grid-template-columns: minmax(180px, 1.35fr) minmax(180px, 1fr) 100px 160px;
+  padding-left: 66px;
 }
 
 .backup-data-browser-table__row:hover {
