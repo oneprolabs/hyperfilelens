@@ -30,6 +30,7 @@ from apps.insight import conf as insight_conf
 from apps.instance_settings.permissions import HasPlatformPermission
 from apps.instance_settings.services.external_access import (
     configured_external_access_url,
+    deployment_external_access_url,
     effective_external_access_url,
     external_access_source,
     has_external_access_runtime_override,
@@ -800,8 +801,27 @@ def _connection_compatibility_payload() -> dict:
     }
 
 
+def _save_connection_compatibility(request, enabled: bool) -> None:
+    """Persist and audit the switch within the caller's settings transaction."""
+    from apps.configuration.models.platform_runtime_setting import PlatformRuntimeSetting
+
+    key = runtime_settings_svc.KEY_ALIYUN_STS_PROXY_COMPATIBILITY
+    with transaction.atomic():
+        PlatformRuntimeSetting.objects.get_or_create(key=key, defaults={"value_text": "false"})
+        PlatformRuntimeSetting.objects.select_for_update().get(key=key)
+        previous = runtime_settings_svc.aliyun_sts_proxy_compatibility_enabled()
+        runtime_settings_svc.set_bool(key, enabled, user=request.user)
+        write_platform_audit_log(
+            request=request,
+            action="platform_settings.compatibility.update",
+            target_type="platform_runtime_setting",
+            target_id=key,
+            details={"previous": previous, "enabled": enabled},
+        )
+
+
 class PlatformOpsSettingsConnectionCompatibilityView(APIView):
-    """Independent outbound compatibility controls under External Access."""
+    """Legacy endpoint for outbound compatibility controls under External Access."""
 
     permission_classes = [HasPlatformPermission.for_actions(PLATFORM_EXTERNAL_ACCESS_MANAGE)]
 
@@ -811,8 +831,6 @@ class PlatformOpsSettingsConnectionCompatibilityView(APIView):
         return Response({"compatibility": _connection_compatibility_payload()})
 
     def patch(self, request):
-        from apps.configuration.models.platform_runtime_setting import PlatformRuntimeSetting
-
         if get_repository_provider() is None:
             return Response({"detail": "The platform extension is required."}, status=403)
         field = "aliyun_sts_proxy_compatibility_enabled"
@@ -822,19 +840,7 @@ class PlatformOpsSettingsConnectionCompatibilityView(APIView):
                 {"detail": f"Provide only {field} as a boolean."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        key = runtime_settings_svc.KEY_ALIYUN_STS_PROXY_COMPATIBILITY
-        with transaction.atomic():
-            PlatformRuntimeSetting.objects.get_or_create(key=key, defaults={"value_text": "false"})
-            PlatformRuntimeSetting.objects.select_for_update().get(key=key)
-            previous = runtime_settings_svc.aliyun_sts_proxy_compatibility_enabled()
-            runtime_settings_svc.set_bool(key, data[field], user=request.user)
-            write_platform_audit_log(
-                request=request,
-                action="platform_settings.compatibility.update",
-                target_type="platform_runtime_setting",
-                target_id=key,
-                details={"previous": previous, "enabled": data[field]},
-            )
+        _save_connection_compatibility(request, data[field])
         return self.get(request)
 
 
@@ -1005,7 +1011,7 @@ class PlatformOpsSettingsIntegrationsView(APIView):
 
 
 class PlatformOpsSettingsExternalAccessView(APIView):
-    """Configure external access and the independent product website link."""
+    """Save External Access addresses and supported compatibility settings together."""
 
     permission_classes = [HasPlatformPermission.for_actions(PLATFORM_EXTERNAL_ACCESS_MANAGE)]
 
@@ -1014,6 +1020,7 @@ class PlatformOpsSettingsExternalAccessView(APIView):
             {
                 "external_access_url": configured_external_access_url(),
                 "effective_url": effective_external_access_url(),
+                "default_external_access_url": deployment_external_access_url(),
                 "source": external_access_source(),
                 "has_runtime_override": has_external_access_runtime_override(),
                 "suggested_url": suggested_external_access_url(request),
@@ -1034,7 +1041,9 @@ class PlatformOpsSettingsExternalAccessView(APIView):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if not {"external_access_url", "product_website_url"}.intersection(data):
+        compatibility_field = "aliyun_sts_proxy_compatibility_enabled"
+        address_fields = {"external_access_url", "product_website_url"}
+        if not (address_fields | {compatibility_field}).intersection(data):
             return Response(
                 {
                     "detail": "external_access_url is required.",
@@ -1042,7 +1051,15 @@ class PlatformOpsSettingsExternalAccessView(APIView):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        # Validate both fields before changing either address. The existing
+        if compatibility_field in data:
+            if get_repository_provider() is None:
+                return Response({"detail": "The platform extension is required."}, status=403)
+            if not isinstance(data[compatibility_field], bool):
+                return Response(
+                    {"detail": f"{compatibility_field} must be a boolean."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        # Validate all submitted fields before changing any settings. The
         # external-access empty/null semantics stay independent of Website.
         try:
             if "external_access_url" in data and data["external_access_url"] is not None:
@@ -1071,22 +1088,25 @@ class PlatformOpsSettingsExternalAccessView(APIView):
                     )
                 if "product_website_url" in data:
                     set_product_website_url(data["product_website_url"], user=request.user)
+                if compatibility_field in data:
+                    _save_connection_compatibility(request, data[compatibility_field])
+                if address_fields.intersection(data):
+                    _audit(
+                        request,
+                        "platform_settings.external_access.update",
+                        {
+                            "configured": bool(value),
+                            **(
+                                {"product_website_configured": bool(configured_product_website_url())}
+                                if "product_website_url" in data else {}
+                            ),
+                        },
+                    )
         except ValueError as exc:
             return Response(
                 {"detail": str(exc), "code": "EXTERNAL_ACCESS_URL_INVALID"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        _audit(
-            request,
-            "platform_settings.external_access.update",
-            {
-                "configured": bool(value),
-                **(
-                    {"product_website_configured": bool(configured_product_website_url())}
-                    if "product_website_url" in data else {}
-                ),
-            },
-        )
         return self.get(request)
 
 
