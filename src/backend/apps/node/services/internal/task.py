@@ -1079,6 +1079,7 @@ def _deliver_agent_task(
         # not turn those observations into an unbounded delivery loop.
         return task
     try:
+        requested_delivery_payload = delivery_payload
         ephemeral_delivery_payload = delivery_payload is not None
         if delivery_payload is None:
             delivery_payload = _resolve_task_delivery_payload(task.payload)
@@ -1143,9 +1144,37 @@ def _deliver_agent_task(
             delivery_payload = attach_node_kopia_cache_policy(
                 node=current_node, payload=candidate_payload,
             )
+        repository_payload = (
+            candidate_payload.get("repository")
+            if isinstance(candidate_payload, dict) else None
+        )
+        managed_validation = (
+            not uses_ack
+            and task.kind == "repo.status"
+            and task.correlation_type == "protection.target_validation"
+            and isinstance(repository_payload, dict)
+            and repository_payload.get("credential_mode") == "repository_temporary_identity_v1"
+            and isinstance(repository_payload.get("credential_lease"), dict)
+        )
+        if managed_validation and transaction.get_connection().in_atomic_block:
+            # Another API connection must see the delivery record before the
+            # Agent receives its lease. Rebuild/recheck authority after commit;
+            # never publish from inside an uncommitted caller transaction.
+            def deliver_committed_validation() -> None:
+                committed_task = (
+                    NodeTask.objects.select_related("node").filter(pk=task.pk).first()
+                )
+                if committed_task is not None:
+                    deliver_agent_task(
+                        task=committed_task,
+                        delivery_payload=requested_delivery_payload,
+                    )
+
+            transaction.on_commit(deliver_committed_validation)
+            return task
         logger.info("agent task dispatching %s", ctx)
         dispatched_at = timezone.now()
-        if uses_ack:
+        if uses_ack or managed_validation:
             delivery_updates: dict[str, Any] = {
                 "last_delivery_at": dispatched_at,
                 "delivery_attempt_count": F("delivery_attempt_count") + 1,
@@ -1153,12 +1182,20 @@ def _deliver_agent_task(
             }
             if task.dispatched_at is None:
                 delivery_updates["dispatched_at"] = dispatched_at
-            delivery_claimed = NodeTask.objects.filter(
+            delivery_claim = NodeTask.objects.filter(
                 pk=task.pk,
                 status=NodeTask.Status.PENDING,
                 accepted_at__isnull=True,
                 delivery_attempt_count=task.delivery_attempt_count,
-            ).update(**delivery_updates)
+            )
+            if managed_validation:
+                # This short validation has no automatic redelivery protocol.
+                # Record its one attempt before publication without claiming
+                # that the Agent has accepted or started it.
+                delivery_claim = delivery_claim.filter(
+                    delivery_attempt_count=0, cancel_requested_at__isnull=True,
+                )
+            delivery_claimed = delivery_claim.update(**delivery_updates)
             if delivery_claimed == 0:
                 # Another dispatcher claimed this attempt, or the Agent
                 # accepted/completed it after protocol selection. Preserve the
@@ -1176,24 +1213,28 @@ def _deliver_agent_task(
                 task.payload = persisted_payload
         if not uses_ack:
             completed_delivery_result = _without_delivery_runtime_state(task.result)
-            NodeTask.objects.filter(
-                pk=task.pk,
-                status=NodeTask.Status.PENDING,
-                accepted_at__isnull=True,
-            ).update(
-                status=NodeTask.Status.RUNNING,
-                dispatched_at=dispatched_at,
-                last_delivery_at=dispatched_at,
-                delivery_attempt_count=F("delivery_attempt_count") + 1,
-                last_progress_at=dispatched_at,
-                watchdog_deadline_at=_initial_watchdog_deadline(
+            legacy_updates: dict[str, Any] = {
+                "status": NodeTask.Status.RUNNING,
+                "last_progress_at": dispatched_at,
+                "watchdog_deadline_at": _initial_watchdog_deadline(
                     correlation_type=task.correlation_type,
                     from_time=dispatched_at,
                     kind=task.kind,
                     payload=task.payload,
                 ),
-                result=completed_delivery_result,
-            )
+                "result": completed_delivery_result,
+            }
+            if not managed_validation:
+                legacy_updates.update(
+                    dispatched_at=dispatched_at,
+                    last_delivery_at=dispatched_at,
+                    delivery_attempt_count=F("delivery_attempt_count") + 1,
+                )
+            NodeTask.objects.filter(
+                pk=task.pk,
+                status=NodeTask.Status.PENDING,
+                accepted_at__isnull=True,
+            ).update(**legacy_updates)
         task.refresh_from_db()
         _sync_task_info(task)
         logger.info("agent task dispatched %s status=%s", ctx, task.status)

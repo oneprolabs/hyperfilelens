@@ -86,6 +86,37 @@ const t = ((key: string, params?: Record<string, unknown>) => {
 }) as ComposerTranslation
 
 describe('backup target validation failure details', () => {
+  it('uses repository authorization guidance from the server for an existing Agent denial', () => {
+    const details = backupTargetValidationFailureDetails({
+      result: {
+        key: 'host:agent:42', status: 'failed', code: 'AGENT_TASK_FAILED',
+        message: 'temporary storage credential authorization failed',
+        task_id: 'validation-task',
+        error_details: {
+          version: 1, task_uuid: 'validation-task', severity: 'error', outcome: 'failed',
+          error_code: 'REPOSITORY_CREDENTIAL_AUTHORIZATION_FAILED',
+          summary: 'Temporary storage credential authorization failed.',
+          reasons: [{
+            code: 'REPOSITORY_CREDENTIAL_AUTHORIZATION_FAILED',
+            detail: 'temporary storage credential authorization failed',
+          }],
+          suggestions: [{
+            code: 'review_repository_authorization',
+            detail: 'Retry validation. If the issue persists, contact your administrator to check the task and managed repository authorization.',
+          }],
+        },
+      },
+      sourceName: 'agent-a', t,
+    })
+    expect(details.errorCode).toBe('REPOSITORY_CREDENTIAL_AUTHORIZATION_FAILED')
+    expect(details.summary).toBe('Temporary storage credential authorization failed.')
+    expect(details.taskUuid).toBe('validation-task')
+    expect(details.resolutions).toHaveLength(1)
+    expect(details.resolutions[0]).toContain('managed repository authorization')
+    expect(details.resolutions.join(' ')).not.toContain('NAS')
+    expect(details.resolutions.join(' ')).not.toContain('share permissions')
+  })
+
   it('identifies the execution node when cifs-utils is missing from an unstructured NAS error', () => {
     const details = backupTargetValidationFailureDetails({
       result: {
