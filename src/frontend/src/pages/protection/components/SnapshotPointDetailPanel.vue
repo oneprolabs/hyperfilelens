@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { ChevronRight, Download, File, Folder, LoaderCircle, RefreshCw } from 'lucide-vue-next'
 import type { ElTree } from 'element-plus'
 import HflHelpTip from '../../../components/HflHelpTip.vue'
+import { useSnapshotDownloadAccess } from '../../../composables/useSnapshotDownloadAccess'
 import { apiErrorMessage } from '../../../lib/api'
 import { formatAppDateTime } from '../../../lib/dateTime'
 import { toApiError } from '../../../lib/errors'
@@ -76,6 +77,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const { canDownload, refresh: refreshDownloadAccess } = useSnapshotDownloadAccess(() => props.snapshot)
 const browserStates = reactive(new Map<number, DirectoryBrowserState>())
 const browserTreeRefs = new Map<number, BrowserTreeInstance>()
 const browserRequestControllers = new Map<string, AbortController>()
@@ -527,6 +529,7 @@ function onBrowserTreeCheckChange(
   data: SnapshotBrowserTreeNode,
   checked: boolean,
 ) {
+  if (!canDownload.value) return
   if (!data.downloadable || data.loadMore) return
   const state = directoryBrowserState(directory)
   if (state.rootChecked) return
@@ -554,6 +557,7 @@ function onBrowserTreeCheckChange(
 }
 
 function onSourcePathCheckChange(directory: BackupSourceSnapshotDirectory, checked: unknown) {
+  if (!canDownload.value) return
   if (directory.path_type === 'file') {
     onSnapshotFileCheckChange(directory, checked)
     return
@@ -577,6 +581,7 @@ function onSourcePathCheckChange(directory: BackupSourceSnapshotDirectory, check
 }
 
 function onSnapshotFileCheckChange(directory: BackupSourceSnapshotDirectory, checked: unknown) {
+  if (!canDownload.value) return
   const state = directoryBrowserState(directory)
   const nextChecked = Boolean(checked)
   if (nextChecked && !state.fileChecked && selectedCount.value >= maxSelectedItems.value) {
@@ -682,8 +687,10 @@ async function waitForDownloadArtifact(taskUuid: string, signal: AbortSignal) {
   throw new Error(t('protection.backupsPage.snapshotBrowserDownloadTimeout'))
 }
 
-async function startNativeArtifactDownload(artifactId: number) {
+async function startNativeArtifactDownload(artifactId: number, signal: AbortSignal) {
+  if (signal.aborted || !canDownload.value) return
   const result = await createSnapshotArtifactDownloadUrl(artifactId)
+  if (signal.aborted || !canDownload.value) return
   const anchor = document.createElement('a')
   anchor.href = result.url
   anchor.rel = 'noopener'
@@ -693,6 +700,7 @@ async function startNativeArtifactDownload(artifactId: number) {
 }
 
 async function downloadSelection() {
+  if (!canDownload.value) return
   if (!props.hostOnline || !props.snapshot?.id || !selectedCount.value || downloadingSelected.value) {
     showFeedback(t('protection.backupsPage.snapshotBrowserSelectBeforeDownload'), 'warning')
     return
@@ -703,12 +711,16 @@ async function downloadSelection() {
   downloadPhase.value = 'calculating'
   try {
     const task = await createBackupSnapshotDownloadTask(props.snapshot.id, selectedDownloadGroups.value)
+    if (controller.signal.aborted || !canDownload.value) return
     downloadPhase.value = 'preparing'
     const artifactId = await waitForDownloadArtifact(task.task_uuid, controller.signal)
-    if (!controller.signal.aborted) await startNativeArtifactDownload(artifactId)
+    if (!controller.signal.aborted && canDownload.value) {
+      await startNativeArtifactDownload(artifactId, controller.signal)
+    }
   } catch (error) {
     if (!controller.signal.aborted) {
       const apiError = toApiError(error)
+      if (apiError?.status === 403) void refreshDownloadAccess({ invalidate: true })
       if (apiError?.errorCode === 'PROTECTION.SNAPSHOT_MULTI_DOWNLOAD_UPGRADE_REQUIRED') {
         showFeedback(
           t(props.sourceKind === 'nas'
@@ -728,7 +740,14 @@ async function downloadSelection() {
   }
 }
 
-watch(() => props.snapshot?.id, resetBrowserState)
+watch(() => props.snapshot?.id, resetBrowserState, { flush: 'sync' })
+watch(canDownload, (allowed) => {
+  if (!allowed) {
+    clearDownloadSelection()
+    downloadController.value?.abort()
+    downloadPhase.value = 'idle'
+  }
+}, { flush: 'sync' })
 onUnmounted(resetBrowserState)
 </script>
 
@@ -856,7 +875,7 @@ onUnmounted(resetBrowserState)
       <div class="snapshot-point-detail-section__title snapshot-point-detail-browser__title">
         <span>{{ t('protection.backupsPage.snapshotBrowserPreviewTitle') }}</span>
         <div
-          v-if="snapshotDirectories.length"
+          v-if="canDownload && snapshotDirectories.length"
           class="snapshot-point-detail-browser__actions"
         >
           <span v-if="downloadLimits">
@@ -918,6 +937,7 @@ onUnmounted(resetBrowserState)
       <div
         v-if="snapshotDirectories.length"
         class="snapshot-point-detail-source-tree"
+        :class="{ 'is-readonly': !canDownload }"
       >
         <div class="snapshot-point-detail-source-tree__header">
           <span class="snapshot-point-detail-source-tree__header-path">
@@ -932,7 +952,10 @@ onUnmounted(resetBrowserState)
           <span class="snapshot-point-detail-source-tree__header-status">
             {{ t('protection.backupDetail.labelStatus') }}
           </span>
-          <span class="snapshot-point-detail-source-tree__header-selected">
+          <span
+            v-if="canDownload"
+            class="snapshot-point-detail-source-tree__header-selected"
+          >
             {{ t('protection.backupsPage.snapshotBrowserSelected') }}
           </span>
         </div>
@@ -964,6 +987,7 @@ onUnmounted(resetBrowserState)
                 />
               </button>
               <ElCheckbox
+                v-if="canDownload"
                 :model-value="sourcePathChecked(directory)"
                 :disabled="!canBrowseDirectory(directory)"
                 :aria-label="directory.source_path"
@@ -1019,7 +1043,10 @@ onUnmounted(resetBrowserState)
                 :z-index="3800"
               />
             </div>
-            <div class="snapshot-point-detail-source-tree__selected">
+            <div
+              v-if="canDownload"
+              class="snapshot-point-detail-source-tree__selected"
+            >
               <span>{{ directorySelectedCount(directory) }}</span>
             </div>
           </div>
@@ -1062,6 +1089,7 @@ onUnmounted(resetBrowserState)
                 class="snapshot-point-detail-table__row"
               >
                 <ElCheckbox
+                  v-if="canDownload"
                   :model-value="directoryBrowserState(directory).fileChecked"
                   @change="onSnapshotFileCheckChange(directory, $event)"
                 />
@@ -1082,7 +1110,7 @@ onUnmounted(resetBrowserState)
                 :ref="(instance) => setBrowserTreeRef(directory.id, instance)"
                 :key="`${directory.id}:${directoryBrowserState(directory).path}:${directoryBrowserState(directory).treeVersion}`"
                 node-key="id"
-                show-checkbox
+                :show-checkbox="canDownload"
                 check-strictly
                 lazy
                 :load="(node, resolve) => loadBrowserTreeNode(directory, node, resolve)"
@@ -1122,18 +1150,18 @@ onUnmounted(resetBrowserState)
                         v-else
                         :size="16"
                         class="snapshot-point-detail-table__file-icon"
-                        />
-                        <span class="snapshot-point-detail-truncate">{{ data.name }}</span>
-                        <HflHelpTip
-                          v-if="data.download_reason"
-                          :content="data.download_reason"
-                          :aria-label="data.download_reason"
-                          :size="13"
-                          popper-class="snapshot-download-restriction-help-popper"
-                          trigger-class="snapshot-point-detail-tree__entry-help"
-                          @click.stop
-                        />
-                      </span>
+                      />
+                      <span class="snapshot-point-detail-truncate">{{ data.name }}</span>
+                      <HflHelpTip
+                        v-if="data.download_reason"
+                        :content="data.download_reason"
+                        :aria-label="data.download_reason"
+                        :size="13"
+                        popper-class="snapshot-download-restriction-help-popper"
+                        trigger-class="snapshot-point-detail-tree__entry-help"
+                        @click.stop
+                      />
+                    </span>
                     <span class="snapshot-point-detail-table__path">{{ data.path }}</span>
                     <span>{{ data.type === 'dir' ? '—' : fmtBytes(data.size_bytes) }}</span>
                     <span>{{ formatNullableTime(data.modified_at) }}</span>
@@ -1165,7 +1193,7 @@ onUnmounted(resetBrowserState)
       />
 
       <footer
-        v-if="snapshotDirectories.length"
+        v-if="canDownload && snapshotDirectories.length"
         class="snapshot-point-detail-browser__footer"
       >
         <span>{{ t('protection.backupsPage.snapshotBrowserSelectedCount', { n: selectedCount }) }}</span>
@@ -1336,6 +1364,19 @@ onUnmounted(resetBrowserState)
 
 .snapshot-point-detail-source-tree__header > span {
   padding: 0 14px;
+}
+
+.snapshot-point-detail-source-tree.is-readonly .snapshot-point-detail-source-tree__header,
+.snapshot-point-detail-source-tree.is-readonly .snapshot-point-detail-source-tree__root {
+  grid-template-columns: minmax(280px, 4fr) minmax(102px, 0.7fr) minmax(92px, 0.65fr) 92px;
+}
+
+.snapshot-point-detail-source-tree.is-readonly .snapshot-point-detail-source-tree__root-main {
+  grid-template-columns: 20px 18px minmax(0, 1fr);
+}
+
+.snapshot-point-detail-source-tree.is-readonly .snapshot-point-detail-source-tree__header-path {
+  padding-left: 60px !important;
 }
 
 .snapshot-point-detail-source-tree__header-path {
@@ -1514,6 +1555,11 @@ onUnmounted(resetBrowserState)
   border-bottom: 1px solid rgb(241 245 249);
   color: rgb(51 65 85);
   font-size: 12px;
+}
+
+.snapshot-point-detail-source-tree.is-readonly .snapshot-point-detail-table__row {
+  grid-template-columns: minmax(140px, 1.25fr) minmax(130px, 0.9fr) 76px 130px;
+  padding-left: 56px;
 }
 
 .snapshot-point-detail-table__name {
