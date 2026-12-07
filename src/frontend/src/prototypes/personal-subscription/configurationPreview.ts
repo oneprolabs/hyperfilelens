@@ -16,6 +16,7 @@ import zhHans from '../../../../../language-packs/packs/zh-hans/frontend/message
 import { configurationPages } from '../../lib/configurationAccess'
 import { accountPages, organizationMenus, resolveOrganizationPreviewPage } from './organizationConfiguration'
 import { configurationFixtureFetch, previewOrganizationKey } from './configurationFixtures'
+import { subscriptionMessage } from './messages'
 import { setLocale } from '../../lib/api'
 import '../../index.css'
 import 'element-plus/dist/index.css'
@@ -46,7 +47,7 @@ applyConsoleThemeVars('hybrid')
 currentUser.value = {
   id: 1, email: 'alex@example.test', username: 'Alex',
   access_profile: {
-    org_key: previewOrganizationKey, org_name: language === 'zh' ? '其他组织' : 'Other Organization',
+    org_key: previewOrganizationKey, org_name: subscriptionMessage('otherOrganization', language),
     role: role === 'admin' ? 'admin' : 'member', organization_kind: 'tenant', organization_mode: 'team',
     is_organization_member: true, authority_source: 'role',
     permissions: permitted.filter(page => role === 'admin' || !groups.has(page.permission)).map(page => page.permission),

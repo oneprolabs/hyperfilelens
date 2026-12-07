@@ -1,4 +1,5 @@
 import { USER_USAGE_METERS, type UserUsage } from '../../lib/userUsageApi'
+import { subscriptionMessage } from './messages'
 import type { OrganizationPreviewRole } from './organizationConfiguration'
 
 export const previewOrganizationKey = 'preview-other'
@@ -25,11 +26,11 @@ const personalUsage: UserUsage = {
 }
 
 export function configurationFixtureFetch(role: OrganizationPreviewRole, language = 'en'): typeof fetch {
-  const zh = language === 'zh'
-  const organization = { id: 101, key: previewOrganizationKey, name: zh ? '其他组织' : 'Other Organization', owner_email: 'morgan@example.test', member_count: 3, created_at: updated }
+  const copy = (key: string) => subscriptionMessage(key, language)
+  const organization = { id: 101, key: previewOrganizationKey, name: copy('otherOrganization'), owner_email: 'morgan@example.test', member_count: 3, created_at: updated }
   const groups = [
-    { id: 1, name: 'Operations', description: zh ? '日常备份与存储资源' : 'Daily backup and storage resources', resources: 2, members: 2, updated_at: updated },
-    { id: 2, name: 'Security', description: zh ? '安全团队专用资源' : 'Resources reserved for the security team', resources: 1, members: 1, updated_at: updated },
+    { id: 1, name: 'Operations', description: copy('fixtureOperationsDescription'), resources: 2, members: 2, updated_at: updated },
+    { id: 2, name: 'Security', description: copy('fixtureSecurityDescription'), resources: 1, members: 1, updated_at: updated },
   ]
   const users = [
     { id: 1, name: 'Alex', email: 'alex@example.test', role: role === 'admin' ? 'admin' : 'member' },
@@ -71,8 +72,8 @@ export function configurationFixtureFetch(role: OrganizationPreviewRole, languag
     if (path === '/api/v1/subscription/my-usage') return json(personalUsage)
     if (path === '/api/v1/notifications/inbox') return json({ count: 1, unread_count: 0, results: page === 1 ? [{
       id: 'preview-usage', kind: 'usage_notice', severity: 'info', is_read: true, occurred_at: updated, to: '/account/usage',
-      title: zh ? '资源用量已更新' : 'Resource usage updated',
-      summary: zh ? '可以在个人设置中查看本组织内的用量。' : 'Review your usage in this organization under your account settings.',
+      title: copy('fixtureUsageUpdated'),
+      summary: copy('fixtureUsageSummary'),
     }] : [] })
     if (admin) {
       if (path === '/api/v1/iam/orgs') return json([organization])
@@ -85,8 +86,8 @@ export function configurationFixtureFetch(role: OrganizationPreviewRole, languag
         user_id: user.id, groups: groups.filter(group => group.id === assignments[user.id]).map(group => ({ id: group.id, name: group.name, role: 'member' })),
       })))
       if (path === '/api/v1/subscription/roles') return json({ ...paged([
-        { id: 1, key: 'admin', name: 'Administrator', description: zh ? '管理组织配置' : 'Manage organization configuration', permissions: ['configuration.organizations.view', 'configuration.members.view'], is_active: true, member_count: 1 },
-        { id: 2, key: 'member', name: 'Member', description: zh ? '访问已分配的资源' : 'Access assigned resources', permissions: ['configuration.groups.view', 'configuration.resources.view'], is_active: true, member_count: 1 },
+        { id: 1, key: 'admin', name: 'Administrator', description: copy('fixtureAdminDescription'), permissions: ['configuration.organizations.view', 'configuration.members.view'], is_active: true, member_count: 1 },
+        { id: 2, key: 'member', name: 'Member', description: copy('fixtureMemberDescription'), permissions: ['configuration.groups.view', 'configuration.resources.view'], is_active: true, member_count: 1 },
       ].filter(item => matches(item.name, item.description))), capabilities: { can_manage: false, can_delete: false } })
       if (path === '/api/v1/subscription/licenses/current') return json({
         is_valid: true, organization_key: organization.key, usage_display: usageDisplay, usage: organizationUsage,
