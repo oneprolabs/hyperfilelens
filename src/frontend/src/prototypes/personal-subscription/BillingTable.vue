@@ -19,7 +19,9 @@ const props = defineProps<{
   emptyLabel: string
   resizeKey?: string
   resetKey?: string
+  pagination?: { page: number; pageSize: number; total?: number }
 }>()
+const emit = defineEmits<{ page: [value: number]; pageSize: [value: number] }>()
 
 const slots = defineSlots<{
   cell: (slot: { column: Column; row: Row }) => unknown
@@ -32,7 +34,7 @@ const slots = defineSlots<{
 
 const page = ref(1)
 const pageSize = ref(30)
-const tableRows = computed(() => props.rows.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
+const tableRows = computed(() => props.pagination ? props.rows.slice() : props.rows.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 watch([pageSize, () => props.resetKey], () => { page.value = 1 })
 watch(() => props.rows.length, total => { page.value = Math.min(page.value, Math.max(1, Math.ceil(total / pageSize.value))) })
 </script>
@@ -80,9 +82,12 @@ watch(() => props.rows.length, total => { page.value = Math.min(page.value, Math
     </template>
     <template #footer>
       <HflPagination
-        v-model:current-page="page" v-model:page-size="pageSize"
+        v-if="!pagination || pagination.total !== undefined"
+        :current-page="pagination?.page ?? page" :page-size="pagination?.pageSize ?? pageSize"
         class="hfl-list-footer__pagination"
-        :total="rows.length"
+        :total="pagination?.total ?? rows.length"
+        @update:current-page="value => pagination ? emit('page', value) : (page = value)"
+        @update:page-size="value => pagination ? emit('pageSize', value) : (pageSize = value)"
       />
     </template>
   </HflTablePanel>

@@ -10,17 +10,19 @@ import BillingTable from './BillingTable.vue'
 import BillingStatus from './BillingStatus.vue'
 import { confirmedPayments, paymentTimestampLabel, subscriptionChangeAction, subscriptionChanges, subscriptionEffectiveStatus, subscriptionPlanSummary, subscriptionRecordListDate, type PaymentOrder, type SubscriptionChange } from './subscriptionRecords'
 
-const props = defineProps<{ kind: 'subscription-history' | 'payments'; account?: Account; orders?: readonly PaymentOrder[]; records?: readonly SubscriptionChange[]; composer?: Composer; paymentOrderHref?: (id: string) => string; recordId?: string; orderHref?: (id: string, recordId: string) => string; productTable?: boolean; loading?: boolean }>()
-const emit = defineEmits<{ selectRecord: [id: string]; openOrder: [id: string, recordId: string]; openPaymentOrder: [id: string]; refresh: [] }>()
+const props = defineProps<{ kind: 'subscription-history' | 'payments'; account?: Account; orders?: readonly PaymentOrder[]; records?: readonly SubscriptionChange[]; composer?: Composer; paymentOrderHref?: (id: string) => string; recordId?: string; orderHref?: (id: string, recordId: string) => string; productTable?: boolean; loading?: boolean; failed?: boolean; pagination?: { page: number; pageSize: number; total?: number }; detailRecord?: SubscriptionChange; detailLoading?: boolean; detailFailure?: 'missing' | 'failed' }>()
+const emit = defineEmits<{ selectRecord: [id: string]; openOrder: [id: string, recordId: string]; openPaymentOrder: [id: string]; refresh: []; refreshDetail: []; page: [value: number]; pageSize: [value: number] }>()
 const fallbackComposer = useI18n()
 const { t, locale } = props.composer ?? fallbackComposer
-const payments = computed(() => confirmedPayments(props.orders ?? props.account?.orders ?? []))
+const payments = computed(() => props.pagination
+  ? (props.orders ?? []).map(order => ({ order, confirmedAt: order.paidAt }))
+  : confirmedPayments(props.orders ?? props.account?.orders ?? []))
 const changes = computed(() => props.records ?? (props.account ? subscriptionChanges(props.account) : []))
 const isPayments = computed(() => props.kind === 'payments')
 const paymentColumns = ['paymentTimestamp', 'orderNumber', 'planAndCycle', 'paymentMethod', 'amountPaid'] as const
 const changeColumns = ['subscriptionRecordEvent', 'subscriptionRecordPlan', 'subscriptionRecordStatus', 'subscriptionRecordDate'] as const
 const { drawerSize } = useResponsiveDrawerWidth()
-const selected = computed(() => changes.value.find(change => change.id === props.recordId))
+const selected = computed(() => props.pagination ? props.detailRecord : changes.value.find(change => change.id === props.recordId))
 const effectiveStatus = computed(() => selected.value && subscriptionEffectiveStatus(selected.value))
 const detailDates = computed(() => {
   const change = selected.value
@@ -92,7 +94,8 @@ function formatPaymentMethod(order: PaymentOrder) {
   <section :class="productTable ? 'billing-records hfl-list-shell hfl-list-shell--fill' : 'billing-history'" :aria-label="t(isPayments ? 'paymentHistory' : 'subscriptionHistory')">
     <BillingTable v-if="isPayments"
       :product-table="productTable" :label="t('paymentHistory')" :columns="paymentColumns" :column-label="t"
-      :loading="loading" resize-key="personal-billing.payments" :empty-label="t('noConfirmedPayments')"
+      :loading="loading" resize-key="personal-billing.payments" :empty-label="t(failed ? 'billingRecordsLoadFailed' : 'noConfirmedPayments')"
+      :pagination="pagination" @page="emit('page', $event)" @page-size="emit('pageSize', $event)"
       :column-widths="{ paymentTimestamp: 172, orderNumber: 245, planAndCycle: 135, paymentMethod: 140, amountPaid: 120 }"
       :rows="payments" :row-key="entry => entry.order.id"
     >
@@ -103,6 +106,7 @@ function formatPaymentMethod(order: PaymentOrder) {
         </ElButton>
       </template>
       <template #empty><p :class="{ 'billing-table-empty': !productTable }" role="status">{{ t('noConfirmedPayments') }}</p></template>
+      <template v-if="failed" #empty-action><ElButton link type="primary" @click="emit('refresh')">{{ t('refreshBilling') }}</ElButton></template>
       <template #cell="{ column, row: { order, confirmedAt } }">
         <template v-if="column === 'paymentTimestamp'">
           <template v-if="confirmedAt">
@@ -119,7 +123,8 @@ function formatPaymentMethod(order: PaymentOrder) {
     </BillingTable>
     <BillingTable v-else
       :product-table="productTable" :label="t('subscriptionHistory')" :columns="changeColumns" :column-label="t"
-      :loading="loading" resize-key="personal-billing.history" :empty-label="t('noSubscriptionChanges')"
+      :loading="loading" resize-key="personal-billing.history" :empty-label="t(failed ? 'subscriptionRecordsLoadFailed' : 'noSubscriptionChanges')"
+      :pagination="pagination" @page="emit('page', $event)" @page-size="emit('pageSize', $event)"
       :column-widths="{ subscriptionRecordEvent: 175, subscriptionRecordPlan: 220, subscriptionRecordStatus: 140, subscriptionRecordDate: 175 }"
       :rows="datedChanges" :row-key="entry => entry.change.id"
     >
@@ -129,6 +134,7 @@ function formatPaymentMethod(order: PaymentOrder) {
         </ElButton>
       </template>
       <template #empty><p :class="{ 'billing-table-empty': !productTable }" role="status">{{ t('noSubscriptionChanges') }}</p></template>
+      <template v-if="failed" #empty-action><ElButton link type="primary" @click="emit('refresh')">{{ t('retrySubscriptionRecords') }}</ElButton></template>
       <template #cell="{ column, row: { change, date } }">
         <button v-if="column === 'subscriptionRecordEvent'" type="button"
           :class="productTable ? 'hfl-table-name-link hfl-table-name-link--single' : 'btn link'" :data-subscription-record="change.id"
@@ -146,16 +152,21 @@ function formatPaymentMethod(order: PaymentOrder) {
       </template>
     </BillingTable>
     <LazyDrawerFrame v-if="!isPayments"
-      :model-value="Boolean(selected)" :title="t('subscriptionRecordDetails')"
+      :model-value="Boolean(pagination ? recordId : selected)" :title="t('subscriptionRecordDetails')"
       direction="rtl" append-to-body destroy-on-close :size="drawerSize"
       class="hfl-detail-drawer subscription-record-drawer"
-      @update:model-value="open => { if (!open) emit('selectRecord', '') }"
+      @update:model-value="(open: boolean) => { if (!open) emit('selectRecord', '') }"
     >
       <template #header="{ titleId }">
         <span :id="titleId" class="hfl-detail-drawer__title">{{ t('subscriptionRecordDetails') }}</span>
       </template>
       <div class="hfl-detail-drawer__body scrollbar">
-        <div v-if="selected" class="hfl-detail-sections">
+        <p v-if="detailLoading" role="status">{{ t('subscriptionDetailLoading') }}</p>
+        <div v-else-if="detailFailure" role="alert">
+          <p>{{ t(detailFailure === 'missing' ? 'subscriptionDetailMissing' : 'subscriptionDetailLoadFailed') }}</p>
+          <ElButton v-if="detailFailure === 'failed'" link type="primary" @click="emit('refreshDetail')">{{ t('retrySubscriptionRecords') }}</ElButton>
+        </div>
+        <div v-else-if="selected" class="hfl-detail-sections hfl-detail-sections--marked">
           <section class="hfl-detail-section">
             <h3 class="hfl-detail-section__title">{{ t('subscriptionChangeOverview') }}</h3>
             <dl class="hfl-detail-grid">

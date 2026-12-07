@@ -14,25 +14,32 @@ const { composer, productTable } = defineProps<{
   orderStatuses: readonly OrderStatus[]
   orderDate: (order: OrderRow) => string
   orderTitle: (order: OrderRow) => string
-  orderType: (order: OrderRow) => string
+  orderType?: (order: OrderRow) => string
   orderAmount: (order: OrderRow) => string
   orderStatus: (order: OrderRow) => string
   orderHref: (id: string) => string
   orderAction: (order: OrderRow) => string | undefined
-  cancelledBillAction: (order: OrderRow) => string | undefined
+  cancelledBillAction?: (order: OrderRow) => string | undefined
   cancelledBillId?: string
   productTable?: boolean
   loading?: boolean
   searchField?: 'orderNumber' | 'description'
+  pagination?: { page: number; pageSize: number; total?: number }
+  searchApplied?: boolean
+  failed?: boolean
 }>()
 const orderQuery = defineModel<string>('query', { required: true })
-const typeFilter = defineModel<string>('type', { required: true })
+const typeFilter = defineModel<string>('type', { default: '' })
 const statusFilter = defineModel<string>('status', { required: true })
-const emit = defineEmits<{ clear: []; refresh: []; copy: [id: string]; details: [id: string]; action: [order: OrderRow]; reorder: [order: OrderRow]; 'update:searchField': [value: 'orderNumber' | 'description'] }>()
+const emit = defineEmits<{ clear: []; refresh: []; copy: [id: string]; details: [id: string]; action: [order: OrderRow]; reorder: [order: OrderRow]; 'update:searchField': [value: 'orderNumber' | 'description']; search: []; clearSearch: []; page: [value: number]; pageSize: [value: number] }>()
 const { t } = composer
 const { isPhone } = useResponsiveLayout()
 const orderColumns = ['orderNumber', 'orderDate', 'description', 'amount', 'status', 'action'] as const
 const statusFilterLabel = (status: OrderStatus) => t(status === 'activationIssue' && productTable ? 'hflOrderActivationNeedsAttention' : status)
+function handleSearchEnter(event: Event | KeyboardEvent) {
+  if (!(event instanceof KeyboardEvent) || event.isComposing || event.keyCode === 229) return
+  emit('search')
+}
 </script>
 
 <template>
@@ -47,7 +54,8 @@ const statusFilterLabel = (status: OrderStatus) => t(status === 'activationIssue
     </div>
     <BillingTable
       :product-table="productTable" :label="t('ordersTab')" :columns="orderColumns" :column-label="t"
-      :loading="loading" resize-key="personal-billing.orders" :empty-label="t(orderCount ? 'noMatchingBills' : 'noBills')"
+      :loading="loading" resize-key="personal-billing.orders" :empty-label="t(failed ? 'billingRecordsLoadFailed' : (searchApplied ?? Boolean(orderCount)) ? 'noMatchingBills' : 'noBills')"
+      :pagination="pagination" @page="emit('page', $event)" @page-size="emit('pageSize', $event)"
       :reset-key="JSON.stringify([searchField, orderQuery, typeFilter, statusFilter])"
       :fixed-left-column="isPhone ? undefined : 'orderNumber'" fixed-right-column="action"
       :column-widths="{ orderNumber: 230, orderDate: 125, description: 210, amount: 140, status: 130, action: 156 }"
@@ -55,13 +63,13 @@ const statusFilterLabel = (status: OrderStatus) => t(status === 'activationIssue
     >
       <template v-if="productTable && $slots.toolbar" #toolbar><slot name="toolbar" /></template>
       <template v-if="productTable" #toolbar-actions>
-        <ElSelect v-model="typeFilter" clearable style="width: 160px" :placeholder="t('allTypes')" :aria-label="t('allTypes')">
+        <ElSelect v-if="orderType" v-model="typeFilter" clearable style="width: 160px" :placeholder="t('allTypes')" :aria-label="t('allTypes')">
           <ElOption v-for="item in ['purchase', 'upgrade', 'renewal']" :key="item" :value="item" :label="t(item)" />
         </ElSelect>
         <ElSelect v-model="statusFilter" clearable style="width: 150px" :placeholder="t('allStatuses')" :aria-label="t('allStatuses')">
           <ElOption v-for="item in orderStatuses" :key="item" :value="item" :label="statusFilterLabel(item)" />
         </ElSelect>
-        <ElInput v-model="orderQuery" class="hfl-list-search hfl-list-search-group" size="small" clearable :placeholder="t('orderSearchPlaceholder')" :aria-label="t(searchField === 'description' ? 'orderDescriptionSearch' : 'orderNumberSearch')">
+        <ElInput v-model="orderQuery" class="hfl-list-search hfl-list-search-group" size="small" clearable maxlength="100" :placeholder="t('orderSearchPlaceholder')" :aria-label="t(searchField === 'description' ? 'orderDescriptionSearch' : 'orderNumberSearch')" @keydown.enter="handleSearchEnter" @clear="emit('clearSearch')">
           <template #prepend>
             <ElSelect :model-value="searchField ?? 'orderNumber'" :aria-label="t('orderSearchField')" @update:model-value="emit('update:searchField', $event)">
               <ElOption value="orderNumber" :label="t('orderNumber')" />
@@ -76,8 +84,9 @@ const statusFilterLabel = (status: OrderStatus) => t(status === 'activationIssue
           <RefreshCw :size="16" :class="{ 'is-spinning': loading }" aria-hidden="true" />
         </ElButton>
       </template>
-      <template v-if="productTable && (orderQuery || typeFilter || statusFilter)" #empty-action>
-        <ElButton link type="primary" @click="emit('clear')">{{ t('clearBillingFilters') }}</ElButton>
+      <template v-if="productTable && (failed || (searchApplied ?? Boolean(orderQuery || typeFilter || statusFilter)))" #empty-action>
+        <ElButton v-if="failed" link type="primary" @click="emit('refresh')">{{ t('refreshBilling') }}</ElButton>
+        <ElButton v-else link type="primary" @click="emit('clear')">{{ t('clearBillingFilters') }}</ElButton>
       </template>
       <template #empty>
         <div :class="{ 'billing-table-empty': !productTable }">
@@ -94,9 +103,9 @@ const statusFilterLabel = (status: OrderStatus) => t(status === 'activationIssue
         <template v-else-if="column === 'orderDate'">{{ orderDate(order) }}</template>
         <div v-else-if="column === 'description' && productTable">
           <div class="truncate">{{ orderTitle(order) }}</div>
-          <div class="billing-record-secondary">{{ t(orderType(order)) }}</div>
+          <div v-if="orderType" class="billing-record-secondary">{{ t(orderType(order)) }}</div>
         </div>
-        <template v-else-if="column === 'description'">{{ orderTitle(order) }} · {{ t(orderType(order)) }}</template>
+        <template v-else-if="column === 'description'">{{ orderTitle(order) }}<template v-if="orderType"> · {{ t(orderType(order)) }}</template></template>
         <template v-else-if="column === 'amount'">{{ orderAmount(order) }}</template>
         <template v-else-if="column === 'status'">
           <div v-if="productTable && order.status === 'activationIssue'" class="hfl-table-cell-full text-left">
@@ -109,13 +118,12 @@ const statusFilterLabel = (status: OrderStatus) => t(status === 'activationIssue
         </template>
         <div v-else-if="productTable" class="flex items-center gap-3">
           <button v-if="orderAction(order)" type="button" class="hfl-table-name-link" data-progress-trigger @click="emit('action', order)">{{ t(orderAction(order)!) }}</button>
-          <button v-if="cancelledBillAction(order)" type="button" class="hfl-table-name-link" @click="emit('reorder', order)">{{ t(cancelledBillAction(order) === 'viewEligiblePlans' ? 'billViewEligiblePlans' : 'billReorder') }}</button>
-          <span v-if="!orderAction(order) && !cancelledBillAction(order)" class="text-[var(--el-text-color-secondary)]">—</span>
+          <span v-else class="text-[var(--el-text-color-secondary)]">—</span>
         </div>
         <div v-else class="billing-record-actions">
           <button v-if="orderAction(order)" type="button" class="btn link" data-progress-trigger @click="emit('action', order)">{{ t(orderAction(order)!) }}</button>
           <button type="button" class="btn link" @click="emit('details', order.id)">{{ t('billViewDetails') }}</button>
-          <button v-if="cancelledBillAction(order)" type="button" class="btn link" @click="emit('reorder', order)">{{ t(cancelledBillAction(order) === 'viewEligiblePlans' ? 'billViewEligiblePlans' : 'billReorder') }}</button>
+          <button v-if="cancelledBillAction?.(order)" type="button" class="btn link" @click="emit('reorder', order)">{{ t(cancelledBillAction?.(order) === 'viewEligiblePlans' ? 'billViewEligiblePlans' : 'billReorder') }}</button>
         </div>
       </template>
     </BillingTable>
