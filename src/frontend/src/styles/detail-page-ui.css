@@ -601,6 +601,21 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.hfl-detail-sections--marked .hfl-detail-section__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hfl-detail-sections--marked .hfl-detail-section__title::before {
+  content: '';
+  flex: 0 0 3px;
+  width: 3px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--color-primary);
+}
+
 .hfl-detail-row,
 .detail-page-row,
 .repo-detail-row {

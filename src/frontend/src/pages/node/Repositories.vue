@@ -3246,7 +3246,7 @@ function s3ObjectPrefixCell(row: RepositoryRow) {
           >
             <div
               v-if="detailRow.kind === 's3'"
-              class="hfl-detail-sections repo-storage-detail"
+              class="hfl-detail-sections hfl-detail-sections--marked"
             >
               <section class="hfl-detail-section">
                 <h4 class="hfl-detail-section__title">
@@ -3508,7 +3508,7 @@ function s3ObjectPrefixCell(row: RepositoryRow) {
 
             <div
               v-else-if="detailRow.kind === 'nas'"
-              class="hfl-detail-sections repo-storage-detail"
+              class="hfl-detail-sections hfl-detail-sections--marked"
             >
               <section class="hfl-detail-section">
                 <h4 class="hfl-detail-section__title">
@@ -3787,7 +3787,7 @@ function s3ObjectPrefixCell(row: RepositoryRow) {
 
             <div
               v-else
-              class="hfl-detail-sections repo-storage-detail"
+              class="hfl-detail-sections hfl-detail-sections--marked"
             >
               <section class="hfl-detail-section">
                 <h4 class="hfl-detail-section__title">
@@ -4881,20 +4881,6 @@ function s3ObjectPrefixCell(row: RepositoryRow) {
   color: var(--color-text-secondary);
   font-size: 12px;
   line-height: 1.45;
-}
-
-.repo-storage-detail :deep(.hfl-detail-section__title) {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.repo-storage-detail :deep(.hfl-detail-section__title)::before {
-  width: 3px;
-  height: 14px;
-  border-radius: 999px;
-  background: var(--color-primary);
-  content: '';
 }
 
 .repo-detail__inline-value {
