@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { publicPlans, planPrice, publicGatewayCapacityMiB, yearlySavings } from '@hfl/subscription-preview-model'
 import { enterpriseContactHref, type HomeLocale } from './homeCopy'
 import { subscriptionPreviewCopy } from './subscriptionPreviewCopy'
+import { useAppOrigin } from './useAppOrigin'
 
 const props = defineProps<{ locale: HomeLocale }>()
 const cycles = ['monthly', 'yearly'] as const
@@ -14,13 +15,16 @@ const money = computed(() => new Intl.NumberFormat(props.locale, {
   style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol',
 }))
 const origin = ref('')
-if (typeof window !== 'undefined') {
+const preview = import.meta.env.DEV && import.meta.env.VITE_HFL_SUBSCRIPTION_PREVIEW === '1'
+const { loginUrl } = useAppOrigin()
+if (preview && typeof window !== 'undefined') {
   const url = new URL(window.location.origin)
   url.port = '5187'
   origin.value = url.origin
 }
 
 function subscriptionLink() {
+  if (!preview) return loginUrl.value === '#' ? '#' : `${loginUrl.value}?redirect=%2F`
   const base = `${origin.value}/personal-subscription.html#/configuration/account/subscription`
   const params = new URLSearchParams({ view: 'website-entry', lang: consoleLanguage.value })
   return `${base}?${params}`

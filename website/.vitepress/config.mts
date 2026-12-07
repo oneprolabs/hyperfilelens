@@ -152,8 +152,8 @@ const enHelp = [
   },
 ]
 
-const showSubscriptionPreview = process.env.VITE_HFL_SUBSCRIPTION_PREVIEW === '1'
 const modelDirectory = new URL('../../src/frontend/src/prototypes/personal-subscription/', import.meta.url)
+const showSubscriptionPreview = process.env.VITE_HFL_SUBSCRIPTION_PREVIEW === '1'
 
 export default defineConfig({
   vite: {
@@ -161,7 +161,7 @@ export default defineConfig({
       alias: {
         '@hfl/subscription-preview-model': fileURLToPath(showSubscriptionPreview
           ? new URL('model.ts', modelDirectory)
-          : new URL('./theme/emptySubscriptionPreviewCatalog.ts', import.meta.url)),
+          : new URL('./theme/personalPlanCatalog.ts', import.meta.url)),
       },
     },
     server: showSubscriptionPreview ? {

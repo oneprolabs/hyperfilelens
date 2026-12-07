@@ -5,16 +5,14 @@ import SiteHeader from './SiteHeader.vue'
 import SiteFooter from './SiteFooter.vue'
 import HomeBlogSection from './HomeBlogSection.vue'
 import HomeSubscriptionPlans from './HomeSubscriptionPlans.vue'
-import { subscriptionPreviewEnabled, subscriptionPreviewCopy } from './subscriptionPreviewCopy'
+import { subscriptionPreviewCopy } from './subscriptionPreviewCopy'
 import { enterpriseContactHref, homeCopy } from './homeCopy'
 import { useSiteLocale } from './useSiteLocale'
 import { githubUrl, sourceLensUrl, useAppOrigin } from './useAppOrigin'
 
 const locale = useSiteLocale()
 const copy = computed(() => homeCopy[locale.value])
-const pricingLink = computed(() => subscriptionPreviewEnabled
-  ? { label: subscriptionPreviewCopy[locale.value].nav, href: '#personal-plans' }
-  : undefined)
+const pricingLink = computed(() => ({ label: subscriptionPreviewCopy[locale.value].nav, href: '#personal-plans' }))
 const installCommand = computed(() => copy.value.openSource.terminal.installCommand)
 const { loginUrl, openApp } = useAppOrigin()
 
@@ -140,7 +138,7 @@ const cardAccents = ['violet', '', 'amber'] as const
         </div>
       </section>
 
-      <HomeSubscriptionPlans v-if="subscriptionPreviewEnabled" :locale="locale" />
+      <HomeSubscriptionPlans :locale="locale" />
 
       <section id="open-source" class="open-source-section" aria-labelledby="open-source-title">
         <div class="open-source-grid">
