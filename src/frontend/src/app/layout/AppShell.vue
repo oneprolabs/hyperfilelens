@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch, nextTick } from 'vue'
 import TopNav from './TopNav.vue'
 import ImpersonationBanner from '../../components/ImpersonationBanner.vue'
 import { isImpersonating } from '../../lib/impersonation'
-import { RouterView, useRoute } from 'vue-router'
+import { RouterView, useRoute, useRouter, type RouteLocationNormalizedLoaded } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { LANG_STORAGE_KEY } from '../../i18n'
 import { useTheme } from '../../composables/useTheme'
@@ -22,6 +22,13 @@ import { provideShellSidebar } from '../../composables/useShellSidebar'
 
 const { locale, t } = useI18n()
 const route = useRoute()
+const router = useRouter()
+
+function checkoutViewKey(matchedRoute: RouteLocationNormalizedLoaded) {
+  const query = { ...matchedRoute.query }
+  delete query.cycle
+  return router.resolve({ path: matchedRoute.path, query, hash: matchedRoute.hash }).fullPath
+}
 const { theme } = useTheme()
 const impersonationBannerHeight = ref(isImpersonating() ? 40 : 0)
 const fallbackSidebarElement = ref<HTMLElement | null>(null)
@@ -228,8 +235,11 @@ watch(
               || matchedRoute.path === '/node/managed-storage'
               || matchedRoute.path === '/ops/tasks'
               || matchedRoute.name === 'protection-backup-data-browser'
+              || (matchedRoute.meta.personalBilling === true && (matchedRoute.params.section === 'billing' || matchedRoute.params.section === 'history'))
               ? matchedRoute.path
-              : matchedRoute.fullPath
+              : matchedRoute.meta.personalBilling === true && matchedRoute.params.section === 'checkout'
+                ? checkoutViewKey(matchedRoute)
+                : matchedRoute.fullPath
           "
           timeout="0"
         >

@@ -12,7 +12,9 @@ const organization = ref<string[]>([])
 const group = ref<string[]>([])
 const community = ref(false)
 const registered = ref<string[]>([])
-vi.mock('vue-router', () => ({ useRoute: () => ({ path: '/node/resources' }) }))
+const route = ref({ path: '/node/resources', meta: { personalBilling: false } })
+vi.mock('vue-router', () => ({ useRoute: () => route.value }))
+vi.mock('@ext/platform/personal-billing/contribution', () => ({ accountMenu: () => [] }))
 vi.mock('../governance/resolveRoutes', () => ({
   resolveGovernanceRoutes: () => registered.value.map(path => ({ path })),
 }))
@@ -46,6 +48,7 @@ describe('Configuration navigation consistency', () => {
     organization.value = []
     group.value = []
     community.value = false
+    route.value = { path: '/node/resources', meta: { personalBilling: false } }
     registered.value = configurationPages.map(page => page.path.slice(1))
   })
 
@@ -56,8 +59,15 @@ describe('Configuration navigation consistency', () => {
     expect(primary.itemsWithActiveState.value.some(item => item.to === '/node')).toBe(true)
     expect(sidebar.value.map(section => section.label)).toEqual(['Account'])
     expect(sidebar.value[0].children?.map(item => item.to)).toEqual([
-      '/account/profile', '/account/notifications',
+      '/account/profile', ...(__HFL_EXTENSIONS_FRONTEND__ ? ['/account/usage'] : []), '/account/notifications',
     ])
+    wrapper.unmount()
+  })
+
+  it('marks Configuration active on personal billing routes', () => {
+    route.value = { path: '/account/subscription', meta: { personalBilling: true } }
+    const { primary, wrapper } = navigation()
+    expect(primary.itemsWithActiveState.value.find(item => item.to === '/node')?.active).toBe(true)
     wrapper.unmount()
   })
 

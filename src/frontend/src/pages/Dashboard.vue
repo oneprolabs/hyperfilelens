@@ -33,9 +33,11 @@ import type { TaskRow } from '../lib/taskApi'
 import type { UserUsageItem } from '../lib/userUsageApi'
 import { PERSONAL_USER_QUOTA_METERS } from '../lib/personalUserQuota'
 import { quotaMeterLabelKey } from '../lib/licenseQuotaDisplay'
+import { accountDashboardLink } from '@ext/platform/personal-billing/contribution'
 
 const props = defineProps<{ overviewSnapshot?: DashboardOverview }>()
 const { t, te, locale } = useI18n()
+const billingLink = computed(() => accountDashboardLink(locale.value))
 const router = useRouter()
 const isPersonal = computed(() => __HFL_EXTENSIONS_FRONTEND__
   && currentUser.value?.access_profile?.organization_mode === 'personal')
@@ -617,6 +619,9 @@ onBeforeUnmount(() => {
             <p class="pipeline__subtitle">
               {{ t(isPersonal ? 'dashboard.personalPipelineSubtitle' : 'dashboard.pipeline.subtitle') }}
             </p>
+            <RouterLink v-if="billingLink" :to="billingLink.to" class="panel-link">
+              {{ billingLink.label }} <ArrowUpRight :size="14" />
+            </RouterLink>
           </div>
         </div>
 

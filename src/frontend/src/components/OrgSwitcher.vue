@@ -1,25 +1,33 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessageBox } from 'element-plus'
 import { Building2, ChevronDown } from 'lucide-vue-next'
 import { notifyError } from '../lib/notify'
 import { useOrganizationSwitcher } from '../composables/useOrganizationSwitcher'
+import { currentUser } from '../composables/useAuth'
+import { subscriptionMessage } from '../prototypes/personal-subscription/messages'
 
 type SwitcherState = ReturnType<typeof useOrganizationSwitcher>
 const props = withDefaults(defineProps<{
   variant?: 'desktop' | 'mobile'
   organizationSource?: Pick<SwitcherState, 'organizations' | 'loading' | 'switching' | 'currentKey' | 'currentName' | 'showSwitcher' | 'switchOrganization'>
 }>(), { variant: 'desktop' })
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const confirming = ref(false)
 const { organizations, loading, switching, currentKey, currentName,
   showSwitcher, switchOrganization } = props.organizationSource ?? useOrganizationSwitcher()
+const displayName = computed(() => !props.organizationSource && currentUser.value?.access_profile?.organization_mode === 'personal'
+  ? subscriptionMessage('personal', locale.value) : currentName.value)
+function organizationName(organization: { name: string; organization_mode?: 'personal' }) {
+  return organization.organization_mode === 'personal' ? subscriptionMessage('personal', locale.value) : organization.name
+}
 
 async function chooseOrganization(value: string) {
   if (value === currentKey.value || loading.value || switching.value || confirming.value) return false
   confirming.value = true
-  const targetOrganization = organizations.value.find(org => org.key === value)?.name || value
+  const target = organizations.value.find(org => org.key === value)
+  const targetOrganization = target ? organizationName(target) : value
   try {
     await ElMessageBox.confirm(
       t('nav.switchOrganizationNotice', { organization: targetOrganization }),
@@ -61,13 +69,13 @@ defineExpose({ chooseOrganization })
         type="button"
         class="org-switcher__trigger"
         :disabled="loading || switching || confirming"
-        :aria-label="`${t('nav.orgSwitcher')}: ${currentName}`"
+        :aria-label="`${t('nav.orgSwitcher')}: ${displayName}`"
       >
         <Building2
           :size="16"
           aria-hidden="true"
         />
-        <span class="org-switcher__name">{{ currentName }}</span>
+        <span class="org-switcher__name">{{ displayName }}</span>
         <ChevronDown
           :size="14"
           aria-hidden="true"
@@ -84,7 +92,7 @@ defineExpose({ chooseOrganization })
             :aria-current="org.key === currentKey ? 'true' : undefined"
           >
             <span class="org-switcher__option">
-              <span class="org-switcher__option-label">{{ org.name }}</span>
+              <span class="org-switcher__option-label">{{ org.key === currentKey ? displayName : organizationName(org) }}</span>
             </span>
           </ElDropdownItem>
         </ElDropdownMenu>

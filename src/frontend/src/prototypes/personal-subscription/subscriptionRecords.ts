@@ -1,19 +1,21 @@
 import type { Account, Choice, Order, SubscriptionEvent } from './model'
 
-export const paymentTimestampLabel = (order: Order) => order.charge?.source === 'stripe' ? 'paymentConfirmedAt' : 'paymentTime'
+export type PaymentOrder = Pick<Order, 'id' | 'plan' | 'cycle' | 'status' | 'paidAt' | 'settledOn' | 'charge' | 'paymentMethod' | 'paymentCardLast4'> & { amount?: number; currency?: string; paymentConfirmed?: boolean }
 
-export function confirmedPayments(orders: readonly Order[]) {
+export const paymentTimestampLabel = (order: PaymentOrder) => order.charge?.source === 'stripe' || order.currency ? 'paymentConfirmedAt' : 'paymentTime'
+
+export function confirmedPayments(orders: readonly PaymentOrder[]) {
   return orders.flatMap(order => {
     const confirmedAt = order.paidAt ?? order.settledOn
-    return confirmedAt && ['paid', 'activating', 'activationIssue'].includes(order.status)
+    return (order.paymentConfirmed ?? (Boolean(confirmedAt) && ['paid', 'activating', 'activationIssue'].includes(order.status)))
       ? [{ order, confirmedAt }]
       : []
-  }).sort((left, right) => right.confirmedAt.localeCompare(left.confirmedAt))
+  }).sort((left, right) => (right.confirmedAt ?? '').localeCompare(left.confirmedAt ?? ''))
 }
 
-type SubscriptionChange = {
+export type SubscriptionChange = {
   id: string
-  action: Order['action'] | SubscriptionEvent['action']
+  action: string
   before?: Choice
   after?: Choice
   requested?: string
@@ -26,10 +28,45 @@ type SubscriptionChange = {
   status: SubscriptionEvent['status']
 }
 
+const subscriptionChangeActions = new Set([
+  'purchase', 'upgrade', 'renewal', 'subscriptionPlanChange', 'subscriptionEnded', 'subscriptionSwitchToFree', 'subscriptionEntitlementRestored',
+  'subscriptionChangeRenewalOn', 'subscriptionChangeRenewalOff',
+])
+
+export function subscriptionChangeAction(change: SubscriptionChange) {
+  if (change.action === 'subscriptionChangeApplied') return 'subscriptionPlanChange'
+  if (change.action === 'subscriptionChangeScheduled') return 'subscriptionScheduleCreated'
+  if (change.action === 'subscriptionChangeCleared') return 'subscriptionScheduleCancelled'
+  if (change.action === 'subscriptionChangeEnded') return 'subscriptionEnded'
+  return subscriptionChangeActions.has(change.action) ? change.action : 'subscriptionChangeGeneric'
+}
+
+export function subscriptionPlanSummary(change: SubscriptionChange, label: (choice: Choice) => string) {
+  const before = change.before && label(change.before)
+  const after = change.after && label(change.after)
+  return before && after && before !== after ? `${before} → ${after}` : after ?? before ?? '—'
+}
+
+export function subscriptionEffectiveStatus(change: SubscriptionChange) {
+  if (change.status === 'scheduled' && change.expected) {
+    return { label: 'subscriptionStatusExpectedAt', value: change.expected } as const
+  }
+  if (change.status !== 'applied' || subscriptionChangeAction(change) === 'subscriptionEnded') return
+  if (change.applied) return { label: 'subscriptionStatusEffectiveAt', value: change.applied } as const
+  if (change.action === 'subscriptionChangeApplied' || change.action === 'subscriptionEntitlementRestored') {
+    return { label: 'subscriptionAppliedAtUnavailable' } as const
+  }
+}
+
+export function subscriptionRecordListDate(change: SubscriptionChange) {
+  return change.changedOn ? { value: change.changedOn, label: 'subscriptionRecordedAt' } as const : changeDate(change)
+}
+
 export function changeDate(change: SubscriptionChange) {
   if (change.applied) return { value: change.applied, label: 'subscriptionAppliedAt' } as const
-  if (change.changedOn) return { value: change.changedOn, label: 'subscriptionStatusChangedAt' } as const
+  if (change.changedOn) return { value: change.changedOn, label: change.status === 'applied' ? 'subscriptionRecordedAt' : 'subscriptionStatusChangedAt' } as const
   if (change.expected) return { value: change.expected, label: 'expectedEffectiveDate' } as const
+  if (change.requested) return { value: change.requested, label: 'subscriptionRequestedAt' } as const
   return undefined
 }
 

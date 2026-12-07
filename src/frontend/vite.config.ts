@@ -113,6 +113,12 @@ const extensionDepAlias = extensionFrontendSrcs.length
 
 const extResolveAlias = [
   { find: '@host', replacement: frontendSrc },
+  {
+    find: '@ext/platform/personal-billing/contribution',
+    replacement: platformFrontendSrc && existsSync(resolve(platformFrontendSrc, 'personal-billing/contribution.ts'))
+      ? resolve(platformFrontendSrc, 'personal-billing/contribution.ts')
+      : resolve(frontendSrc, 'account/ext-empty/contribution.ts'),
+  },
   ...(platformFrontendSrc
     ? [
         { find: '@ext/platform/platform-ops', replacement: resolve(platformFrontendSrc, 'platform-ops') },
@@ -225,6 +231,27 @@ function deterministicChunkName(moduleId: string): string | undefined {
 // https://vite.dev/config/
 export default defineConfig(() => ({
   envDir: repoRoot,
+  css: {
+    postcss: {
+      plugins: [{
+        postcssPlugin: 'hfl-scope-billing-prototype',
+        OnceExit(root) {
+          const marker = root.nodes.find(node => node.type === 'atrule' && node.name === 'hfl-scope-billing')
+          if (!marker) return
+          marker.remove()
+          const scope = ':where(html:not(.dark)) .personal-billing'
+          root.walkRules(rule => {
+            if (rule.parent?.type === 'atrule' && rule.parent.name.endsWith('keyframes')) return
+            rule.selectors = rule.selectors.map(selector => selector === ':root' ? scope : `${scope} ${selector}`)
+          })
+          root.walkAtRules('keyframes', rule => { rule.params = `hfl-billing-${rule.params}` })
+          root.walkDecls(/^animation(?:-name)?$/, declaration => {
+            declaration.value = declaration.value.replace(/\border-drawer-in\b/g, 'hfl-billing-order-drawer-in')
+          })
+        },
+      }],
+    },
+  },
   define: {
     __HFL_EXTENSIONS_FRONTEND__: JSON.stringify(extensionFrontendSrcs.length > 0),
   },
@@ -239,6 +266,7 @@ export default defineConfig(() => ({
           `${e.src}/ops/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}`,
           `${e.src}/governance/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}`,
           `${e.src}/platform-ops/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}`,
+          `${e.src}/personal-billing/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}`,
         ])
       : ['src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
   },

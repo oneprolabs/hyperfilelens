@@ -1,22 +1,46 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
-import type { Account, Choice, Order } from './model'
-import { changeDate, confirmedPayments, paymentTimestampLabel, subscriptionChanges } from './subscriptionRecords'
+import { computed } from 'vue'
+import { useI18n, type Composer } from 'vue-i18n'
+import { ElButton } from 'element-plus'
+import { RefreshCw } from 'lucide-vue-next'
+import { LazyDrawerFrame } from '../../components/feedback/LazyDrawerFrame'
+import { useResponsiveDrawerWidth } from '../../composables/useResponsiveDrawerWidth'
+import type { Account, Choice } from './model'
+import BillingTable from './BillingTable.vue'
+import BillingStatus from './BillingStatus.vue'
+import { confirmedPayments, paymentTimestampLabel, subscriptionChangeAction, subscriptionChanges, subscriptionEffectiveStatus, subscriptionPlanSummary, subscriptionRecordListDate, type PaymentOrder, type SubscriptionChange } from './subscriptionRecords'
 
-const props = defineProps<{ kind: 'subscription-history' | 'payments'; account: Account; paymentOrderHref: (id: string) => string; recordId?: string; orderHref?: (id: string, recordId: string) => string }>()
-const emit = defineEmits<{ selectRecord: [id: string]; openOrder: [id: string, recordId: string] }>()
-const { t, locale } = useI18n()
-const payments = computed(() => confirmedPayments(props.account.orders))
-const changes = computed(() => subscriptionChanges(props.account))
+const props = defineProps<{ kind: 'subscription-history' | 'payments'; account?: Account; orders?: readonly PaymentOrder[]; records?: readonly SubscriptionChange[]; composer?: Composer; paymentOrderHref?: (id: string) => string; recordId?: string; orderHref?: (id: string, recordId: string) => string; productTable?: boolean; loading?: boolean }>()
+const emit = defineEmits<{ selectRecord: [id: string]; openOrder: [id: string, recordId: string]; openPaymentOrder: [id: string]; refresh: [] }>()
+const fallbackComposer = useI18n()
+const { t, locale } = props.composer ?? fallbackComposer
+const payments = computed(() => confirmedPayments(props.orders ?? props.account?.orders ?? []))
+const changes = computed(() => props.records ?? (props.account ? subscriptionChanges(props.account) : []))
 const isPayments = computed(() => props.kind === 'payments')
-const isEmpty = computed(() => !(isPayments.value ? payments.value : changes.value).length)
 const paymentColumns = ['paymentTimestamp', 'orderNumber', 'planAndCycle', 'paymentMethod', 'amountPaid'] as const
-const changeColumns = ['subscriptionRecordDate', 'subscriptionChangeType', 'planAndCycle', 'status', 'action'] as const
-const detailDialog = ref<HTMLDialogElement>()
-const table = ref<HTMLTableElement>()
+const changeColumns = ['subscriptionRecordEvent', 'subscriptionRecordPlan', 'subscriptionRecordStatus', 'subscriptionRecordDate'] as const
+const { drawerSize } = useResponsiveDrawerWidth()
 const selected = computed(() => changes.value.find(change => change.id === props.recordId))
-const datedChanges = computed(() => changes.value.map(change => ({ change, date: changeDate(change) })))
+const effectiveStatus = computed(() => selected.value && subscriptionEffectiveStatus(selected.value))
+const detailDates = computed(() => {
+  const change = selected.value
+  if (!change) return []
+  return [
+    { label: 'subscriptionRequestedAt', value: change.requested },
+    { label: 'subscriptionAccessEndedAt', value: subscriptionChangeAction(change) === 'subscriptionEnded' ? change.applied : undefined },
+    { label: 'periodEnd', value: change.end },
+  ].filter((entry): entry is { label: string; value: string } => Boolean(entry.value))
+})
+const detailOrders = computed(() => {
+  const change = selected.value
+  if (!change) return []
+  const earlierOrder = change.interruption?.orderId
+  return [
+    ...(change.orderId ? [{ id: change.orderId, label: 'subscriptionChangeOrder' }] : []),
+    ...(earlierOrder && earlierOrder !== change.orderId ? [{ id: earlierOrder, label: 'subscriptionInterruptedOrder' }] : []),
+  ]
+})
+const datedChanges = computed(() => changes.value.map(change => ({ change, date: subscriptionRecordListDate(change) })))
 const changeStatus = {
   scheduled: { label: 'subscriptionChangeScheduled', tone: 'info' },
   applied: { label: 'subscriptionChangeApplied', tone: 'success' },
@@ -32,18 +56,6 @@ const interruptionLabels = {
   paymentFailed: 'subscriptionBlockedByPaymentFailure',
   unknown: 'subscriptionChangeBlocked',
 } as const
-
-watch([() => selected.value?.id, detailDialog], ([id, drawer]) => {
-  if (!drawer) return
-  if (!id) {
-    if (drawer.open) drawer.close()
-    return
-  }
-  if (!drawer.open) {
-    table.value?.querySelector<HTMLButtonElement>(`[data-subscription-record="${CSS.escape(id)}"]`)?.focus()
-    drawer.showModal()
-  }
-}, { flush: 'post' })
 
 function openLinkedOrder(event: MouseEvent, id: string, recordId: string) {
   if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
@@ -63,77 +75,121 @@ function formatDate(value: string) {
   }).format(new Date(dateOnly ? `${value}T00:00Z` : value))
 }
 
-function formatAmount(order: Order) {
-  if (order.charge?.amount === undefined || !order.charge.currency) return t('paymentAmountUnavailable')
-  return new Intl.NumberFormat(locale.value, { style: 'currency', currency: order.charge.currency, currencyDisplay: 'code' }).format(order.charge.amount)
+function formatAmount(order: PaymentOrder) {
+  const amount = order.charge?.amount ?? order.amount
+  const currency = order.charge?.currency ?? order.currency
+  if (amount === undefined || !currency) return t('paymentAmountUnavailable')
+  return new Intl.NumberFormat(locale.value, { style: 'currency', currency, currencyDisplay: 'code' }).format(amount)
 }
 
-function formatPaymentMethod(order: Order) {
+function formatPaymentMethod(order: PaymentOrder) {
   if (order.paymentMethod === 'card' && order.paymentCardLast4) return t('maskedVisa', { last4: order.paymentCardLast4 })
   return order.paymentMethod ? t(order.paymentMethod) : '—'
 }
 </script>
 
 <template>
-  <section class="billing-history" :aria-label="t(isPayments ? 'paymentHistory' : 'subscriptionHistory')">
-    <div class="billing-table-scroll">
-      <table v-if="isPayments" :class="{ 'billing-table--empty': isEmpty }" :aria-label="t('paymentHistory')">
-        <thead><tr><th v-for="column in paymentColumns" :key="column" scope="col">{{ t(column) }}</th></tr></thead>
-        <tbody>
-          <tr v-if="isEmpty"><td :colspan="paymentColumns.length"><p class="billing-table-empty" role="status">{{ t('noConfirmedPayments') }}</p></td></tr>
-          <tr v-for="{ order, confirmedAt } in payments" :key="order.id">
-            <td>
-              <time :datetime="confirmedAt">{{ formatDate(confirmedAt) }}</time>
-              <small class="billing-record-hint">{{ t(paymentTimestampLabel(order)) }}</small>
-            </td>
-            <td><a class="btn link billing-order-link" :href="paymentOrderHref(order.id)">{{ order.id }}</a></td>
-            <td>{{ t(order.plan) }} · {{ t(order.cycle) }}</td>
-            <td>{{ formatPaymentMethod(order) }}</td>
-            <td>{{ formatAmount(order) }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <table v-else ref="table" :class="{ 'billing-table--empty': isEmpty }" :aria-label="t('subscriptionHistory')">
-        <thead><tr><th v-for="column in changeColumns" :key="column" scope="col">{{ t(column) }}</th></tr></thead>
-        <tbody>
-          <tr v-if="isEmpty"><td :colspan="changeColumns.length"><p class="billing-table-empty" role="status">{{ t('noSubscriptionChanges') }}</p></td></tr>
-          <tr v-for="{ change, date } in datedChanges" :key="change.id">
-            <td>
-              <template v-if="date"><time :datetime="date.value">{{ formatDate(date.value) }}</time><small class="billing-record-hint">{{ t(date.label) }}</small></template>
-              <span v-else>—</span>
-            </td>
-            <td>{{ t(change.action) }}</td>
-            <td>{{ change.before && change.after ? `${choiceLabel(change.before)} → ${choiceLabel(change.after)}` : choiceLabel(change.after ?? change.before) }}</td>
-            <td><span class="billing-state" :class="changeStatus[change.status].tone">{{ t(changeStatus[change.status].label) }}</span></td>
-            <td><button type="button" class="btn link" :data-subscription-record="change.id" @click="emit('selectRecord', change.id)">{{ t('billViewDetails') }}</button></td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <dialog v-if="!isPayments" ref="detailDialog" class="bc-order-drawer hfl-detail-drawer" aria-labelledby="subscription-change-detail-title" @click.self="detailDialog?.close()" @close="emit('selectRecord', '')">
-      <header class="bc-order-drawer-header">
-        <div>
-          <span class="bc-order-drawer-kicker">{{ t('subscriptionHistory') }}</span>
-          <h2 id="subscription-change-detail-title" class="hfl-detail-drawer__title">{{ t('subscriptionChangeDetails') }}</h2>
+  <section :class="productTable ? 'billing-records hfl-list-shell hfl-list-shell--fill' : 'billing-history'" :aria-label="t(isPayments ? 'paymentHistory' : 'subscriptionHistory')">
+    <BillingTable v-if="isPayments"
+      :product-table="productTable" :label="t('paymentHistory')" :columns="paymentColumns" :column-label="t"
+      :loading="loading" resize-key="personal-billing.payments" :empty-label="t('noConfirmedPayments')"
+      :column-widths="{ paymentTimestamp: 172, orderNumber: 245, planAndCycle: 135, paymentMethod: 140, amountPaid: 120 }"
+      :rows="payments" :row-key="entry => entry.order.id"
+    >
+      <template v-if="productTable && $slots.toolbar" #toolbar><slot name="toolbar" /></template>
+      <template v-if="productTable" #toolbar-utility>
+        <ElButton class="hfl-refresh-button" :disabled="loading" :title="t('refreshBilling')" :aria-label="t('refreshBilling')" @click="emit('refresh')">
+          <RefreshCw :size="16" :class="{ 'is-spinning': loading }" aria-hidden="true" />
+        </ElButton>
+      </template>
+      <template #empty><p :class="{ 'billing-table-empty': !productTable }" role="status">{{ t('noConfirmedPayments') }}</p></template>
+      <template #cell="{ column, row: { order, confirmedAt } }">
+        <template v-if="column === 'paymentTimestamp'">
+          <template v-if="confirmedAt">
+            <time :datetime="confirmedAt">{{ formatDate(confirmedAt) }}</time>
+            <div :class="productTable ? 'billing-record-secondary' : 'billing-record-hint'">{{ t(paymentTimestampLabel(order)) }}</div>
+          </template>
+          <template v-else>{{ t('paymentConfirmationTimeUnavailable') }}</template>
+        </template>
+        <a v-else-if="column === 'orderNumber'" :class="productTable ? 'hfl-table-name-link hfl-table-name-link--single' : 'btn link billing-order-link'" :href="paymentOrderHref?.(order.id)" @click.left.exact="composer && ($event.preventDefault(), emit('openPaymentOrder', order.id))">{{ order.id }}</a>
+        <template v-else-if="column === 'planAndCycle'">{{ t(order.plan) }} · {{ t(order.cycle) }}</template>
+        <template v-else-if="column === 'paymentMethod'">{{ formatPaymentMethod(order) }}</template>
+        <template v-else>{{ formatAmount(order) }}</template>
+      </template>
+    </BillingTable>
+    <BillingTable v-else
+      :product-table="productTable" :label="t('subscriptionHistory')" :columns="changeColumns" :column-label="t"
+      :loading="loading" resize-key="personal-billing.history" :empty-label="t('noSubscriptionChanges')"
+      :column-widths="{ subscriptionRecordEvent: 175, subscriptionRecordPlan: 220, subscriptionRecordStatus: 140, subscriptionRecordDate: 175 }"
+      :rows="datedChanges" :row-key="entry => entry.change.id"
+    >
+      <template v-if="productTable" #toolbar-utility>
+        <ElButton class="hfl-refresh-button" :disabled="loading" :title="t('refreshBilling')" :aria-label="t('refreshBilling')" @click="emit('refresh')">
+          <RefreshCw :size="16" :class="{ 'is-spinning': loading }" aria-hidden="true" />
+        </ElButton>
+      </template>
+      <template #empty><p :class="{ 'billing-table-empty': !productTable }" role="status">{{ t('noSubscriptionChanges') }}</p></template>
+      <template #cell="{ column, row: { change, date } }">
+        <button v-if="column === 'subscriptionRecordEvent'" type="button"
+          :class="productTable ? 'hfl-table-name-link hfl-table-name-link--single' : 'btn link'" :data-subscription-record="change.id"
+          :title="t('billViewDetails')" aria-haspopup="dialog" @click="emit('selectRecord', change.id)"
+        >{{ t(subscriptionChangeAction(change)) }}</button>
+        <template v-else-if="column === 'subscriptionRecordPlan'">{{ subscriptionPlanSummary(change, choiceLabel) }}</template>
+        <BillingStatus v-else-if="column === 'subscriptionRecordStatus'" :product-table="productTable" :tone="changeStatus[change.status].tone">{{ t(changeStatus[change.status].label) }}</BillingStatus>
+        <template v-else-if="column === 'subscriptionRecordDate'">
+          <template v-if="date">
+            <time :datetime="date.value">{{ formatDate(date.value) }}</time>
+            <div :class="productTable ? 'billing-record-secondary' : 'billing-record-hint'">{{ t(date.label) }}</div>
+          </template>
+          <span v-else>—</span>
+        </template>
+      </template>
+    </BillingTable>
+    <LazyDrawerFrame v-if="!isPayments"
+      :model-value="Boolean(selected)" :title="t('subscriptionRecordDetails')"
+      direction="rtl" append-to-body destroy-on-close :size="drawerSize"
+      class="hfl-detail-drawer subscription-record-drawer"
+      @update:model-value="open => { if (!open) emit('selectRecord', '') }"
+    >
+      <template #header="{ titleId }">
+        <span :id="titleId" class="hfl-detail-drawer__title">{{ t('subscriptionRecordDetails') }}</span>
+      </template>
+      <div class="hfl-detail-drawer__body scrollbar">
+        <div v-if="selected" class="hfl-detail-sections">
+          <section class="hfl-detail-section">
+            <h3 class="hfl-detail-section__title">{{ t('subscriptionChangeOverview') }}</h3>
+            <dl class="hfl-detail-grid">
+              <div class="hfl-detail-row"><dt class="hfl-detail-row__label">{{ t('subscriptionChangeType') }}</dt><dd class="hfl-detail-row__value">{{ t(subscriptionChangeAction(selected)) }}</dd></div>
+              <div class="hfl-detail-row">
+                <dt class="hfl-detail-row__label">{{ t('status') }}</dt>
+                <dd class="hfl-detail-row__value flex-wrap gap-x-2 gap-y-1">
+                  <BillingStatus :product-table="productTable" :tone="changeStatus[selected.status].tone">{{ t(changeStatus[selected.status].label) }}</BillingStatus>
+                  <template v-if="effectiveStatus">
+                    <time v-if="effectiveStatus.value" class="hfl-detail-row__hint" :datetime="effectiveStatus.value">{{ t(effectiveStatus.label, { time: formatDate(effectiveStatus.value) }) }}</time>
+                    <span v-else class="hfl-detail-row__hint">{{ t(effectiveStatus.label) }}</span>
+                  </template>
+                </dd>
+              </div>
+              <div v-if="selected.before" class="hfl-detail-row"><dt class="hfl-detail-row__label">{{ t('previousPlanLabel') }}</dt><dd class="hfl-detail-row__value">{{ choiceLabel(selected.before) }}</dd></div>
+              <div v-if="selected.after" class="hfl-detail-row"><dt class="hfl-detail-row__label">{{ t('subscriptionTargetPlan') }}</dt><dd class="hfl-detail-row__value">{{ choiceLabel(selected.after) }}</dd></div>
+              <div v-for="date in detailDates" :key="date.label" class="hfl-detail-row"><dt class="hfl-detail-row__label">{{ t(date.label) }}</dt><dd class="hfl-detail-row__value"><time :datetime="date.value">{{ formatDate(date.value) }}</time></dd></div>
+              <div v-if="selected.interruption" class="hfl-detail-row hfl-detail-row--full">
+                <dt class="hfl-detail-row__label">{{ t('subscriptionRenewalHistory') }}</dt>
+                <dd class="hfl-detail-row__value"><span><time :datetime="selected.interruption.date">{{ formatDate(selected.interruption.date) }}</time> · {{ t(interruptionLabels[selected.interruption.reason]) }}</span></dd>
+              </div>
+            </dl>
+          </section>
+          <section v-if="detailOrders.length" class="hfl-detail-section">
+            <h3 class="hfl-detail-section__title">{{ t('subscriptionRelatedOrders') }}</h3>
+            <dl class="hfl-detail-grid">
+              <div v-for="order in detailOrders" :key="order.id" class="hfl-detail-row hfl-detail-row--full">
+                <dt class="hfl-detail-row__label">{{ t(order.label) }}</dt>
+                <dd class="hfl-detail-row__value hfl-detail-row__value--mono"><a v-if="orderHref" class="hfl-table-name-link" :href="orderHref(order.id, selected.id)" @click="openLinkedOrder($event, order.id, selected.id)">{{ order.id }}</a><template v-else>{{ order.id }}</template></dd>
+              </div>
+            </dl>
+          </section>
         </div>
-        <button type="button" class="btn icon-only" :aria-label="t('close')" autofocus @click="detailDialog?.close()">×</button>
-      </header>
-      <div v-if="selected" class="bc-order-drawer-content hfl-detail-drawer__body">
-        <dl class="billing-summary">
-          <div><dt>{{ t('subscriptionChangeType') }}</dt><dd>{{ t(selected.action) }}</dd></div>
-          <div><dt>{{ t('status') }}</dt><dd>{{ t(changeStatus[selected.status].label) }}</dd></div>
-          <div v-if="selected.before"><dt>{{ t('previousPlanLabel') }}</dt><dd>{{ choiceLabel(selected.before) }}</dd></div>
-          <div v-if="selected.after"><dt>{{ t('subscriptionTargetPlan') }}</dt><dd>{{ choiceLabel(selected.after) }}</dd></div>
-          <div v-if="selected.requested"><dt>{{ t('subscriptionRequestedAt') }}</dt><dd>{{ formatDate(selected.requested) }}</dd></div>
-          <div v-if="selected.expected"><dt>{{ t('expectedEffectiveDate') }}</dt><dd>{{ formatDate(selected.expected) }}</dd></div>
-          <div v-if="selected.applied"><dt>{{ t('subscriptionAppliedAt') }}</dt><dd>{{ formatDate(selected.applied) }}</dd></div>
-          <div v-if="selected.end"><dt>{{ t('periodEnd') }}</dt><dd>{{ formatDate(selected.end) }}</dd></div>
-          <div v-if="selected.changedOn && selected.status !== 'applied'"><dt>{{ t('subscriptionStatusChangedAt') }}</dt><dd>{{ formatDate(selected.changedOn) }}</dd></div>
-          <div v-if="selected.interruption"><dt>{{ t('subscriptionRenewalHistory') }}</dt><dd>{{ formatDate(selected.interruption.date) }} · {{ t(interruptionLabels[selected.interruption.reason]) }}</dd></div>
-          <div v-if="selected.interruption?.orderId && selected.interruption.orderId !== selected.orderId && orderHref"><dt>{{ t('subscriptionInterruptedOrder') }}</dt><dd><a class="btn link billing-order-link" :href="orderHref(selected.interruption.orderId, selected.id)" @click="openLinkedOrder($event, selected.interruption.orderId, selected.id)">{{ selected.interruption.orderId }}</a></dd></div>
-          <div v-if="selected.orderId && orderHref"><dt>{{ t('orderNumber') }}</dt><dd><a class="btn link billing-order-link" :href="orderHref(selected.orderId, selected.id)" @click="openLinkedOrder($event, selected.orderId, selected.id)">{{ selected.orderId }}</a></dd></div>
-        </dl>
       </div>
-    </dialog>
+    </LazyDrawerFrame>
   </section>
 </template>

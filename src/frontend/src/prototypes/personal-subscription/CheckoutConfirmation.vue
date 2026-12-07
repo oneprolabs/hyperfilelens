@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { ShieldCheck } from 'lucide-vue-next'
 import { ref } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { useI18n, type Composer } from 'vue-i18n'
 
-defineProps<{ autoRenew: boolean; renewalSchedule?: string; renewalSummaryId?: string }>()
+const props = defineProps<{ autoRenew: boolean; renewalSchedule?: string; renewalSummaryId?: string; composer?: Composer }>()
 const renewalAccepted = defineModel<boolean>({ required: true })
 const renewalCheckbox = ref<HTMLInputElement>()
 const renewalConsent = ref<HTMLLabelElement>()
-const { t } = useI18n()
+const globalComposer = useI18n({ useScope: 'global' })
+const t = (key: string) => (props.composer ?? globalComposer).t(key)
 let renewalAttention: Animation | undefined
 
 function focusRenewalConsent() {
@@ -43,7 +44,7 @@ defineExpose({ focusRenewalConsent })
       </div>
       <p v-else>{{ t('oneTimePayment') }}</p>
     </div>
-    <i18n-t keypath="checkoutLegalNotice" tag="p" class="bc-checkout-terms" scope="global">
+    <i18n-t keypath="checkoutLegalNotice" tag="p" class="bc-checkout-terms" scope="global" :i18n="composer">
       <template #terms>
         <a class="checkout-text-link" href="https://oneprocloud.com/eula" target="_blank" rel="noopener noreferrer">{{ t('checkoutTerms') }}</a>
       </template>

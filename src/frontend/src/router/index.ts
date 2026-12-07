@@ -1,4 +1,5 @@
 import { nextTick } from 'vue'
+import { accountRoutes } from '@ext/platform/personal-billing/contribution'
 import { createMemoryHistory, createRouter, createWebHistory } from 'vue-router'
 import { resolvePlatformOpsRoutes } from '../platform-ops/resolveRoutes'
 import { resolveTenantOpsRoutes } from '../ops/resolveRoutes'
@@ -217,6 +218,7 @@ export const router = createRouter({
           redirect: '/account/profile',
           children: [
             { path: 'profile', component: AccountProfilePage },
+            ...accountRoutes,
             ...(__HFL_EXTENSIONS_FRONTEND__ ? [{
               path: 'usage',
               component: lazyRoute(() => import('../pages/account/AccountUsage.vue')),

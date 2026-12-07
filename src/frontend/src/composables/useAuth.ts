@@ -47,6 +47,7 @@ export interface User {
     role: string
     authority_source?: 'installation_admin' | 'owner' | 'role' | 'support_readonly' | ''
     is_organization_member?: boolean
+    personal_billing_available?: boolean
     permissions?: string[]
     group_permissions?: string[]
     visible_features: string[]
@@ -479,7 +480,15 @@ function hasRequiredRouteRole(to: { meta: Record<string, unknown> }): boolean {
   return requiredRoles.includes(role)
 }
 
+export function canAccessPersonalBilling(user: User | null = currentUser.value): boolean {
+  const profile = user?.access_profile
+  return __HFL_EXTENSIONS_FRONTEND__ && !isImpersonating()
+    && profile?.organization_mode === 'personal' && profile.is_organization_member === true
+    && profile.personal_billing_available === true
+}
+
 function authenticatedRouteRedirect(to: { path: string; meta: Record<string, unknown>; query?: Record<string, unknown> }): string | undefined {
+  if (to.meta.personalBilling && !canAccessPersonalBilling()) return '/'
   const has = insightPermissionHints(currentUser.value?.access_profile)
   const insightRedirect = insightRouteRedirect(
     to.path, has, to.query,

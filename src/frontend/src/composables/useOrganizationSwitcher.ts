@@ -4,7 +4,7 @@ import { asList, unwrapApiPayload } from '../lib/parse'
 import { currentUser, getEffectiveOrgKey } from './useAuth'
 import { completeOrganizationSwitch } from '../lib/organizationSwitch'
 
-export type OrganizationOption = { id: number; key: string; name: string }
+export type OrganizationOption = { id: number; key: string; name: string; organization_mode?: 'personal' }
 const organizations = ref<OrganizationOption[]>([])
 const loading = ref(false)
 const switching = ref(false)

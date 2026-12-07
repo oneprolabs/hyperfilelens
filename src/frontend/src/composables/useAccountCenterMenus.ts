@@ -4,7 +4,7 @@ import { Bell, Gauge, User } from 'lucide-vue-next'
 import type { MenuItem } from '../components/ModulePage.vue'
 
 /** Personal Account section shared by Configuration and account pages. */
-export function useAccountCenterMenus() {
+export function useAccountCenterMenus(showResourceUsage: () => boolean = () => true) {
   const { t } = useI18n()
   return computed<MenuItem[]>(() => [
     {
@@ -16,7 +16,7 @@ export function useAccountCenterMenus() {
           pageTitle: t('account.pageProfileTitle'),
           icon: User,
         },
-        ...(__HFL_EXTENSIONS_FRONTEND__ ? [{
+        ...(__HFL_EXTENSIONS_FRONTEND__ && showResourceUsage() ? [{
           to: '/account/usage',
           label: t('accountUsage.title'),
           pageTitle: t('accountUsage.title'),

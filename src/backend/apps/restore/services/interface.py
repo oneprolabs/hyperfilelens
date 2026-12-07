@@ -923,6 +923,12 @@ def _create_restore_record(
     repository_ids = sorted(
         {int(directory["repository_id"]) for directory in directories}
     )
+    if purpose == RestoreRecord.Purpose.USER_DATA:
+        from common.extension_spi import get_quota_provider
+
+        check_user_restore = getattr(get_quota_provider(), "check_user_restore", None)
+        if callable(check_user_restore):
+            check_user_restore(organization_id, repository_ids)
     lock_repositories_for_workload(
         organization_id=organization_id,
         repository_ids=repository_ids,
