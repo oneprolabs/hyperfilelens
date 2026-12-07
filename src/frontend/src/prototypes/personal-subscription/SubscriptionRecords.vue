@@ -10,8 +10,8 @@ import BillingTable from './BillingTable.vue'
 import BillingStatus from './BillingStatus.vue'
 import { confirmedPayments, paymentTimestampLabel, subscriptionChangeAction, subscriptionChanges, subscriptionEffectiveStatus, subscriptionPlanSummary, subscriptionRecordListDate, type PaymentOrder, type SubscriptionChange } from './subscriptionRecords'
 
-const props = defineProps<{ kind: 'subscription-history' | 'payments'; account?: Account; orders?: readonly PaymentOrder[]; records?: readonly SubscriptionChange[]; composer?: Composer; paymentOrderHref?: (id: string) => string; recordId?: string; orderHref?: (id: string, recordId: string) => string; productTable?: boolean; loading?: boolean; failed?: boolean; pagination?: { page: number; pageSize: number; total?: number }; detailRecord?: SubscriptionChange; detailLoading?: boolean; detailFailure?: 'missing' | 'failed' }>()
-const emit = defineEmits<{ selectRecord: [id: string]; openOrder: [id: string, recordId: string]; openPaymentOrder: [id: string]; refresh: []; refreshDetail: []; page: [value: number]; pageSize: [value: number] }>()
+const props = defineProps<{ kind: 'subscription-history' | 'payments'; account?: Account; orders?: readonly PaymentOrder[]; records?: readonly SubscriptionChange[]; composer?: Composer; paymentOrderHref?: (id: string) => string; recordId?: string; orderHref?: (id: string, recordId: string) => string; productTable?: boolean; loading?: boolean; failed?: boolean; filtersApplied?: boolean; filterKey?: string; pagination?: { page: number; pageSize: number; total?: number }; detailRecord?: SubscriptionChange; detailLoading?: boolean; detailFailure?: 'missing' | 'failed' }>()
+const emit = defineEmits<{ selectRecord: [id: string]; openOrder: [id: string, recordId: string]; openPaymentOrder: [id: string]; refresh: []; refreshDetail: []; page: [value: number]; pageSize: [value: number]; clearFilters: [] }>()
 const fallbackComposer = useI18n()
 const { t, locale } = props.composer ?? fallbackComposer
 const payments = computed(() => props.pagination
@@ -94,19 +94,23 @@ function formatPaymentMethod(order: PaymentOrder) {
   <section :class="productTable ? 'billing-records hfl-list-shell hfl-list-shell--fill' : 'billing-history'" :aria-label="t(isPayments ? 'paymentHistory' : 'subscriptionHistory')">
     <BillingTable v-if="isPayments"
       :product-table="productTable" :label="t('paymentHistory')" :columns="paymentColumns" :column-label="t"
-      :loading="loading" resize-key="personal-billing.payments" :empty-label="t(failed ? 'billingRecordsLoadFailed' : 'noConfirmedPayments')"
-      :pagination="pagination" @page="emit('page', $event)" @page-size="emit('pageSize', $event)"
+      :loading="loading" resize-key="personal-billing.payments" :empty-label="t(failed ? 'billingRecordsLoadFailed' : filtersApplied ? 'noMatchingPayments' : 'noConfirmedPayments')"
+      :pagination="pagination" :reset-key="filterKey" @page="emit('page', $event)" @page-size="emit('pageSize', $event)"
       :column-widths="{ paymentTimestamp: 172, orderNumber: 245, planAndCycle: 135, paymentMethod: 140, amountPaid: 120 }"
       :rows="payments" :row-key="entry => entry.order.id"
     >
       <template v-if="productTable && $slots.toolbar" #toolbar><slot name="toolbar" /></template>
+      <template v-if="productTable && $slots.filters" #toolbar-actions><slot name="filters" /></template>
       <template v-if="productTable" #toolbar-utility>
         <ElButton class="hfl-refresh-button" :disabled="loading" :title="t('refreshBilling')" :aria-label="t('refreshBilling')" @click="emit('refresh')">
           <RefreshCw :size="16" :class="{ 'is-spinning': loading }" aria-hidden="true" />
         </ElButton>
       </template>
       <template #empty><p :class="{ 'billing-table-empty': !productTable }" role="status">{{ t('noConfirmedPayments') }}</p></template>
-      <template v-if="failed" #empty-action><ElButton link type="primary" @click="emit('refresh')">{{ t('refreshBilling') }}</ElButton></template>
+      <template v-if="failed || filtersApplied" #empty-action>
+        <ElButton v-if="failed" link type="primary" @click="emit('refresh')">{{ t('refreshBilling') }}</ElButton>
+        <ElButton v-else link type="primary" @click="emit('clearFilters')">{{ t('clearBillingFilters') }}</ElButton>
+      </template>
       <template #cell="{ column, row: { order, confirmedAt } }">
         <template v-if="column === 'paymentTimestamp'">
           <template v-if="confirmedAt">
@@ -123,18 +127,22 @@ function formatPaymentMethod(order: PaymentOrder) {
     </BillingTable>
     <BillingTable v-else
       :product-table="productTable" :label="t('subscriptionHistory')" :columns="changeColumns" :column-label="t"
-      :loading="loading" resize-key="personal-billing.history" :empty-label="t(failed ? 'subscriptionRecordsLoadFailed' : 'noSubscriptionChanges')"
-      :pagination="pagination" @page="emit('page', $event)" @page-size="emit('pageSize', $event)"
+      :loading="loading" resize-key="personal-billing.history" :empty-label="t(failed ? 'subscriptionRecordsLoadFailed' : filtersApplied ? 'noMatchingSubscriptionRecords' : 'noSubscriptionChanges')"
+      :pagination="pagination" :reset-key="filterKey" @page="emit('page', $event)" @page-size="emit('pageSize', $event)"
       :column-widths="{ subscriptionRecordEvent: 175, subscriptionRecordPlan: 220, subscriptionRecordStatus: 140, subscriptionRecordDate: 175 }"
       :rows="datedChanges" :row-key="entry => entry.change.id"
     >
+      <template v-if="productTable && $slots.filters" #toolbar-actions><slot name="filters" /></template>
       <template v-if="productTable" #toolbar-utility>
         <ElButton class="hfl-refresh-button" :disabled="loading" :title="t('refreshBilling')" :aria-label="t('refreshBilling')" @click="emit('refresh')">
           <RefreshCw :size="16" :class="{ 'is-spinning': loading }" aria-hidden="true" />
         </ElButton>
       </template>
       <template #empty><p :class="{ 'billing-table-empty': !productTable }" role="status">{{ t('noSubscriptionChanges') }}</p></template>
-      <template v-if="failed" #empty-action><ElButton link type="primary" @click="emit('refresh')">{{ t('retrySubscriptionRecords') }}</ElButton></template>
+      <template v-if="failed || filtersApplied" #empty-action>
+        <ElButton v-if="failed" link type="primary" @click="emit('refresh')">{{ t('retrySubscriptionRecords') }}</ElButton>
+        <ElButton v-else link type="primary" @click="emit('clearFilters')">{{ t('clearBillingFilters') }}</ElButton>
+      </template>
       <template #cell="{ column, row: { change, date } }">
         <button v-if="column === 'subscriptionRecordEvent'" type="button"
           :class="productTable ? 'hfl-table-name-link hfl-table-name-link--single' : 'btn link'" :data-subscription-record="change.id"

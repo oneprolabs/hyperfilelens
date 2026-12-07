@@ -34,8 +34,10 @@ const slots = defineSlots<{
 
 const page = ref(1)
 const pageSize = ref(30)
+const table = ref<{ setScrollTop: (top: number) => void }>()
 const tableRows = computed(() => props.pagination ? props.rows.slice() : props.rows.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 watch([pageSize, () => props.resetKey], () => { page.value = 1 })
+watch(() => props.resetKey, () => table.value?.setScrollTop(0), { flush: 'post' })
 watch(() => props.rows.length, total => { page.value = Math.min(page.value, Math.max(1, Math.ceil(total / pageSize.value))) })
 </script>
 
@@ -46,6 +48,7 @@ watch(() => props.rows.length, total => { page.value = Math.min(page.value, Math
     <template v-if="slots['toolbar-utility']" #toolbar-utility><slot name="toolbar-utility" /></template>
     <template #table="{ tableMaxHeight }">
       <ElTable
+        ref="table"
         v-table-column-resize="resizeKey"
         v-table-overflow-title
         v-table-header-scroll-sync

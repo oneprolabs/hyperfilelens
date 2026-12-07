@@ -26,6 +26,7 @@ const { composer, productTable } = defineProps<{
   searchField?: 'orderNumber' | 'description'
   pagination?: { page: number; pageSize: number; total?: number }
   searchApplied?: boolean
+  filterKey?: string
   failed?: boolean
 }>()
 const orderQuery = defineModel<string>('query', { required: true })
@@ -56,7 +57,7 @@ function handleSearchEnter(event: Event | KeyboardEvent) {
       :product-table="productTable" :label="t('ordersTab')" :columns="orderColumns" :column-label="t"
       :loading="loading" resize-key="personal-billing.orders" :empty-label="t(failed ? 'billingRecordsLoadFailed' : (searchApplied ?? Boolean(orderCount)) ? 'noMatchingBills' : 'noBills')"
       :pagination="pagination" @page="emit('page', $event)" @page-size="emit('pageSize', $event)"
-      :reset-key="JSON.stringify([searchField, orderQuery, typeFilter, statusFilter])"
+      :reset-key="filterKey ?? JSON.stringify([searchField, orderQuery, typeFilter, statusFilter])"
       :fixed-left-column="isPhone ? undefined : 'orderNumber'" fixed-right-column="action"
       :column-widths="{ orderNumber: 230, orderDate: 125, description: 210, amount: 140, status: 130, action: 156 }"
       :rows="filteredOrders" :row-key="order => order.id" :row-attributes="order => ({ 'data-bill-order': order.id })"
@@ -78,6 +79,7 @@ function handleSearchEnter(event: Event | KeyboardEvent) {
           </template>
           <template #prefix><Search :size="16" class="hfl-list-search__icon" aria-hidden="true" /></template>
         </ElInput>
+        <slot name="filters" />
       </template>
       <template v-if="productTable" #toolbar-utility>
         <ElButton class="hfl-refresh-button" :disabled="loading" :title="t('refreshBilling')" :aria-label="t('refreshBilling')" @click="emit('refresh')">

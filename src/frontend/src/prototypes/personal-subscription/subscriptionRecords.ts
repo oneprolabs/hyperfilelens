@@ -30,7 +30,8 @@ export type SubscriptionChange = {
 
 const subscriptionChangeActions = new Set([
   'purchase', 'upgrade', 'renewal', 'subscriptionPlanChange', 'subscriptionEnded', 'subscriptionSwitchToFree', 'subscriptionEntitlementRestored',
-  'subscriptionChangeRenewalOn', 'subscriptionChangeRenewalOff',
+  'subscriptionChangeRenewalOn', 'subscriptionChangeRenewalOff', 'subscriptionPlanUpgrade', 'subscriptionPlanDowngrade',
+  'subscriptionCycleChanged', 'subscriptionScheduleCreated', 'subscriptionScheduleCancelled',
 ])
 
 export function subscriptionChangeAction(change: SubscriptionChange) {
@@ -53,7 +54,8 @@ export function subscriptionEffectiveStatus(change: SubscriptionChange) {
   }
   if (change.status !== 'applied' || subscriptionChangeAction(change) === 'subscriptionEnded') return
   if (change.applied) return { label: 'subscriptionStatusEffectiveAt', value: change.applied } as const
-  if (change.action === 'subscriptionChangeApplied' || change.action === 'subscriptionEntitlementRestored') {
+  if (['subscriptionChangeApplied', 'subscriptionEntitlementRestored', 'subscriptionPlanChange', 'subscriptionPlanUpgrade',
+    'subscriptionPlanDowngrade', 'subscriptionCycleChanged'].includes(change.action)) {
     return { label: 'subscriptionAppliedAtUnavailable' } as const
   }
 }
