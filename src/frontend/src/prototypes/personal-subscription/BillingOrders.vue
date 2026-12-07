@@ -118,7 +118,7 @@ function handleSearchEnter(event: Event | KeyboardEvent) {
         </template>
         <div v-else-if="productTable" class="flex items-center gap-3">
           <button v-if="orderAction(order)" type="button" class="hfl-table-name-link" data-progress-trigger @click="emit('action', order)">{{ t(orderAction(order)!) }}</button>
-          <span v-else class="text-[var(--el-text-color-secondary)]">—</span>
+          <span v-else class="hfl-empty-mark">—</span>
         </div>
         <div v-else class="billing-record-actions">
           <button v-if="orderAction(order)" type="button" class="btn link" data-progress-trigger @click="emit('action', order)">{{ t(orderAction(order)!) }}</button>

@@ -43,16 +43,17 @@ const websiteHome = computed(() => {
 const storageKey = 'hfl-personal-subscription-preview-v6'
 const websiteAccountKey = 'hfl-personal-subscription-website-account-v6'
 const organizationContextKey = 'hfl-personal-subscription-organization-context'
-const profiles = ['personalA', 'organizationMember'] as const
+type PreviewProfile = 'personalA' | 'organizationMember'
 const membershipScenes = ['personalOnlyMember', 'multiOrgMember', 'otherOrgOnlyMember', 'multiOrgAdmin'] as const
 type MembershipScene = typeof membershipScenes[number]
-function restoreOrganizationContext(): { scene: MembershipScene; profile: typeof profiles[number] } {
+function restoreOrganizationContext(): { scene: MembershipScene; profile: PreviewProfile } {
+  const fallback = { scene: 'personalOnlyMember', profile: 'personalA' } as const
   try {
     const saved = JSON.parse(sessionStorage.getItem(organizationContextKey) ?? 'null')
     if (saved?.scene === 'otherOrgOnlyMember') return { scene: saved.scene, profile: 'organizationMember' }
     if (saved?.scene === 'multiOrgMember' || saved?.scene === 'multiOrgAdmin') return { scene: saved.scene, profile: saved.profile === 'organizationMember' ? 'organizationMember' : 'personalA' }
-  } catch { }
-  return { scene: 'personalOnlyMember', profile: 'personalA' }
+  } catch { return fallback }
+  return fallback
 }
 type PreviewAccount = Account & { loadedScenario?: typeof scenarios[number] }
 type WebsiteAccount = { profile: 'personalA'; account: PreviewAccount }
@@ -61,7 +62,7 @@ function restoreWebsiteAccount(): WebsiteAccount | null {
     const stored = sessionStorage.getItem(websiteAccountKey)
     const saved = stored ? JSON.parse(stored) as { profile: string; account: PreviewAccount } : null
     if ((saved?.profile === 'personalA' || saved?.profile === 'personalB') && Array.isArray(saved.account?.orders)) return { profile: 'personalA', account: saved.account }
-  } catch { }
+  } catch { return null }
   return null
 }
 const websiteAccount = ref(restoreWebsiteAccount())
@@ -101,7 +102,7 @@ const organizationSource = {
   },
 }
 watch([membershipScene, profile], ([scene, activeProfile]) => {
-  try { sessionStorage.setItem(organizationContextKey, JSON.stringify({ scene, profile: activeProfile })) } catch { }
+  try { sessionStorage.setItem(organizationContextKey, JSON.stringify({ scene, profile: activeProfile })) } catch { return }
 })
 const websiteSignIn = ref(false)
 const websitePricing = computed(() => `${websiteHome.value}#personal-plans`)
@@ -130,7 +131,7 @@ watch(websiteAccount, value => {
   try {
     if (value) sessionStorage.setItem(websiteAccountKey, JSON.stringify(value))
     else sessionStorage.removeItem(websiteAccountKey)
-  } catch { }
+  } catch { return }
 }, { deep: true })
 watch(accounts, value => {
   try { localStorage.setItem(storageKey, JSON.stringify(value)) } catch { /* Local persistence is optional. */ }
@@ -179,7 +180,7 @@ type View = 'overview' | 'home' | 'usage' | 'restore' | 'plans' | 'subscription-
 type ProgressSource = 'bill' | 'banner'
 type ProgressReturn = {
   source: ProgressSource
-  profile: typeof profiles[number]
+  profile: PreviewProfile
   orderId: string
   offset: number
   typeFilter: string
@@ -530,11 +531,12 @@ const replacementExpiredNotice = ref(false)
 watch(checkoutDraft, () => { replacementExpiredNotice.value = false })
 const currentOrder = computed(() => checkoutDraft.value ?? account.value.orders.find(order => order.id === route.value.id))
 const unpaidCheckout = computed(() => {
-  if (view.value !== 'checkout' || inFlight.value) return
+  if (view.value !== 'checkout' || inFlight.value) return undefined
   const quote = checkoutDraft.value
   if (quote) return existingCheckoutOrder(account.value, quote, Date.now())
   const order = currentOrder.value
   if (order?.id && ['pending', 'failed'].includes(order.status)) return { order, matches: true }
+  return undefined
 })
 const replacementOrder = computed(() => account.value.orders.find(order => order.id === replacementOrderId.value))
 const replacedByOrder = computed(() => {
@@ -692,6 +694,7 @@ const orderPayment = computed(() => {
     case 'billPaymentUnconfirmed': return { amountLabel: null, status: 'billPaymentUnconfirmed', tone: 'info' }
     case 'billNotCharged': return { amountLabel: null, status: 'billNotCharged', tone: 'neutral' }
   }
+  return null
 })
 const paymentResultTitle = computed(() => {
   const order = currentOrder.value
@@ -1066,7 +1069,7 @@ async function payHostedDemo(order: Order, method: PaymentMethod) {
   }
 }
 
-function switchProfile(value: typeof profiles[number]) {
+function switchProfile(value: PreviewProfile) {
   if (value === profile.value) return
   subscriptionFeedback.value = ''
   cancelledBillId.value = ''

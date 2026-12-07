@@ -73,7 +73,7 @@ export function useAppPrimaryNav() {
     }
 
     if (to === '/node') {
-      if (route.meta.personalBilling) return true
+      if (route.meta?.personalBilling) return true
       if (pathMatchesPrefix(path, '/account/profile') || pathMatchesPrefix(path, '/account/notifications')) return true
       if (protectionRoutePrefixes.some((prefix) => pathMatchesPrefix(path, prefix))) return false
       if (insightRoutePrefixes.some((prefix) => pathMatchesPrefix(path, prefix))) return false

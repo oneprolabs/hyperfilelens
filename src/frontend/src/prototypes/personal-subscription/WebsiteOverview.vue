@@ -26,17 +26,19 @@ const tokenUsageHint = computed(() => {
   if (props.account.usageStatus === 'syncing') return 'demoUsageSyncing'
   if (availableTokens.value === null) return 'demoUsageUnknown'
   if (props.account.usageStatus === 'partial') return 'demoUsagePartial'
+  return undefined
 })
 const subscriptionStatus = computed(() => props.account.subscription?.status)
 const pendingOrder = computed(() => props.account.orders.find(order => order.status === 'pending'))
 const isPreviousPlan = computed(() => subscriptionStatus.value !== undefined && subscriptionStatus.value !== 'active')
 const quotaWarning = computed(() => {
-  if (isPreviousPlan.value) return
+  if (isPreviousPlan.value) return undefined
   const storage = props.account.storage >= props.plan.storage * 0.9
   const tokens = props.account.usageStatus === 'complete' && availableTokens.value !== null && availableTokens.value >= props.plan.tokens * 0.9
   if (storage && tokens) return 'overviewBothQuotasWarning'
   if (storage) return 'overviewStorageWarning'
   if (tokens) return 'overviewTokensWarning'
+  return undefined
 })
 
 const emptySources = { total: 0, available: 0, unavailable: 0 }

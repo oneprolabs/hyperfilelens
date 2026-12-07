@@ -147,7 +147,7 @@ function formatPaymentMethod(order: PaymentOrder) {
             <time :datetime="date.value">{{ formatDate(date.value) }}</time>
             <div :class="productTable ? 'billing-record-secondary' : 'billing-record-hint'">{{ t(date.label) }}</div>
           </template>
-          <span v-else>—</span>
+          <span v-else class="hfl-empty-mark">—</span>
         </template>
       </template>
     </BillingTable>
