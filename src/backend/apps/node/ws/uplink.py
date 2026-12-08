@@ -36,6 +36,7 @@ from apps.node.services.internal.node_registry import record_node_available
 from apps.node.services.internal.cache_management import (
     CAPABILITY as CACHE_MANAGEMENT_CAPABILITY,
     GIB_POLICY_CAPABILITY,
+    merge_cache_report,
 )
 from apps.node.ws.wire import ParsedUplink, WireType
 from apps.source.services.internal.agent_host_sync import sync_agent_source_host_by_id
@@ -395,6 +396,10 @@ def _merge_heartbeat_inventory_updates(
         state.inventory,
     ):
         updates["network_inventory"] = state.inventory
+    if isinstance(inv_only.get("cache_status"), dict):
+        inv_only["cache_status"] = merge_cache_report(
+            stored_inventory.get("cache_status"), inv_only["cache_status"]
+        )
     if inv_only:
         metadata["inventory"] = {
             **dict(metadata.get("inventory") or {}),

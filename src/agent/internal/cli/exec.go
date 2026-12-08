@@ -38,7 +38,7 @@ func (s cliSink) OnProgress(_ context.Context, progress map[string]any) error {
 
 func runEngineCommand(ctx context.Context, store *config.Store, kind string, payload map[string]any, asJSON, quiet bool) error {
 	cfg := store.Current()
-	dataRoot, logDir, _, err := app.ResolveLayout(cfg)
+	dataRoot, logDir, err := app.ResolveLayout(cfg)
 	if err != nil {
 		return err
 	}

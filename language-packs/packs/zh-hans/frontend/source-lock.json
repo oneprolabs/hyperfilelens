@@ -10414,5 +10414,11 @@
   "managedStorage.readiness.sourceFailed": "6edd34014a05141a28fb1586393e734cb52f95eecde1ae4baa83a91a03e400e9",
   "managedStorage.readiness.sourceMissing": "18bc47eb454522ec18af0eb14ae73bdd43fd911069abce1a27bf738279060324",
   "managedStorage.readiness.sourceUnavailable": "c3baaeb95b700a1c9203bbd3bf8f4fbd1ea52069d629f96d8e88f4a3f7da7b87",
-  "managedStorage.readiness.sourceLoadFailed": "42da57f0030ef30bdc72561c868f6f4bf9518b0cca0a761107f04b220000a4db"
+  "managedStorage.readiness.sourceLoadFailed": "42da57f0030ef30bdc72561c868f6f4bf9518b0cca0a761107f04b220000a4db",
+  "nodeCache.readiness.ready": "9e798844d98ecbea43f016eaa7f88199edd7644997ecd02d0bcde17ef5d7ddc8",
+  "nodeCache.readiness.preparing": "e54bfa03babb07fc7c1f1f69e18a67e0ad119f3a9870b6c0e8c97656965c6a05",
+  "nodeCache.readiness.unavailable": "7eedab6546865c3852a41da1d44a9a4afbdb25f68c30ec871f0e41507d2d5fee",
+  "nodeCache.readiness.help": "e12429e265187f640540d5d5196817c8f5a59ad445412909975e6cdcc18eb3d2",
+  "ops.task.failureDetails.cache.unavailableTitle": "d4519a0bd0283493b94e1bab0d02df2bc0277cfbdcafbe4d6996e248d032d722",
+  "ops.task.failureDetails.cache.unavailableDescription": "afe31da602f1aecf6b776fad2c0cecec7dfebf913973dba7eca88727d86183f7"
 }

@@ -2365,7 +2365,7 @@ def classify_kopia_execution_failure(
             "Review Resource Usage or contact your administrator before retrying. "
             "Restore and cleanup remain available.",
         )
-    if result.get("error_code") in {"CACHE_SPACE_INSUFFICIENT", "CACHE_SPACE_CHECK_FAILED"}:
+    if result.get("error_code") in {"CACHE_SPACE_INSUFFICIENT", "CACHE_SPACE_CHECK_FAILED", "CACHE_UNAVAILABLE"}:
         return result["error_code"], str(last_error or "Cache space check failed; free space or check the cache mount, then start a new backup.")[:2000]
     message = extract_kopia_failure_message(result, last_error=last_error)
     if not message:

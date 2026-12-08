@@ -2265,6 +2265,7 @@ export const en = {
     drawerPerfLead: 'Limit backup network, CPU, memory, and logging for this agent. Changes apply when you click Save Changes.',
   },
   nodeCache: {
+    readiness: {"ready": "Cache available", "preparing": "Cache preparing", "unavailable": "Cache unavailable", "help": "The Agent/Proxy remains online. Backups requiring this cache cannot run until access is restored. The configured path has not been changed."},
     "title": "Cache Management",
     "legacy": "This node uses legacy fixed-size caching. Existing cache settings remain available below.",
     "unknown": "Cache capability has not been confirmed. Existing settings are preserved.",
@@ -5225,6 +5226,8 @@ export const en = {
           "insufficientTitle": "Insufficient free space on the cache disk",
           "insufficientDescription": "Backup did not start because available space on the cache disk is below the configured blocking threshold. This is not a backup repository capacity error.",
           "checkFailedTitle": "Unable to check free space on the cache disk",
+          "unavailableTitle": "Configured cache directory is unavailable",
+          "unavailableDescription": "This task could not use the configured cache. Cache failures do not stop the Agent/Proxy. Reason: {reason}",
           "checkFailedDescription": "Backup did not start because available space could not be determined for the executing account. This does not mean the disk is full.",
           "directory": "Cache directory",
           "available": "Available disk space",

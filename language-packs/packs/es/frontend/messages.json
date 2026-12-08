@@ -7572,7 +7572,9 @@
           "checkMount": "En el host de origen o proxy que ejecuta la tarea, confirme que el disco de caché esté montado y que se pueda acceder al directorio de caché.",
           "checkPermissions": "Compruebe que la cuenta del servicio Agent o proxy pueda acceder al directorio de caché y consultar el espacio disponible en su sistema de archivos.",
           "retryCheck": "Tras restablecer el acceso, inicie una nueva copia de seguridad para repetir la comprobación. Una lectura desconocida no equivale a cero espacio libre.",
-          "lowerBlocking": "Tras evaluar las necesidades de espacio en disco, también puede reducir y guardar el Umbral de bloqueo de copias de seguridad en Gestión de caché del host de origen o proxy que ejecuta la tarea. Reducirlo no libera espacio; reserve suficiente espacio para el crecimiento de la caché y otras cargas de trabajo."
+          "lowerBlocking": "Tras evaluar las necesidades de espacio en disco, también puede reducir y guardar el Umbral de bloqueo de copias de seguridad en Gestión de caché del host de origen o proxy que ejecuta la tarea. Reducirlo no libera espacio; reserve suficiente espacio para el crecimiento de la caché y otras cargas de trabajo.",
+          "unavailableTitle": "El directorio de caché configurado no está disponible",
+          "unavailableDescription": "Esta tarea no pudo usar la caché configurada. Los fallos de caché no detienen el Agent/Proxy. Motivo: {reason}"
         }
       },
       "resourceValue": {
@@ -10995,7 +10997,13 @@
     "relocationFailedHelp": "No se completó el cambio del directorio de caché. Se conservó el directorio original. Resuelva la causa indicada antes de reintentarlo.",
     "relocationProgressHelp": "Se está cambiando el directorio de caché de forma segura. Espere a que finalice la operación.",
     "relocationSource": "Directorio de caché original",
-    "destinationValidationFailed": "Error al validar el directorio de destino"
+    "destinationValidationFailed": "Error al validar el directorio de destino",
+    "readiness": {
+      "ready": "Caché disponible",
+      "preparing": "Preparando la caché",
+      "unavailable": "Caché no disponible",
+      "help": "El Agent/Proxy sigue en línea. Las copias que requieren esta caché no pueden ejecutarse hasta recuperar el acceso. La ruta configurada no se ha cambiado."
+    }
   },
   "impersonation": {
     "action": "Suplantar",

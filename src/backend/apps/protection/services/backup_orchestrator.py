@@ -225,7 +225,7 @@ def _node_task_error_code(node_task: NodeTask) -> tuple[str, str]:
             return bt.classify_kopia_execution_failure(result, last_error=last_error)
         if structured_error == "USER_BACKUP_STORAGE_LIMIT_REACHED":
             return bt.classify_kopia_execution_failure(result, last_error=last_error)
-        if structured_error in {"CACHE_SPACE_INSUFFICIENT", "CACHE_SPACE_CHECK_FAILED"}:
+        if structured_error in {"CACHE_SPACE_INSUFFICIENT", "CACHE_SPACE_CHECK_FAILED", "CACHE_UNAVAILABLE"}:
             return structured_error, last_error or "Cache filesystem check failed. Free space or check the mount and account permissions, then start a new backup."
         repository_server_code = repository_server_diagnostic_code(result, last_error)
         if repository_server_code:
@@ -761,6 +761,7 @@ def _mark_policy_prepare_failed(
             "AGENT_PATH_FORBIDDEN",
             "CACHE_SPACE_INSUFFICIENT",
             "CACHE_SPACE_CHECK_FAILED",
+            "CACHE_UNAVAILABLE",
             "BACKUP_TARGET_STORAGE_FULL",
             "POLICY_APPLY_FAILED",
             "BACKUP_PROTECTION_POLICY_MISSING",
@@ -839,7 +840,7 @@ def _ensure_directory_policy_prepared(
     if latest is not None:
         latest_code, _ = _node_task_error_code(latest)
         if len(attempts) >= max_attempts or latest_code in {
-            "AGENT_UPGRADE_REQUIRED", "CACHE_SPACE_INSUFFICIENT", "CACHE_SPACE_CHECK_FAILED",
+            "AGENT_UPGRADE_REQUIRED", "CACHE_SPACE_INSUFFICIENT", "CACHE_SPACE_CHECK_FAILED", "CACHE_UNAVAILABLE",
         }:
             _clear_policy_retry_schedule(
                 task=task,
@@ -2173,8 +2174,14 @@ def _finalize_backup_task(
                     if isinstance(primary_node_task.result, dict)
                     else {}
                 )
+                if error_code == "CACHE_UNAVAILABLE":
+                    task_result["terminal_failure"].update({
+                        key: primary_result[key]
+                        for key in ("cache_root", "cache_readiness")
+                        if key in primary_result
+                    })
                 cache_check = primary_result.get("cache_space_check")
-                if isinstance(cache_check, dict) and error_code in {"CACHE_SPACE_INSUFFICIENT", "CACHE_SPACE_CHECK_FAILED"}:
+                if isinstance(cache_check, dict) and error_code in {"CACHE_SPACE_INSUFFICIENT", "CACHE_SPACE_CHECK_FAILED", "CACHE_UNAVAILABLE"}:
                     import hashlib
                     cache_root = str(cache_check.get("cache_root") or "")
                     task_result["terminal_failure"].update({

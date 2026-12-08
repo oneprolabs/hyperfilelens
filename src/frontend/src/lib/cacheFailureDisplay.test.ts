@@ -39,3 +39,13 @@ describe('cacheFailureDetails', () => {
     expect(cacheFailureDetails(value)).toBeNull()
   })
 })
+
+
+it('preserves configured-cache errors without inventing free-space measurements', () => {
+  const detail = cacheFailureDetails({ error_code: 'CACHE_UNAVAILABLE',
+    error_message: 'CACHE_UNAVAILABLE: configured cache cannot be used',
+    cache_root: '/configured/cache', cache_readiness: { state: 'unavailable', error: 'permission denied' },
+  })
+  expect(detail).toMatchObject({ code: 'CACHE_UNAVAILABLE', path: '/configured/cache', reason: 'permission denied' })
+  expect(detail?.available).toBeUndefined()
+})

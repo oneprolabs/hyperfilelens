@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"hyperfilelens/agent/internal/infra/kopialayout"
 	"hyperfilelens/agent/internal/model"
@@ -88,6 +89,9 @@ func (e *Engine) cacheVerifier(ctx context.Context) func(string) error {
 }
 func (e *Engine) runCacheManagement(ctx context.Context, cmd Command, p Payload, sink ExecutionSink) Result {
 	root := agentDataDir(e.current())
+	if cmd.Kind == "cache.status" && kopialayout.RequireReady(root) != nil {
+		return Result{Status: "success", Result: e.cacheStatus(ctx, false)}
+	}
 	supported, probeErr := e.cacheManagementSupport(ctx)
 	if probeErr != nil {
 		return Result{Status: "failed", Error: probeErr.Error()}
@@ -105,8 +109,10 @@ func (e *Engine) runCacheManagement(ctx context.Context, cmd Command, p Payload,
 			return Result{Status: "failed", Error: err.Error()}
 		}
 		defer release()
-		if err := e.applyCachePayload(ctx, p); err != nil {
-			return Result{Status: "failed", Error: err.Error()}
+		if cmd.Kind != "cache.status" {
+			if err := e.applyCachePayload(ctx, p); err != nil {
+				return Result{Status: "failed", Error: err.Error()}
+			}
 		}
 	}
 	var data map[string]any
@@ -118,7 +124,7 @@ func (e *Engine) runCacheManagement(ctx context.Context, cmd Command, p Payload,
 			data = e.cacheStatus(ctx, true)
 		}
 	case "cache.status":
-		data = e.cacheStatus(ctx, true)
+		data = e.cacheStatus(ctx, kopialayout.RequireReady(root) == nil)
 	case "cache.relocation.validate":
 		parent, _ := p.Extra["parent"].(string)
 		var validation kopialayout.Validation
@@ -149,18 +155,28 @@ func (e *Engine) runCacheManagement(ctx context.Context, cmd Command, p Payload,
 	}
 	return Result{Status: "success", Result: data}
 }
+func reportedCacheRoot(root string) string {
+	active, err := kopialayout.ReadActiveRoot(root)
+	if err != nil {
+		return ""
+	}
+	return active.Path
+}
+
 func (e *Engine) cacheStatus(ctx context.Context, usage bool) map[string]any {
 	root := agentDataDir(e.current())
 	policy, err := kopialayout.ReadPolicy(root)
-	data := map[string]any{"policy": policy, "application_state": "applied", "mode": "demand_driven", "active_cache_root": kopialayout.ActiveCacheRoot(root), "relocation": kopialayout.RelocationStatus(root)}
+	data := map[string]any{"policy": policy, "application_state": "applied", "mode": "demand_driven", "active_cache_root": reportedCacheRoot(root), "relocation": kopialayout.RelocationStatus(root)}
 	if _, activeErr := kopialayout.ReadActiveRoot(root); activeErr != nil {
-		data["application_state"] = "failed"
 		data["active_cache_root"] = ""
-		data["error"] = "Active cache filesystem is unavailable."
+		data["readiness"] = kopialayout.Readiness{State: "unavailable", Error: activeErr.Error()}
 	}
 	if err != nil {
 		data["application_state"] = "failed"
 		data["error"] = "Cache policy could not be read."
+	}
+	if readiness, managed := kopialayout.CurrentReadiness(root); managed {
+		data["readiness"] = readiness
 	}
 	if usage {
 		data["usage"] = kopialayout.CacheUsage(ctx, root)
@@ -173,6 +189,20 @@ func (e *Engine) cacheStatus(ctx context.Context, usage bool) map[string]any {
 	}
 	return data
 }
+
+// cacheUnavailable preserves the local cause as task evidence. It deliberately
+// does not fabricate a free-space reading or silently select a different path.
+func (e *Engine) cacheUnavailable(err error) Result {
+	root := agentDataDir(e.current())
+	active, _ := kopialayout.ReadActiveRoot(root)
+	state := kopialayout.Readiness{State: "unavailable", Path: active.Path, Error: err.Error(), CheckedAt: time.Now().UTC()}
+	return Result{
+		Status: "failed",
+		Error:  fmt.Sprintf("CACHE_UNAVAILABLE: configured cache %q cannot be used: %v; restore access to this configured path and retry the task", active.Path, err),
+		Result: map[string]any{"error_code": "CACHE_UNAVAILABLE", "cache_root": active.Path, "cache_readiness": state},
+	}
+}
+
 func backupCacheUse(kind string, p Payload) bool {
 	return kind == "backup" || kind == "backup.snapshot.create" || p.Extra["cache_use_context"] == "backup"
 }
@@ -222,6 +252,9 @@ func CacheInventory(ctx context.Context, root, bin string) (map[string]any, bool
 		probeErr = err
 	}
 	if !supported && !applied && policyErr == nil {
+		if readiness, managed := kopialayout.CurrentReadiness(root); managed {
+			return map[string]any{"readiness": readiness, "active_cache_root": readiness.Path}, false
+		}
 		return nil, false
 	}
 	state := "applied"
@@ -231,13 +264,13 @@ func CacheInventory(ctx context.Context, root, bin string) (map[string]any, bool
 	if policyErr != nil || probeErr != nil || !supported {
 		state = "failed"
 	}
-	if _, activeErr := kopialayout.ReadActiveRoot(root); activeErr != nil {
-		state = "failed"
-	}
-	data := map[string]any{"policy": policy, "application_state": state, "mode": "demand_driven", "active_cache_root": kopialayout.ActiveCacheRoot(root), "relocation": kopialayout.RelocationStatus(root)}
+	data := map[string]any{"policy": policy, "application_state": state, "mode": "demand_driven", "active_cache_root": reportedCacheRoot(root), "relocation": kopialayout.RelocationStatus(root)}
 	if policyErr != nil {
 		// Invalid bytes are not an authoritative new policy for the server.
 		data["policy"] = nil
+	}
+	if readiness, managed := kopialayout.CurrentReadiness(root); managed {
+		data["readiness"] = readiness
 	}
 	return data, supported
 }

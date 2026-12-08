@@ -52,6 +52,8 @@ type Agent struct {
 	lifecycleRepairMu     sync.Mutex
 	lifecycleRepairActive bool
 
+	cachePreparation *kopialayout.Preparation
+
 	idleLogged bool
 }
 
@@ -80,7 +82,7 @@ func (a *Agent) Startup(ctx context.Context) error {
 	}
 	engine.CleanupStaleSnapshotDownloadArtifacts()
 
-	dataRoot, logDir, _, err := ResolveLayout(cfg)
+	dataRoot, logDir, err := ResolveLayout(cfg)
 	if err != nil {
 		return startupError("HFL-STARTUP-001", "resolve Agent layout", err)
 	}
@@ -91,21 +93,39 @@ func (a *Agent) Startup(ctx context.Context) error {
 	a.db = db
 	slog.Info("task database ready", "path", db.Path())
 
-	slog.Info("agent startup phase", "phase", "cache_layout_migration")
-	if err := kopialayout.Migrate(ctx, dataRoot, logDir, database.NewRepoRepo(db).RelocateConfigPaths); err != nil {
-		var incomplete *kopialayout.IncompleteError
-		if !errors.As(err, &incomplete) {
-			_ = db.Close()
-			a.db = nil
-			return startupError("HFL-STARTUP-003", "cache layout migration", err)
+	// Cache recovery must not prevent the control plane from coming online.
+	// A single bounded background preparation loop owns migration/recovery;
+	// cache-dependent tasks remain gated until it completes successfully.
+	initialized := false
+	a.cachePreparation = kopialayout.StartPreparation(ctx, dataRoot, func(checkCtx context.Context) (string, error) {
+		if initialized {
+			// Normal readiness probes share admission with tasks, so relocation
+			// cannot retire the directory while a probe recreates or writes it.
+			release, err := kopialayout.AcquireUsage(checkCtx, dataRoot)
+			if err != nil {
+				return "", err
+			}
+			defer release()
 		}
-		slog.Warn("cache layout migration incomplete; cache is not safe to discard", "retained_entries", incomplete.Count)
-	}
-	if err := engine.RecoverCacheRelocation(ctx, dataRoot, logDir); err != nil {
-		_ = db.Close()
-		return fmt.Errorf("recover cache relocation: %w", err)
-	}
-	slog.Info("agent startup phase completed", "phase", "cache_layout_migration")
+		active, err := kopialayout.CheckWritableRoot(checkCtx, dataRoot)
+		if err != nil {
+			return active.Path, err
+		}
+		if !initialized {
+			if err := kopialayout.Migrate(checkCtx, dataRoot, logDir, database.NewRepoRepo(db).RelocateConfigPaths); err != nil {
+				var incomplete *kopialayout.IncompleteError
+				if !errors.As(err, &incomplete) {
+					return active.Path, fmt.Errorf("prepare cache layout: %w", err)
+				}
+				slog.Warn("cache layout migration incomplete; cache is not safe to discard", "retained_entries", incomplete.Count)
+			}
+			if err := engine.RecoverCacheRelocation(checkCtx, dataRoot, logDir); err != nil {
+				return active.Path, fmt.Errorf("recover cache relocation: %w", err)
+			}
+			initialized = true
+		}
+		return active.Path, nil
+	})
 	repo := database.NewTaskRepo(db)
 	pathSizeConcurrency := 1
 	if cfg.Role == model.RoleProxy || cfg.Role == model.RoleGateway {
@@ -293,6 +313,9 @@ func (a *Agent) heartbeatPayload() map[string]any {
 	// so a reconnect inventory can be delayed or lost without this recovery
 	// path.
 	payload["capabilities"] = remote.SupportedCapabilities()
+	if a.cachePreparation != nil {
+		payload["cache_status"] = map[string]any{"readiness": a.cachePreparation.Snapshot()}
+	}
 	if len(a.monitorMetrics) > 0 {
 		payload["metrics"] = a.monitorMetrics
 	}
@@ -550,6 +573,9 @@ func (a *Agent) repairRunning(ctx context.Context) ([]model.Task, error) {
 // Shutdown stops active tasks and releases resources.
 func (a *Agent) Shutdown(ctx context.Context) {
 	_ = ctx
+	if a.cachePreparation != nil {
+		a.cachePreparation.Stop()
+	}
 	for _, task := range a.tracker.Active() {
 		_ = a.tracker.Cancel(ctx, task.ID)
 	}

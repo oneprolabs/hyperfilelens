@@ -1,7 +1,7 @@
 import type { ComposerTranslation } from 'vue-i18n'
 
 type Data = Record<string, unknown>
-const codes = new Set(['CACHE_SPACE_INSUFFICIENT', 'CACHE_SPACE_CHECK_FAILED'])
+const codes = new Set(['CACHE_SPACE_INSUFFICIENT', 'CACHE_SPACE_CHECK_FAILED', 'CACHE_UNAVAILABLE'])
 const key = 'ops.task.failureDetails.cache'
 
 function record(value: unknown): Data {
@@ -19,6 +19,7 @@ type CacheFailure = {
   blocking: number | undefined
   warning: number | undefined
   raw: string
+  reason: string
 }
 
 /** Prefer task/event facts; parse the older Agent message only for missing facts. */
@@ -32,7 +33,7 @@ export function cacheFailureDetails(value: unknown): CacheFailure | null {
   for (const source of sources) {
     const message = String(source.error_message || source.message || source.summary || '').trim()
     const explicit = String(source.error_code || source.reason_code || '')
-    const code = codes.has(explicit) ? explicit : message.match(/^(?:\[(CACHE_SPACE_(?:INSUFFICIENT|CHECK_FAILED))\]\s*)?(CACHE_SPACE_(?:INSUFFICIENT|CHECK_FAILED)):/)?.[2]
+    const code = codes.has(explicit) ? explicit : message.match(/^(?:\[(CACHE_(?:SPACE_(?:INSUFFICIENT|CHECK_FAILED)|UNAVAILABLE))\]\s*)?(CACHE_(?:SPACE_(?:INSUFFICIENT|CHECK_FAILED)|UNAVAILABLE)):/)?.[2]
     if (!code) continue
     const raw = message || String(input.error_message || '')
     const check = sources.map(item => record(item.cache_space_check)).find(item => Object.keys(item).length) || {}
@@ -41,9 +42,10 @@ export function cacheFailureDetails(value: unknown): CacheFailure | null {
     const legacyPath = raw.match(/(?:cache|cache space for) "([\s\S]*?)"/)?.[1]
     return {
       code,
+      reason: String(sources.map(item => record(item.cache_readiness).error).find(Boolean) || raw),
       path: String(check.cache_root || terminal.cache_root || source.cache_root || legacy?.[1] || legacyPath || ''),
       // A failed query is unknown, even if an older payload serializes zero.
-      available: code === 'CACHE_SPACE_CHECK_FAILED' ? undefined : bytes(check.available_bytes) ?? bytes(legacy ? Number(legacy[2]) : undefined),
+      available: code !== 'CACHE_SPACE_INSUFFICIENT' ? undefined : bytes(check.available_bytes) ?? bytes(legacy ? Number(legacy[2]) : undefined),
       blocking: bytes(policy.blocking_bytes) ?? bytes(legacy ? Number(legacy[3]) : undefined),
       warning: bytes(policy.warning_bytes) ?? bytes(legacy ? Number(legacy[4]) : undefined),
       raw,
@@ -61,6 +63,7 @@ export function cacheFailurePresentation(value: unknown, t: ComposerTranslation)
   const detail = cacheFailureDetails(value)
   if (!detail) return null
   const blocked = detail.code === 'CACHE_SPACE_INSUFFICIENT'
+  const unavailable = detail.code === 'CACHE_UNAVAILABLE'
   const size = (value: number) => {
     const gib = value / (2 ** 30)
     // Keep the preflight decision truthful when values sit just below a threshold.
@@ -68,9 +71,9 @@ export function cacheFailurePresentation(value: unknown, t: ComposerTranslation)
   }
   return {
     ...detail,
-    title: t(`${key}.${blocked ? 'insufficientTitle' : 'checkFailedTitle'}`),
-    description: t(`${key}.${blocked ? 'insufficientDescription' : 'checkFailedDescription'}`),
-    measurements: [
+    title: t(`${key}.${unavailable ? 'unavailableTitle' : blocked ? 'insufficientTitle' : 'checkFailedTitle'}`),
+    description: t(`${key}.${unavailable ? 'unavailableDescription' : blocked ? 'insufficientDescription' : 'checkFailedDescription'}`, { reason: detail.reason }),
+    measurements: unavailable ? [] : [
       { label: t(`${key}.available`), value: detail.available === undefined ? t(`${key}.unknown`) : size(detail.available) },
       ...(detail.blocking === undefined ? [] : [{ label: t(`${key}.blocking`), value: size(detail.blocking) }]),
       ...(detail.warning === undefined ? [] : [{ label: t(`${key}.warning`), value: size(detail.warning) }]),
