@@ -6,7 +6,9 @@ export const CACHE_CAPABILITY = 'cache_management_v1'
 export const GIB = 1024 ** 3
 export type CachePolicy = { schema_version: number; revision: number; blocking_bytes: number; warning_bytes: number }
 export type CacheRelocation = { task_id?: string; stage?: string; source?: string; destination?: string; error?: string }
+export type CacheReadiness = { state: 'preparing' | 'ready' | 'unavailable'; checked_at: string; path?: string; error?: string }
 export type CacheReport = {
+  readiness?: CacheReadiness
   policy?: CachePolicy; application_state?: string; mode?: string; active_cache_root?: string; reported_at?: string
   relocation?: CacheRelocation; usage?: { logical_bytes: number; complete: boolean; sampled_at: string; basis: string }
   last_preflight?: { state: string; sampled_at: string; cache_root: string; available_bytes?: number | null }

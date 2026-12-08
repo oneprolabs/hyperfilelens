@@ -598,3 +598,42 @@ describe('unified cache management', () => {
     expect(w.text()).toContain('Mount unavailable')
   })
 })
+
+
+describe('cache readiness is independent of connectivity and policy application', () => {
+  it('shows the concrete failure without marking an online node offline', async () => {
+    const w = setup({ ...current, report: { ...current.report, readiness: {
+      state: 'unavailable', checked_at: new Date().toISOString(), path: '/cache/current', error: 'read-only file system',
+    } } })
+    await flushPromises()
+    const status = w.get('.node-cache-readiness')
+    expect(status.text()).toContain('Cache unavailable')
+    expect(status.text()).toContain('read-only file system')
+    expect(status.text()).toContain('remains online')
+    expect(w.text()).toContain('/cache/current')
+    expect(button(w, 'Change Cache Directory').attributes('disabled')).toBeUndefined()
+  })
+  it('reflects recovery from a newer heartbeat without another cache operation', async () => {
+    const w = setup({ ...current, report: { ...current.report, readiness: {
+      state: 'unavailable', checked_at: new Date(Date.now() - 30_000).toISOString(), error: 'permission denied',
+    } } })
+    await flushPromises()
+    await w.setProps({ node: { ...w.props('node'), metadata: { inventory: { cache_status: {
+      readiness: { state: 'ready', checked_at: new Date().toISOString(), path: '/cache/current' },
+    } } } } })
+    expect(w.get('.node-cache-readiness').text()).toContain('Cache available')
+    expect(w.get('.node-cache-readiness').text()).not.toContain('permission denied')
+  })
+  it('does not present offline or stale readiness as a current observation', async () => {
+    const w = setup({ ...current, report: { ...current.report, readiness: {
+      state: 'ready', checked_at: new Date().toISOString(),
+    } } })
+    await flushPromises()
+    expect(w.get('.node-cache-readiness').text()).toContain('Cache available')
+    await w.setProps({ node: { ...w.props('node'), availability: 'offline' } })
+    expect(w.find('.node-cache-readiness').exists()).toBe(false)
+    const stale = setup({ ...current, report: { ...current.report, readiness: { state: 'ready', checked_at: '2000-01-01T00:00:00Z' } } })
+    await flushPromises()
+    expect(stale.find('.node-cache-readiness').exists()).toBe(false)
+  })
+})

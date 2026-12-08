@@ -30,7 +30,7 @@ func openRuntime(ctx context.Context, dataDirOverride string) (*runtime, error) 
 		return nil, err
 	}
 	cfg := store.Current()
-	dataRoot, _, _, err := app.ResolveLayout(cfg)
+	dataRoot, _, err := app.ResolveLayout(cfg)
 	if err != nil {
 		return nil, err
 	}

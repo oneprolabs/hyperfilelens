@@ -17,11 +17,41 @@ MAX_BYTES = 2**53 - 1  # exact JSON integer range shared with the browser
 DEFAULT_POLICY = {"schema_version": 1, "revision": 0, "blocking_bytes": 10 * GIB, "warning_bytes": 20 * GIB}
 
 
+def merge_cache_report(previous: object, incoming: object) -> dict:
+    """Merge partial readiness heartbeats without erasing applied policy facts."""
+    from django.utils.dateparse import parse_datetime
+
+    previous = previous if isinstance(previous, dict) else {}
+    incoming = incoming if isinstance(incoming, dict) else {}
+    result = {**deepcopy(previous), **deepcopy(incoming)}
+    candidates = []
+    for report in (previous, incoming):
+        readiness = report.get("readiness")
+        if not isinstance(readiness, dict) or readiness.get("state") not in {"preparing", "ready", "unavailable"}:
+            continue
+        try:
+            sampled = parse_datetime(str(readiness.get("checked_at") or ""))
+        except (TypeError, ValueError):
+            continue
+        if sampled is None or timezone.is_naive(sampled):
+            continue
+        safe = {"state": readiness["state"], "checked_at": sampled.isoformat()}
+        for key in ("path", "error"):
+            if isinstance(readiness.get(key), str):
+                safe[key] = readiness[key][:4096 if key == "path" else 2000]
+        candidates.append((sampled, safe))
+    result.pop("readiness", None)
+    if candidates:
+        result["readiness"] = max(candidates, key=lambda item: item[0])[1]
+    return result
+
+
 def _cache_report(metadata: dict) -> dict:
     inventory = metadata.get("inventory")
     inventory = inventory if isinstance(inventory, dict) else {}
-    report = metadata.get("cache_status") or inventory.get("cache_status")
-    return report if isinstance(report, dict) else {}
+    # Explicit task reports retain policy/usage facts; ordinary heartbeats can
+    # independently refresh readiness without claiming policy application.
+    return merge_cache_report(inventory.get("cache_status"), metadata.get("cache_status"))
 
 
 def supports_cache_management(node) -> bool:
@@ -69,8 +99,7 @@ def snapshot(node) -> dict:
     metadata = node.metadata if isinstance(node.metadata, dict) else {}
     inventory = metadata.get("inventory")
     inventory = inventory if isinstance(inventory, dict) else {}
-    raw_report = metadata.get("cache_status") or inventory.get("cache_status") or {}
-    report = deepcopy(raw_report) if isinstance(raw_report, dict) else {}
+    report = _cache_report(metadata)
     if isinstance(metadata.get("cache_space_check"), dict):
         report["last_preflight"] = deepcopy(metadata["cache_space_check"])
     policy = policy_for_node(node)
@@ -163,9 +192,9 @@ def project_cache_status(task, payload):
     metadata = dict(node.metadata or {})
     if isinstance(report, dict) and isinstance(report.get("policy"), dict):
         if report["policy"] == policy_for_node(node):
-            safe = {key: deepcopy(report[key]) for key in ("policy", "application_state", "mode", "active_cache_root", "relocation", "usage", "space", "space_error", "last_preflight") if key in report}
+            safe = {key: deepcopy(report[key]) for key in ("policy", "application_state", "mode", "active_cache_root", "relocation", "usage", "space", "space_error", "last_preflight", "readiness") if key in report}
             safe["reported_at"] = timezone.now().isoformat()
-            metadata["cache_status"] = safe
+            metadata["cache_status"] = merge_cache_report(metadata.get("cache_status"), safe)
     if task.kind in {"cache.relocate", "cache.relocation.retry"}:
         status = dict(metadata["cache_status"]) if isinstance(metadata.get("cache_status"), dict) else {}
         status["relocation"] = {key: payload[key] for key in ("task_id", "stage", "source", "destination", "error") if key in payload}

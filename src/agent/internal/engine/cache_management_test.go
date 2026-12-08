@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"hyperfilelens/agent/internal/infra/kopialayout"
@@ -56,7 +57,7 @@ func TestRedeliveredCachePolicyCannotUndoNewerAppliedThreshold(t *testing.T) {
 	}
 }
 
-func TestBackupSpaceCheckReportsUnavailableMountBeforeAdmission(t *testing.T) {
+func TestBackupReportsUnusableConfiguredCacheBeforeRepositoryPreparation(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix shell fixture")
 	}
@@ -72,14 +73,24 @@ func TestBackupSpaceCheckReportsUnavailableMountBeforeAdmission(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(state, "active.json"), []byte(fmt.Sprintf(`{"path":%q,"generation":1,"parent_identity":"missing-mount"}`, filepath.Join(root, "cache-new"))), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e := New(staticConfigProvider{cfg: &model.AgentConfig{DataDir: root, KopiaPath: bin, Role: model.RoleAgent}})
-	result := e.Run(context.Background(), Command{Kind: "backup.run", Payload: map[string]any{"repository": map[string]any{"type": "filesystem"}}}, nil)
-	if result.Status != "failed" || result.Result["error_code"] != "CACHE_SPACE_CHECK_FAILED" {
-		t.Fatalf("unavailable mount was not a space-check failure: %+v", result)
+	cache := filepath.Join(root, "cache-new")
+	if err := os.WriteFile(cache, []byte("path occupied by a file"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	check, ok := result.Result["cache_space_check"].(kopialayout.SpaceCheck)
-	if !ok || check.State != "check_error" || check.Path == "" {
-		t.Fatalf("unavailable space lost context: %+v", result)
+	for _, role := range []model.Role{model.RoleAgent, model.RoleProxy} {
+		e := New(staticConfigProvider{cfg: &model.AgentConfig{DataDir: root, KopiaPath: bin, Role: role}})
+		for _, kind := range []string{"backup.run", "repository.policy.apply", "repository.server.start"} {
+			result := e.Run(context.Background(), Command{Kind: kind, Payload: map[string]any{"repository": map[string]any{"type": "filesystem"}, "cache_use_context": "backup"}}, nil)
+			if result.Status != "failed" || result.Result["error_code"] != "CACHE_UNAVAILABLE" || result.Result["cache_root"] != cache {
+				t.Fatalf("%s/%s lost configured-cache failure: %+v", role, kind, result)
+			}
+			if !strings.Contains(result.Error, "not a directory") {
+				t.Fatalf("%s/%s lost concrete filesystem cause: %+v", role, kind, result)
+			}
+		}
+		if ping := e.Run(context.Background(), Command{Kind: "agent.ping"}, nil); ping.Status != "success" {
+			t.Fatalf("cache failure blocked Agent control operations: %+v", ping)
+		}
 	}
 }
 

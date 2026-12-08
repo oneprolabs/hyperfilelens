@@ -7572,7 +7572,9 @@
           "checkMount": "在实际执行备份的源端主机或代理主机上，确认缓存磁盘已挂载且缓存目录可以访问。",
           "checkPermissions": "检查运行 Agent 或代理服务的账户是否有权访问缓存目录，并查询其所在文件系统的可用空间。",
           "retryCheck": "恢复访问后，重新发起备份以再次检查空间。空间未知不等于可用空间为零。",
-          "lowerBlocking": "评估磁盘空间需求后，也可在实际执行备份的源端主机或代理主机“缓存管理”中，适当调低“阻止备份阈值”并保存。调低阈值不会增加实际可用空间，请为缓存增长和其他业务保留足够空间。"
+          "lowerBlocking": "评估磁盘空间需求后，也可在实际执行备份的源端主机或代理主机“缓存管理”中，适当调低“阻止备份阈值”并保存。调低阈值不会增加实际可用空间，请为缓存增长和其他业务保留足够空间。",
+          "unavailableTitle": "已配置的缓存目录不可用",
+          "unavailableDescription": "此任务无法使用已配置的缓存。缓存故障不会导致 Agent／Proxy 离线。原因：{reason}"
         }
       },
       "resourceValue": {
@@ -10995,7 +10997,13 @@
     "relocationFailedHelp": "缓存目录更换未完成，原目录已保留。请处理下方原因后重试。",
     "relocationProgressHelp": "正在安全更换缓存目录，请等待操作完成。",
     "relocationSource": "原缓存目录",
-    "destinationValidationFailed": "目标目录校验失败"
+    "destinationValidationFailed": "目标目录校验失败",
+    "readiness": {
+      "ready": "缓存可用",
+      "preparing": "缓存准备中",
+      "unavailable": "缓存不可用",
+      "help": "Agent／Proxy 仍保持在线。恢复访问后才能执行依赖此缓存的备份。已配置的缓存路径未被自动修改。"
+    }
   },
   "impersonation": {
     "action": "代管",

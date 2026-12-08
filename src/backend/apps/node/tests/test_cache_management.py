@@ -440,3 +440,42 @@ class NewModePerformanceIsolationTests(SimpleTestCase):
             expected = {key: value for key, value in result["perf_settings"].items() if "cache" in key.lower()}
             self.assertEqual(expected, old_cache)
             self.assertEqual(result["perf_settings"]["cpuCores"], 3)
+
+
+class CacheReadinessReportTests(SimpleTestCase):
+    def test_partial_heartbeats_preserve_policy_and_newest_readiness(self):
+        from apps.node.services.internal.cache_management import _cache_report, merge_cache_report
+
+        old = {"policy": DEFAULT_POLICY, "mode": "demand_driven", "application_state": "applied",
+               "readiness": {"state": "unavailable", "checked_at": "2026-12-08T01:00:00Z", "error": "permission denied"}}
+        new = {"readiness": {"state": "ready", "checked_at": "2026-12-08T01:00:30Z", "path": "/configured/cache"}}
+        merged = merge_cache_report(old, new)
+        self.assertEqual(merged["policy"], DEFAULT_POLICY)
+        self.assertEqual(merged["application_state"], "applied")
+        self.assertEqual(merged["readiness"]["state"], "ready")
+        self.assertEqual(merge_cache_report(merged, old)["readiness"]["state"], "ready")
+        projected = _cache_report({"cache_status": old, "inventory": {"cache_status": new}})
+        self.assertEqual(projected["policy"], DEFAULT_POLICY)
+        self.assertEqual(projected["readiness"]["state"], "ready")
+
+    def test_invalid_readiness_does_not_override_confirmed_state_or_crash(self):
+        from apps.node.services.internal.cache_management import merge_cache_report
+
+        valid = {"readiness": {"state": "unavailable", "checked_at": "2026-12-08T01:00:00Z", "error": "read-only filesystem"}}
+        for value in (None, [], {"state": "ready"}, {"state": "ready", "checked_at": "2026-99-99T00:00:00Z"},
+                      {"state": "ready", "checked_at": "2026-12-08T01:00:00"},
+                      {"state": "invented", "checked_at": "2026-12-08T01:00:30Z"}):
+            with self.subTest(value=value):
+                self.assertEqual(merge_cache_report(valid, {"readiness": value})["readiness"]["state"], "unavailable")
+
+    def test_inventory_merges_partial_cache_reports_without_changing_connectivity(self):
+        from apps.node.ws.uplink import _merge_heartbeat_inventory_updates
+
+        node = Node(role="agent", metadata={"inventory": {"cache_status": {"policy": DEFAULT_POLICY, "mode": "demand_driven"}}})
+        update = _merge_heartbeat_inventory_updates(node=node, inventory={"cache_status": {
+            "readiness": {"state": "unavailable", "checked_at": "2026-12-08T01:00:30Z", "error": "disk quota exceeded"},
+        }})
+        report = update["metadata"]["inventory"]["cache_status"]
+        self.assertEqual(report["policy"], DEFAULT_POLICY)
+        self.assertEqual(report["readiness"]["error"], "disk quota exceeded")
+        self.assertNotIn("availability", update)

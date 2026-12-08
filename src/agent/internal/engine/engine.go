@@ -117,6 +117,17 @@ func (e *Engine) Run(ctx context.Context, cmd Command, sink ExecutionSink) (out 
 	cacheUse := kind != "repository.server.stop" &&
 		(p.Extra["repository"] != nil || p.ConfigFile != "" || backupCache)
 	if cacheUse {
+		if err := kopialayout.CheckReady(ctx, agentDataDir(e.current())); err != nil {
+			return e.cacheUnavailable(err)
+		}
+		// Hold admission while checking/recreating the active directory. A
+		// relocation must not race a probe into a just-retired cache root.
+		usageCtx, release, err := kopialayout.AcquireUsageContext(ctx, agentDataDir(e.current()))
+		if err != nil {
+			return e.cacheUnavailable(err)
+		}
+		defer release()
+		ctx = usageCtx
 		var modeErr error
 		cacheMode, modeErr = e.resolveCacheExecutionMode(ctx)
 		if modeErr != nil {
@@ -132,22 +143,6 @@ func (e *Engine) Run(ctx context.Context, cmd Command, sink ExecutionSink) (out 
 		}
 	}
 	p.Extra["_cache_demand_driven"] = cacheMode.enabled
-	if (p.Extra["repository"] != nil || p.ConfigFile != "") && kind != "repository.server.stop" {
-		usageCtx, release, err := kopialayout.AcquireUsageContext(ctx, agentDataDir(e.current()))
-		if err != nil {
-			// A missing/unverifiable cache mount can fail admission before
-			// ordinary preflight. Still report a truthful space-check failure,
-			// not a fabricated numeric reading or a silent generic abort.
-			if backupCache && ctx.Err() == nil {
-				if data, checkErr := e.backupCacheCheck(ctx, p, sink, cacheMode.enabled); checkErr != nil {
-					return Result{Status: "failed", Result: data, Error: checkErr.Error()}
-				}
-			}
-			return Result{Status: "failed", Error: err.Error()}
-		}
-		defer release()
-		ctx = usageCtx
-	}
 	if cacheMode.applyPolicy {
 		if err := e.applyCachePayload(ctx, p); err != nil {
 			return Result{Status: "failed", Error: err.Error()}

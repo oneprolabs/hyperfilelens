@@ -2,6 +2,7 @@ package kopialayout
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,30 +20,34 @@ type ActiveRoot struct {
 }
 
 func ReadActiveRoot(root string) (ActiveRoot, error) {
-	a := ActiveRoot{Path: vfs.AgentCacheDir(root)}
+	a := ActiveRoot{}
 	err := loadJSON(root, managementPath(root, "active"), &a)
 	if os.IsNotExist(err) {
-		if err := plainPath(root, a.Path); err != nil {
-			return a, err
+		// Only an installation without a committed relocation may select the
+		// legacy default. A lost committed manifest must not create a second
+		// cache merely because its JSON file disappeared.
+		var history struct{ Stage, Source string }
+		historyErr := loadJSON(root, managementPath(root, "relocation-status"), &history)
+		if historyErr != nil && !os.IsNotExist(historyErr) {
+			return a, fmt.Errorf("read previous cache selection: %w", historyErr)
 		}
+		if historyErr == nil && (history.Stage == "completed" || history.Stage == "switched_cleanup_pending" || history.Source != "" && !samePath(history.Source, vfs.AgentCacheDir(root))) {
+			return a, fmt.Errorf("committed cache manifest is missing after relocation; restore its configuration instead of selecting another cache path")
+		}
+		a.Path = vfs.AgentCacheDir(root)
 		return a, nil
 	}
 	if err != nil {
+		a.Path = "" // A damaged committed manifest is not a fresh default.
 		return a, err
 	}
 	if !filepath.IsAbs(a.Path) || a.Generation < 1 {
 		return a, fmt.Errorf("invalid active cache root")
 	}
-	if a.ParentIdentity == "" {
-		return a, fmt.Errorf("active cache parent identity missing")
-	}
-	id, err := directoryIdentity(filepath.Dir(a.Path))
-	if err != nil || id != a.ParentIdentity {
-		return a, fmt.Errorf("active cache mount changed or is unavailable")
-	}
-	if err := validateOwnedOrAbsent(root, a.Path); err != nil {
-		return a, err
-	}
+	// The committed path is authoritative. Device/inode identities and owner
+	// markers are relocation/cleanup evidence, not cross-restart availability
+	// requirements. Reading this manifest must not touch the cache filesystem.
+
 	return a, nil
 }
 
@@ -143,35 +148,32 @@ func AcquireUsageContext(ctx context.Context, root string) (context.Context, fun
 	return context.WithValue(ctx, usageContextKey{}, lease), func() { once.Do(lease.drop) }, nil
 }
 
-// EnsureActiveRoot recreates only an installation-owned cache on its verified
-// parent filesystem. It never creates a parallel legacy root after relocation.
+// EnsureActiveRoot recreates the committed cache path, including missing
+// parents. It never falls back to another root or changes existing permissions.
 func EnsureActiveRoot(root string) (ActiveRoot, error) {
 	a, err := ReadActiveRoot(root)
 	if err != nil {
 		return a, err
 	}
-	if a.Generation == 0 {
-		return a, privateDir(root, a.Path)
+	_, beforeErr := os.Stat(a.Path)
+	if err := os.MkdirAll(a.Path, 0o700); err != nil {
+		return a, fmt.Errorf("create configured cache %q: %w", a.Path, err)
 	}
-	if _, err := os.Lstat(a.Path); os.IsNotExist(err) {
-		if err := os.Mkdir(a.Path, 0o700); err != nil {
-			return a, err
-		}
-		if err := saveJSON(a.Path, filepath.Join(a.Path, ownerFile), ownerID(root)); err != nil {
-			return a, err
-		}
-	} else if err != nil {
+	info, err := os.Stat(a.Path)
+	if err != nil {
 		return a, err
 	}
-	if _, err := os.Lstat(filepath.Join(a.Path, ownerFile)); os.IsNotExist(err) {
-		if err := validateOwnedOrAbsent(root, a.Path); err != nil {
-			return a, err
+	if !info.IsDir() {
+		return a, fmt.Errorf("configured cache %q is not a directory", a.Path)
+	}
+	if a.Generation > 0 && os.IsNotExist(beforeErr) {
+		// Preserve useful relocation evidence for a directory we just rebuilt.
+		// A marker is never required for runtime use, and an existing marker is
+		// never overwritten or adopted by this best-effort initialization.
+		if marker, err := os.OpenFile(filepath.Join(a.Path, ownerFile), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
+			_ = json.NewEncoder(marker).Encode(ownerID(root))
+			_ = marker.Close()
 		}
-		if err := saveJSON(a.Path, filepath.Join(a.Path, ownerFile), ownerID(root)); err != nil {
-			return a, err
-		}
-	} else if err != nil {
-		return a, err
 	}
 	return a, nil
 }

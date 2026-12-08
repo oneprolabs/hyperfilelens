@@ -2,10 +2,10 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronDown, ChevronUp, Info, RefreshCw } from 'lucide-vue-next'
-import { ElAlert, ElButton, ElIcon, ElInput, ElTooltip, useLocale } from 'element-plus'
+import { ElAlert, ElButton, ElIcon, ElInput, ElTag, ElTooltip, useLocale } from 'element-plus'
 import DangerConfirmDialog from './DangerConfirmDialog.vue'
 import { apiErrorMessageI18n } from '../lib/api'
-import { blockingGiBToBytes, bytesToGiBInput, cacheWarningBytes, GIB, getCacheTask, getNodeCache, localizeCacheError, nodeCacheCapability, operateNodeCache, type CacheRelocation, type CacheTask, type NodeCacheSnapshot } from '../lib/nodeCacheApi'
+import { blockingGiBToBytes, bytesToGiBInput, cacheWarningBytes, GIB, getCacheTask, getNodeCache, localizeCacheError, nodeCacheCapability, operateNodeCache, type CacheReport, type CacheRelocation, type CacheTask, type NodeCacheSnapshot } from '../lib/nodeCacheApi'
 import type { ApiNode } from '../types/node'
 
 const props = withDefaults(defineProps<{ node: ApiNode; active?: boolean; saving?: boolean }>(), { active: true, saving: false })
@@ -40,6 +40,22 @@ const warningBytes = computed(() => {
 const binaryWarning = computed(() => blockingBytes.value != null && warningBytes.value != null && warningBytes.value - blockingBytes.value === 10 * GIB)
 const report = computed(() => snapshot.value?.report)
 const online = computed(() => props.node.routable !== false && props.node.availability !== 'offline')
+const readinessClock = ref(Date.now())
+const readinessTimer = setInterval(() => { readinessClock.value = Date.now() }, 30_000)
+const readiness = computed(() => {
+  if (!online.value) return null
+  const inventory = props.node.metadata?.inventory as { cache_status?: CacheReport } | undefined
+  const heartbeat = props.node.metadata?.cache_status as CacheReport | undefined
+  const current = [report.value?.readiness, inventory?.cache_status?.readiness, heartbeat?.readiness]
+    .filter((value): value is NonNullable<CacheReport['readiness']> => Boolean(value))
+    .filter(value => ['ready', 'preparing', 'unavailable'].includes(value.state))
+    .sort((left, right) => Date.parse(right.checked_at) - Date.parse(left.checked_at))[0]
+  if (!current) return null
+  const observed = Date.parse(current.checked_at)
+  if (!Number.isFinite(observed) || readinessClock.value - observed > 120_000 || observed - readinessClock.value > 30_000) return null
+  return current
+})
+const readinessTone = computed(() => readiness.value?.state === 'ready' ? 'success' : readiness.value?.state === 'unavailable' ? 'danger' : 'info')
 const pendingTask = computed(() => task.value != null && ['pending', 'running'].includes(task.value.status))
 const relocation = computed(() => {
   const result = task.value?.result
@@ -238,7 +254,7 @@ watch(() => [props.node.id, props.active] as const, async ([id, active], previou
     if (!signal.aborted) error.value = apiErrorMessageI18n(cause, t, t('nodeCache.operationFailed'))
   }
 }, { immediate: true })
-onBeforeUnmount(() => controller.abort())
+onBeforeUnmount(() => { controller.abort(); clearInterval(readinessTimer) })
 defineExpose({ cachePolicyDirty, cachePolicyError, cacheOperationPending, saveCachePolicy, cancelCacheEdits })
 </script>
 
@@ -247,6 +263,27 @@ defineExpose({ cachePolicyDirty, cachePolicyError, cacheOperationPending, saveCa
     <h4 class="hfl-detail-section__title">
       {{ t('nodeCache.title') }}
     </h4>
+    <div
+      v-if="loaded && readiness"
+      class="node-cache-readiness"
+      role="status"
+    >
+      <ElTag :type="readinessTone">
+        {{ t(`nodeCache.readiness.${readiness.state}`) }}
+      </ElTag>
+      <p
+        v-if="readiness.error"
+        class="node-cache-alert-copy"
+      >
+        {{ readiness.error }}
+      </p>
+      <p
+        v-if="readiness.state !== 'ready'"
+        class="node-cache-alert-copy"
+      >
+        {{ t('nodeCache.readiness.help') }}
+      </p>
+    </div>
     <p
       v-if="!loaded"
       class="node-cache-loading"
@@ -639,6 +676,8 @@ defineExpose({ cachePolicyDirty, cachePolicyError, cacheOperationPending, saveCa
 }
 
 .node-cache-panel { display: grid; gap: 12px; }
+.node-cache-readiness { display: grid; gap: 8px; padding: 0 16px; min-width: 0; overflow-wrap: anywhere; }
+.node-cache-readiness :deep(.el-tag) { justify-self: start; }
 .node-cache-panel > :deep(.el-alert) { width: auto; margin: 0 16px 12px; }
 .node-cache-loading { margin: 16px; color: var(--el-text-color-secondary); }
 .node-cache-alert-copy { margin: 0; font-size: inherit; line-height: 1.5; }

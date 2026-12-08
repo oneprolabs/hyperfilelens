@@ -125,8 +125,29 @@ Persistent cache-management records are under `data/kopia/cache-management/`;
 never publish their private journals, which can contain connection recovery
 copies. The active-root manifest, policies, journals, credentials, configs,
 node identity and task state remain outside cache. Stable connection cache
-names are independent of the selected root. Unexpected removal of the owned
-cache recreates it only on its verified parent filesystem.
+names are independent of the selected root. The last committed path is authoritative for runtime cache use. Missing cache
+and parent directories are recreated recursively using the Agent runtime
+account. Historical device/inode identities and ownership markers do not gate
+normal use: a readable/writable configured path is reused, even if its current
+backing filesystem differs from the former mount. This never silently selects
+an old, default, or temporary cache path.
+
+Cache preparation, layout migration and relocation recovery run independently
+of the control connection. While preparing or unavailable, the Agent/Proxy
+remains online and reports a separate, timestamped readiness state. Only tasks
+that need cache are gated, with `CACHE_UNAVAILABLE`, the configured path, and
+the actual filesystem/recovery cause. Probes use unique temporary files; they
+do not clear existing content or rewrite the active manifest. A single bounded
+background worker retries recovery without accumulating workers if an OS call
+is stuck. Readiness is cached in memory for heartbeats; stale/offline readiness
+is not presented as a live observation. Existing backup space policies still
+apply after cache readiness succeeds.
+
+The permission to use or recreate a configured cache is not authority to delete
+an unrelated path. Relocation, migration journals, locks and retired-cache
+cleanup retain their transactional and deletion safety checks. Cache failures
+do not authorize dropping node identity, credentials, connection configs or
+durable task state.
 
 The operator selects an existing writable parent directory. Agent validation
 creates no pending path switch; it returns short-lived evidence for a dedicated

@@ -36,7 +36,7 @@ func resolveKopiaConfig(ctx context.Context, dataDir, repoName, configFile strin
 		return "", err
 	}
 	cfg := store.Current()
-	dataRoot, _, _, err := app.ResolveLayout(cfg)
+	dataRoot, _, err := app.ResolveLayout(cfg)
 	if err != nil {
 		return "", err
 	}
@@ -59,7 +59,7 @@ func openRepoDB(ctx context.Context, dataDir string) (*database.DB, *database.Re
 		return nil, nil, err
 	}
 	cfg := store.Current()
-	dataRoot, logDir, _, err := app.ResolveLayout(cfg)
+	dataRoot, logDir, err := app.ResolveLayout(cfg)
 	if err != nil {
 		return nil, nil, err
 	}

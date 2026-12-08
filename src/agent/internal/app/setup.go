@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"hyperfilelens/agent/internal/identity"
-	"hyperfilelens/agent/internal/infra/kopialayout"
 	"hyperfilelens/agent/internal/infra/logging"
 	"hyperfilelens/agent/internal/model"
 	"hyperfilelens/agent/internal/platform/kopia"
@@ -16,8 +15,8 @@ import (
 	"log/slog"
 )
 
-// ResolveLayout returns canonical data, log, and cache directories without creating them.
-func ResolveLayout(cfg *model.AgentConfig) (dataRoot, logDir, cacheDir string, err error) {
+// ResolveLayout resolves durable Agent paths independently of cache readiness.
+func ResolveLayout(cfg *model.AgentConfig) (dataRoot, logDir string, err error) {
 	if cfg == nil {
 		cfg = &model.AgentConfig{}
 	}
@@ -26,7 +25,7 @@ func ResolveLayout(cfg *model.AgentConfig) (dataRoot, logDir, cacheDir string, e
 	} else {
 		execPath, exErr := os.Executable()
 		if exErr != nil {
-			return "", "", "", exErr
+			return "", "", exErr
 		}
 		dataRoot = filepath.Clean(vfs.AgentDataDir(execPath))
 	}
@@ -35,28 +34,20 @@ func ResolveLayout(cfg *model.AgentConfig) (dataRoot, logDir, cacheDir string, e
 	} else {
 		logDir = filepath.Clean(vfs.AgentLogDir(dataRoot))
 	}
-	active, err := kopialayout.ReadActiveRoot(dataRoot)
-	if err != nil {
-		return "", "", "", err
-	}
-	cacheDir = active.Path
-	return dataRoot, logDir, cacheDir, nil
+	return dataRoot, logDir, nil
 }
 
-// InitRuntimeDirsAndLogging resolves paths, writes cfg.DataDir, creates data/cache dirs, and configures rolling logs.
+// InitRuntimeDirsAndLogging resolves paths, writes cfg.DataDir, creates durable directories, and configures rolling logs.
 func InitRuntimeDirsAndLogging(cfg *model.AgentConfig) error {
 	if cfg == nil {
 		return fmt.Errorf("nil config")
 	}
-	dataRoot, logDir, cacheDir, err := ResolveLayout(cfg)
+	dataRoot, logDir, err := ResolveLayout(cfg)
 	if err != nil {
 		return err
 	}
 	cfg.DataDir = dataRoot
 	if err := os.MkdirAll(dataRoot, 0o755); err != nil {
-		return err
-	}
-	if err := ensureRuntimeCache(dataRoot, cacheDir); err != nil {
 		return err
 	}
 	if err := logging.Setup(logDir, cfg.OrgKey); err != nil {
@@ -72,16 +63,13 @@ func Setup(ctx context.Context, cfg *model.AgentConfig) error {
 		cfg = &model.AgentConfig{}
 	}
 
-	dataRoot, _, cacheDir, err := ResolveLayout(cfg)
+	dataRoot, _, err := ResolveLayout(cfg)
 	if err != nil {
 		return err
 	}
 	cfg.DataDir = dataRoot
 
 	if err := os.MkdirAll(dataRoot, 0o755); err != nil {
-		return err
-	}
-	if err := ensureRuntimeCache(dataRoot, cacheDir); err != nil {
 		return err
 	}
 
@@ -94,16 +82,5 @@ func Setup(ctx context.Context, cfg *model.AgentConfig) error {
 		return err
 	}
 	cfg.KopiaPath = resolved
-	return nil
-}
-
-func ensureRuntimeCache(root, expected string) error {
-	a, err := kopialayout.EnsureActiveRoot(root)
-	if err != nil {
-		return err
-	}
-	if a.Path != expected {
-		return fmt.Errorf("active cache root changed during setup")
-	}
 	return nil
 }
