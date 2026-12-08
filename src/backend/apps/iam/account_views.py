@@ -51,12 +51,15 @@ class MyOrganizationsView(APIView):
             .select_related("organization")
             .order_by("organization__name", "organization_id")
         )
+        mode = getattr(provider, "organization_mode", None)
         return Response(
             [
                 {
                     "id": row.organization_id,
                     "key": row.organization.key,
                     "name": row.organization.name,
+                    **({"organization_mode": "personal"} if callable(mode)
+                       and mode(organization_id=row.organization_id) == "personal" else {}),
                 }
                 for row in rows
                 if provider is None

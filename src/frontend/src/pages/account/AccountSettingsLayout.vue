@@ -6,13 +6,16 @@ import { useNodeSideNav } from '../../composables/useNodeSideNav'
 
 const configurationMenus = useNodeSideNav()
 const route = useRoute()
-const bodyFill = computed(() => route.path === '/account/notifications')
+const subscriptionList = computed(() => Boolean(route.meta.personalBilling)
+  && (route.params.section === 'billing' || route.params.section === 'history'))
+const bodyFill = computed(() => route.path === '/account/notifications' || subscriptionList.value)
 </script>
 
 <template>
   <ModulePage
     :menus="configurationMenus"
     :body-fill="bodyFill"
+    :hide-page-title="Boolean(route.meta.hidePageTitle) && !subscriptionList"
   >
     <RouterView v-slot="{ Component }">
       <Transition

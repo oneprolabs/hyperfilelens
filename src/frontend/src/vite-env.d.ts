@@ -32,6 +32,12 @@ declare module '@ext/platform/governance/routes' {
   export const governanceRoutes: Array<Record<string, unknown>>
 }
 
+declare module '@ext/platform/personal-billing/contribution' {
+  export const accountRoutes: import('vue-router').RouteRecordRaw[]
+  export function accountMenu(locale: string): import('./components/ModulePage.vue').MenuItem[]
+  export function accountDashboardLink(locale: string): { to: string; label: string } | null
+}
+
 declare module '@ext/platform/governance/menu' {
   export const governanceMenuItems: Array<{
     id: string

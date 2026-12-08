@@ -35,14 +35,15 @@ describe('shared repository usage section', () => {
 
   it('emits refresh and distinguishes running measurement from pending', async () => {
     const wrapper = mountSection({ status: 'failed', error: 'Proxy offline' })
-    expect(wrapper.get('.repository-usage-section__notice-reason').text()).toBe('Proxy offline')
-    expect(wrapper.get('.repository-usage-section__notice-help').text()).toBe(en.repositoriesPage.usageRefreshFailedHelp)
+    expect(wrapper.get('.hfl-detail-warning__title').text()).toBe('Proxy offline')
+    expect(wrapper.get('.hfl-detail-warning__description').text()).toBe(en.repositoriesPage.usageRefreshFailedHelp)
+    expect(wrapper.find('.hfl-detail-section__title + .hfl-detail-warning + .hfl-detail-grid').exists()).toBe(true)
     await wrapper.get('button').trigger('click')
     expect(wrapper.emitted('refresh')).toHaveLength(1)
     await wrapper.setProps({ refreshing: true })
     expect(wrapper.get('button').attributes('disabled')).toBeDefined()
     expect(wrapper.get('.status-tag').text()).toBe(en.repositoriesPage.usageRefreshPending)
-    expect(wrapper.find('.repository-usage-section__notice').exists()).toBe(false)
+    expect(wrapper.find('.hfl-detail-warning').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -60,16 +61,16 @@ describe('shared repository usage section', () => {
     ['repo.status failed', en.repositoriesPage.usageProbeFailed],
   ])('localizes known usage failure: %s', (error, expected) => {
     const wrapper = mountSection({ status: 'failed', error: ` ${error} ` })
-    expect(wrapper.get('.repository-usage-section__notice-reason').text()).toBe(expected)
+    expect(wrapper.get('.hfl-detail-warning__title').text()).toBe(expected)
     wrapper.unmount()
   })
 
   it('keeps unknown diagnostics and uses a localized fallback for empty errors', () => {
     const wrapper = mountSection({ status: 'failed', error: 'Custom diagnostic: upstream refused request' })
-    expect(wrapper.get('.repository-usage-section__notice-reason').text()).toBe('Custom diagnostic: upstream refused request')
+    expect(wrapper.get('.hfl-detail-warning__title').text()).toBe('Custom diagnostic: upstream refused request')
     wrapper.unmount()
     const empty = mountSection({ status: 'failed', error: ' ' })
-    expect(empty.get('.repository-usage-section__notice-reason').text()).toBe(en.repositoriesPage.usageRefreshFailed)
+    expect(empty.get('.hfl-detail-warning__title').text()).toBe(en.repositoriesPage.usageRefreshFailed)
     empty.unmount()
   })
 
@@ -80,7 +81,7 @@ describe('shared repository usage section', () => {
     ['Request failed: https://example.invalid/?secret=private-secret', 'private-secret'],
   ])('redacts sensitive values in unknown diagnostics: %s', (error, secret) => {
     const wrapper = mountSection({ status: 'failed', error })
-    const reason = wrapper.get('.repository-usage-section__notice-reason').text()
+    const reason = wrapper.get('.hfl-detail-warning__title').text()
     expect(reason).toContain('Request failed:')
     expect(reason).toContain('[REDACTED]')
     expect(wrapper.text()).not.toContain(secret)

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AlertTriangle, RefreshCw } from 'lucide-vue-next'
+import { RefreshCw } from 'lucide-vue-next'
 import { safeErrorDetailText } from '../lib/errors/details'
+import DetailWarningNotice from './DetailWarningNotice.vue'
 
 const props = defineProps<{
   status?: string
@@ -50,25 +51,11 @@ const failureReason = computed(() => {
         {{ refreshing ? t('repositoriesPage.usageRefreshPending') : t('repositoriesPage.refreshUsage') }}
       </ElButton>
     </h4>
-    <div
+    <DetailWarningNotice
       v-if="!refreshing && (status === 'failed' || error)"
-      class="repository-usage-section__notice"
-      role="status"
-    >
-      <AlertTriangle
-        :size="16"
-        class="repository-usage-section__notice-icon"
-        aria-hidden="true"
-      />
-      <div class="repository-usage-section__notice-content">
-        <p class="repository-usage-section__notice-reason">
-          {{ failureReason }}
-        </p>
-        <p class="repository-usage-section__notice-help">
-          {{ t('repositoriesPage.usageRefreshFailedHelp') }}
-        </p>
-      </div>
-    </div>
+      :title="failureReason"
+      :description="t('repositoriesPage.usageRefreshFailedHelp')"
+    />
     <div class="hfl-detail-grid">
       <slot />
       <div class="hfl-detail-row">
@@ -99,36 +86,5 @@ const failureReason = computed(() => {
 }
 .repository-usage-section__title .el-button {
   margin-left: auto;
-}
-.repository-usage-section__notice {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px 12px;
-  margin: 12px 16px;
-  background: var(--color-warning-light);
-  border: 1px solid var(--color-warning-border);
-  border-radius: 8px;
-}
-.repository-usage-section__notice-icon {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--color-warning-text);
-}
-.repository-usage-section__notice-content {
-  min-width: 0;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-.repository-usage-section__notice-reason {
-  margin: 0;
-  color: var(--color-text-primary);
-  font-size: 13px;
-  font-weight: 500;
-}
-.repository-usage-section__notice-help {
-  margin: 4px 0 0;
-  color: var(--color-text-secondary);
-  font-size: 12px;
 }
 </style>

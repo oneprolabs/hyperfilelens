@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { resolveErrorMessage } from '../../lib/errors'
+import { resolveErrorMessage } from '../../lib/errors/resolver'
 
 const props = withDefaults(
   defineProps<{

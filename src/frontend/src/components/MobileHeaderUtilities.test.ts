@@ -13,7 +13,7 @@ const drawer = source('src/components/MobileNavigationDrawer.vue')
 const languageSwitcher = source('src/components/LanguageSwitcher.vue')
 const userMenu = source('src/components/NavUserMenu.vue')
 const orgSwitcher = source('src/components/OrgSwitcher.vue')
-const login = source('src/pages/auth/Login.vue')
+const loginStyles = source('src/pages/auth/login.css')
 const register = source('src/pages/auth/Register.vue')
 const dropdownStyles = source('src/styles/nav-dropdown-panel.css')
 const locale = source('src/locales/en.ts')
@@ -51,7 +51,7 @@ describe('mobile header utilities', () => {
     )
     expect(languageSwitcher).not.toContain(':title="ariaLabel"')
     expect(languageSwitcher).toContain(':aria-label="ariaLabel"')
-    expect(login).toMatch(
+    expect(loginStyles).toMatch(
       /\.login-box-title\s*{[\s\S]*?grid-template-columns:\s*minmax\(0, 1fr\) auto;[\s\S]*?align-items:\s*center/,
     )
     expect(register).toMatch(
@@ -78,7 +78,7 @@ describe('mobile header utilities', () => {
     expect(topNav).toMatch(/\.platform-ops-entry\s*{[^}]*box-sizing:\s*border-box;[^}]*height:\s*32px;[^}]*line-height:\s*1\.5;/)
     expect(orgSwitcher).toMatch(/\.org-switcher__trigger\s*{[^}]*box-sizing:\s*border-box;[^}]*height:\s*32px;[^}]*font-size:\s*13px;[^}]*line-height:\s*1\.5;/)
     expect(orgSwitcher).not.toContain(':title="currentName"')
-    expect(orgSwitcher).toContain(':aria-label="`${t(\'nav.orgSwitcher\')}: ${currentName}`"')
+    expect(orgSwitcher).toContain(':aria-label="`${t(\'nav.orgSwitcher\')}: ${displayName}`"')
     expect(languageSwitcher).toMatch(/\.language-switcher--navigation\.language-switcher--static\s*{[^}]*box-sizing:\s*border-box;[^}]*height:\s*32px;[^}]*line-height:\s*1\.5;/)
     expect(userMenu).toMatch(/\.nav-user-trigger__label\s*{[^}]*font-size:\s*14px;[^}]*line-height:\s*1\.5;/)
   })

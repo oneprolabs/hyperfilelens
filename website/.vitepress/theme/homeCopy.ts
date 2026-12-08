@@ -4,6 +4,8 @@
 // between locales is text, so it belongs here — adding a language means adding a
 // block below, not copying the component.
 
+export const enterpriseContactHref = 'mailto:oneprolabs@oneprocloud.com'
+
 export interface HomeNavItem {
   label: string
   href: string
@@ -246,7 +248,7 @@ const en: HomeCopy = {
       {
         title: 'Contact',
         links: [
-          { label: 'Enterprise deployment', href: 'mailto:oneprolabs@oneprocloud.com' },
+          { label: 'Enterprise deployment', href: enterpriseContactHref },
           { label: 'Technical support', href: '@issues', external: true },
         ],
       },
@@ -395,7 +397,7 @@ const zh: HomeCopy = {
       {
         title: '联系我们',
         links: [
-          { label: '企业部署', href: 'mailto:oneprolabs@oneprocloud.com' },
+          { label: '企业部署', href: enterpriseContactHref },
           { label: '技术支持', href: '@issues', external: true },
         ],
       },
@@ -546,7 +548,7 @@ const es: HomeCopy = {
       {
         title: 'Contacto',
         links: [
-          { label: 'Despliegue empresarial', href: 'mailto:oneprolabs@oneprocloud.com' },
+          { label: 'Despliegue empresarial', href: enterpriseContactHref },
           { label: 'Soporte técnico', href: '@issues', external: true },
         ],
       },

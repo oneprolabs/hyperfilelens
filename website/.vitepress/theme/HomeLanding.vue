@@ -4,12 +4,15 @@ import IconSprite from './IconSprite.vue'
 import SiteHeader from './SiteHeader.vue'
 import SiteFooter from './SiteFooter.vue'
 import HomeBlogSection from './HomeBlogSection.vue'
-import { homeCopy } from './homeCopy'
+import HomeSubscriptionPlans from './HomeSubscriptionPlans.vue'
+import { subscriptionPreviewCopy } from './subscriptionPreviewCopy'
+import { enterpriseContactHref, homeCopy } from './homeCopy'
 import { useSiteLocale } from './useSiteLocale'
 import { githubUrl, sourceLensUrl, useAppOrigin } from './useAppOrigin'
 
 const locale = useSiteLocale()
 const copy = computed(() => homeCopy[locale.value])
+const pricingLink = computed(() => ({ label: subscriptionPreviewCopy[locale.value].nav, href: '#personal-plans' }))
 const installCommand = computed(() => copy.value.openSource.terminal.installCommand)
 const { loginUrl, openApp } = useAppOrigin()
 
@@ -48,7 +51,7 @@ const cardAccents = ['violet', '', 'amber'] as const
   <div class="hfl-site">
     <IconSprite />
 
-    <SiteHeader :locale="locale" />
+    <SiteHeader :locale="locale" :pricing-link="pricingLink" />
 
     <main>
       <section class="hero" aria-labelledby="hero-title">
@@ -135,6 +138,8 @@ const cardAccents = ['violet', '', 'amber'] as const
         </div>
       </section>
 
+      <HomeSubscriptionPlans :locale="locale" />
+
       <section id="open-source" class="open-source-section" aria-labelledby="open-source-title">
         <div class="open-source-grid">
           <div class="open-source-copy">
@@ -200,7 +205,7 @@ const cardAccents = ['violet', '', 'amber'] as const
               <h3>{{ copy.contact.enterprise.title }}</h3>
             </div>
             <p>{{ copy.contact.enterprise.body }}</p>
-            <a class="text-link" href="mailto:oneprolabs@oneprocloud.com">{{ copy.contact.enterprise.linkLabel }} <svg aria-hidden="true"><use href="#icon-arrow" /></svg></a>
+            <a class="text-link" :href="enterpriseContactHref">{{ copy.contact.enterprise.linkLabel }} <svg aria-hidden="true"><use href="#icon-arrow" /></svg></a>
           </article>
           <article>
             <div class="use-case-head">

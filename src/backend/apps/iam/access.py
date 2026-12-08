@@ -238,7 +238,15 @@ def get_access_profile(
         if membership and provider is not None
         else None
     )
+    personal_billing = {}
+    if policy and policy.mode == "personal" and membership.pk and not support_readonly:
+        from common.extension_spi import get_quota_provider
+
+        billing_available = getattr(get_quota_provider(), "user_billing_available", None)
+        if callable(billing_available):
+            personal_billing["personal_billing_available"] = billing_available()
     return {
+        **personal_billing,
         "organization_kind": policy.kind if policy else "",
         "organization_mode": policy.mode if policy else "",
         "organization_capabilities": policy.capabilities() if policy else {},

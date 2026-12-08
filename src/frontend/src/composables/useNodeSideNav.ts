@@ -1,6 +1,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Gauge } from 'lucide-vue-next'
+import { accountMenu } from '@ext/platform/personal-billing/contribution'
 import type { MenuItem } from '../components/ModulePage.vue'
 import { resolveGovernanceMenu } from '../governance/resolveMenu'
 import { useTenantPermissions } from './useTenantPermissions'
@@ -10,9 +11,10 @@ import { useAccountCenterMenus } from './useAccountCenterMenus'
 
 /** Configuration sidebar: authorized organization pages and personal account pages. */
 export function useNodeSideNav() {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const { has } = useTenantPermissions()
-  const accountMenus = useAccountCenterMenus()
+  const subscriptionMenus = computed(() => accountMenu(locale.value))
+  const accountMenus = useAccountCenterMenus(() => !subscriptionMenus.value.length)
   return computed<MenuItem[]>(() => {
     const routes = resolveGovernanceRoutes()
     const children = [
@@ -25,6 +27,7 @@ export function useNodeSideNav() {
         children,
       }] : []),
       ...accountMenus.value,
+      ...subscriptionMenus.value,
     ]
   })
 }

@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 
 import { useAccountCenterMenus } from './useAccountCenterMenus'
 
-function mountMenus() {
+function mountMenus(showResourceUsage?: () => boolean) {
   const i18n = createI18n({
     legacy: false,
     locale: 'en',
@@ -29,7 +29,7 @@ function mountMenus() {
   mount(
     defineComponent({
       setup() {
-        menus = useAccountCenterMenus()
+        menus = useAccountCenterMenus(showResourceUsage)
         return () => null
       },
     }),
@@ -39,6 +39,13 @@ function mountMenus() {
 }
 
 describe('useAccountCenterMenus', () => {
+  it('can omit resource usage when the subscription menu owns it', () => {
+    const menus = mountMenus(() => false)
+    expect(menus.value[0].children?.map(item => item.to)).toEqual([
+      '/account/profile', '/account/notifications',
+    ])
+  })
+
   it('keeps personal settings and notifications together in Account', () => {
     const menus = mountMenus()
 

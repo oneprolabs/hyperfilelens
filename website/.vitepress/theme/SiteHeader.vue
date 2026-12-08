@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import LanguageSwitcher from './LanguageSwitcher.vue'
-import { homeCopy, type HomeLocale } from './homeCopy'
+import { homeCopy, type HomeLocale, type HomeNavItem } from './homeCopy'
 import { githubUrl, useAppOrigin } from './useAppOrigin'
 
 const props = defineProps<{
   locale: HomeLocale
+  pricingLink?: HomeNavItem
   /**
    * In-page anchors only resolve on the landing itself. Elsewhere they need the
    * locale root prefixed so "#use-cases" still lands somewhere sensible.
@@ -17,7 +18,10 @@ const copy = computed(() => homeCopy[props.locale])
 const { loginUrl, openApp } = useAppOrigin()
 const mobileNavOpen = ref(false)
 
-const anchorNav = computed(() => copy.value.nav.filter((item) => item.href.startsWith('#')))
+const navigation = computed(() => props.pricingLink
+  ? [copy.value.nav[0], copy.value.nav[1], props.pricingLink, ...copy.value.nav.slice(2)]
+  : copy.value.nav)
+const anchorNav = computed(() => navigation.value.filter((item) => item.href.startsWith('#')))
 const outboundNav = computed(() => copy.value.nav.filter((item) => !item.href.startsWith('#')))
 
 function navHref(href: string): string {
@@ -54,7 +58,7 @@ onBeforeUnmount(() => {
       </a>
       <nav :aria-label="copy.header.navAria">
         <a
-          v-for="item in copy.nav"
+          v-for="item in navigation"
           :key="item.href"
           :href="navHref(item.href)"
           :target="item.external ? '_blank' : undefined"

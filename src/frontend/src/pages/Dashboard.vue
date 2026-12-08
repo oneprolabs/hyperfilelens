@@ -33,8 +33,11 @@ import type { TaskRow } from '../lib/taskApi'
 import type { UserUsageItem } from '../lib/userUsageApi'
 import { PERSONAL_USER_QUOTA_METERS } from '../lib/personalUserQuota'
 import { quotaMeterLabelKey } from '../lib/licenseQuotaDisplay'
+import { accountDashboardLink } from '@ext/platform/personal-billing/contribution'
 
+const props = defineProps<{ overviewSnapshot?: DashboardOverview }>()
 const { t, te, locale } = useI18n()
+const billingLink = computed(() => accountDashboardLink(locale.value))
 const router = useRouter()
 const isPersonal = computed(() => __HFL_EXTENSIONS_FRONTEND__
   && currentUser.value?.access_profile?.organization_mode === 'personal')
@@ -570,6 +573,11 @@ function applySection(snapshot: DashboardOverview, section: DashboardSection, pa
 function refresh() {
   requestScope?.abort()
   retryingSections.clear()
+  if (props.overviewSnapshot) {
+    requestScope = undefined
+    overview.value = props.overviewSnapshot
+    return
+  }
   requestScope = new AbortController()
   overview.value = null
   void loadDashboardOverview(t, applySection, { signal: requestScope.signal })
@@ -586,7 +594,7 @@ async function retrySection(section: DashboardSection) {
   }
 }
 
-watch(dashboardContext, refresh, { immediate: true, flush: 'sync' })
+watch([dashboardContext, () => props.overviewSnapshot], refresh, { immediate: true, flush: 'sync' })
 onMounted(() => window.addEventListener('resize', onAttentionResize))
 onUpdated(measureAttentionTextOverflow)
 onBeforeUnmount(() => {
@@ -611,6 +619,9 @@ onBeforeUnmount(() => {
             <p class="pipeline__subtitle">
               {{ t(isPersonal ? 'dashboard.personalPipelineSubtitle' : 'dashboard.pipeline.subtitle') }}
             </p>
+            <RouterLink v-if="billingLink" :to="billingLink.to" class="panel-link">
+              {{ billingLink.label }} <ArrowUpRight :size="14" />
+            </RouterLink>
           </div>
         </div>
 
@@ -733,7 +744,7 @@ onBeforeUnmount(() => {
               {{ t(sectionState('sources') === 'forbidden' ? 'errors.codes.authForbidden' : 'errors.generic.loadFailed') }}
             </div>
             <div v-else class="ribbon-card__value-row">
-              <span class="ribbon-card__value">{{ sourceAvailabilityPct }}%</span>
+              <span class="ribbon-card__value">{{ overviewSnapshot && !overview?.productionSources.total ? '—' : `${sourceAvailabilityPct}%` }}</span>
             </div>
           </div>
           <div v-if="sectionState('sources') === 'ready'" class="ribbon-card__progress-block">
@@ -794,7 +805,7 @@ onBeforeUnmount(() => {
               {{ t(sectionState('storage') === 'forbidden' ? 'errors.codes.authForbidden' : 'errors.generic.loadFailed') }}
             </div>
             <div v-else class="ribbon-card__value-row">
-              <span class="ribbon-card__value">{{ displayedStoragePct != null ? `${displayedStoragePct}%` : isPersonal ? '—' : '0%' }}</span>
+              <span class="ribbon-card__value">{{ displayedStoragePct != null ? `${displayedStoragePct}%` : isPersonal || overviewSnapshot ? '—' : '0%' }}</span>
               <span
                 v-if="storageRibbonBadgeVisible"
                 class="ribbon-card__badge"
@@ -938,8 +949,9 @@ onBeforeUnmount(() => {
         </RouterLink>
       </div>
 
+      <slot name="overview-quota" />
       <!-- 3-Column Cockpit -->
-      <div class="cockpit-grid">
+      <div class="cockpit-grid" :class="{ 'cockpit-grid--external-quota': $slots['overview-quota'] }">
         <!-- Column 1: Events + Alerts -->
         <div class="cockpit-stack">
           <section class="panel panel--fixed panel--attention cockpit-events">
@@ -1371,7 +1383,7 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-          <section class="panel panel--fixed panel--quota cockpit-quota">
+          <section v-if="!$slots['overview-quota']" class="panel panel--fixed panel--quota cockpit-quota">
             <div class="panel-head panel-head--border">
               <div class="panel-head__left">
                 <span
@@ -2623,6 +2635,10 @@ onBeforeUnmount(() => {
   .cockpit-quota {
     grid-column: 2;
     grid-row: 2;
+  }
+
+  .cockpit-grid--external-quota .cockpit-storage {
+    grid-row: 1 / span 2;
   }
 
   .cockpit-running {
