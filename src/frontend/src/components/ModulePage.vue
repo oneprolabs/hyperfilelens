@@ -165,10 +165,11 @@ watch(
           v-if="!hidePageTitle"
           class="page-header"
         >
-          <div class="page-title-row">
+          <div class="page-title-row" :class="{ 'flex-wrap justify-between': slots['title-actions'] }">
             <h1 class="page-title">
               {{ displayTitle }}
             </h1>
+            <slot name="title-actions" />
           </div>
         </div>
         <div
