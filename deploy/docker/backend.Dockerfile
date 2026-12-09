@@ -69,6 +69,14 @@ RUN --mount=type=cache,target=/root/.cache/pip \
  && pip uninstall -y uv \
  && rm -rf /tmp/backend-project /tmp/runtime-requirements.txt
 
+# Build the portable Skill bundle with the Python already in the build image.
+# Only the release manifest and verified archive enter the backend images.
+FROM backend-dependencies AS codex-plugin-release
+WORKDIR /build/integrations/codex-plugin
+COPY integrations/codex-plugin/package ./package
+COPY integrations/codex-plugin/scripts ./scripts
+RUN --network=none ./scripts/stage-release.sh /codex-plugin-release
+
 # Local development keeps dependencies in the image and bind-mounts src/backend.
 # watchfiles restarts API, worker, and scheduler processes after Python changes.
 FROM backend-dependencies AS backend-development
@@ -82,6 +90,9 @@ COPY deploy/docker/backend-entrypoint.sh /entrypoint.sh
 COPY deploy/docker/dev-process-supervisor.py /dev-process-supervisor.py
 
 RUN chmod +x /entrypoint.sh /dev-process-supervisor.py
+
+# Keep the bundle outside the runtime bind mount and after the dev dependency layer.
+COPY --from=codex-plugin-release /codex-plugin-release/ /opt/hyperfilelens/bundled/codex-plugin/
 
 EXPOSE 8000 8001
 
@@ -107,6 +118,8 @@ ARG HFL_EXTENSIONS=
 ENV HFL_EXTENSIONS=${HFL_EXTENSIONS}
 
 RUN chmod +x /entrypoint.sh
+
+COPY --from=codex-plugin-release /codex-plugin-release/ /opt/hyperfilelens/bundled/codex-plugin/
 
 EXPOSE 8000 8001
 

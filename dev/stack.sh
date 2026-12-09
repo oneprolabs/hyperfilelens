@@ -879,38 +879,79 @@ refresh_website_web_mount() {
 	compose_logged up -d --no-deps --no-build --pull never --force-recreate web
 }
 
+# Retain the raw backend build transcript, but use the dev log envelope to
+# surface just the bundled CLI milestones or a short diagnostic on failure.
+report_backend_image_build() {
+	local output_file=$1 status=$2 line
+	if [[ -n "${HFL_LOG_FILE:-}" ]]; then
+		hfl_normalize_native_stream <"${output_file}" | hfl_log_timestamp_stream "${HFL_LOG_FILE}"
+	fi
+	while IFS= read -r line; do
+		hfl_log_emit_with_component INFO hflctl "${line}"
+	done < <(sed -nE 's/^(#[0-9]+ [0-9.]+ )?\[hflctl\] (.*)$/\2/p' "${output_file}")
+	if [[ "${status}" -eq 0 ]]; then
+		hfl_log_ok "Backend development image is ready"
+	else
+		hfl_log_fail "Backend development image build failed (exit ${status})"
+		tail -n 16 "${output_file}" | hfl_normalize_native_stream | hfl_log_output_section docker
+		if [[ -n "${HFL_LOG_FILE:-}" ]]; then
+			hfl_log_info "Full build output: ${HFL_LOG_FILE}"
+		fi
+	fi
+}
+
 # Keep Compose as the default; retry only its explicit host-network consent error.
 build_dev_image() (
-	local output_file status log_start=1 bake_file=""
+	local output_file status=0 log_start=1 bake_file="" compact=0
 	output_file="$(mktemp "${TMPDIR:-/tmp}/hfl-dev-build.XXXXXX")" || return 1
 	trap 'rm -f -- "${output_file}"; [[ -z "${bake_file}" ]] || rm -f -- "${bake_file}"' EXIT
-	if [[ -f "${HFL_LOG_FILE:-}" ]]; then
-		log_start=$(( $(wc -c <"${HFL_LOG_FILE}") + 1 ))
-	fi
-	if compose_logged build "$@" 2>&1 | tee "${output_file}"; then
-		return 0
+	if [[ "${*: -1}" == worker && "${VERBOSE}" != 1 ]]; then
+		compact=1
+		compose --progress=plain build "$@" >"${output_file}" 2>&1 || status=$?
+		if [[ "${status}" -eq 0 ]]; then
+			report_backend_image_build "${output_file}" "${status}"
+			return 0
+		fi
 	else
-		status="${PIPESTATUS[0]}"
-	fi
-	# Native PTY output goes directly to the console/session log, not stdout.
-	if [[ -f "${HFL_LOG_FILE:-}" ]]; then
-		tail -c "+${log_start}" "${HFL_LOG_FILE}" >>"${output_file}"
+		if [[ -f "${HFL_LOG_FILE:-}" ]]; then
+			log_start=$(( $(wc -c <"${HFL_LOG_FILE}") + 1 ))
+		fi
+		if compose_logged build "$@" 2>&1 | tee "${output_file}"; then
+			return 0
+		else
+			status="${PIPESTATUS[0]}"
+		fi
+		# Native PTY output goes directly to the console/session log, not stdout.
+		if [[ -f "${HFL_LOG_FILE:-}" ]]; then
+			tail -c "+${log_start}" "${HFL_LOG_FILE}" >>"${output_file}"
+		fi
 	fi
 	if [[ "${status}" -ne 1 ]] \
 		|| ! grep -Fq 'additional privileges requested: pass "--allow=network.host" to grant requested privileges' "${output_file}" \
 		|| ! docker compose build --help | grep -q -- '--print'; then
+		if [[ "${compact}" -eq 1 ]]; then
+			report_backend_image_build "${output_file}" "${status}"
+		fi
 		[[ "${status}" -ne 0 ]] && return "${status}"
 		return 1
+	fi
+	if [[ "${compact}" -eq 1 && -n "${HFL_LOG_FILE:-}" ]]; then
+		hfl_normalize_native_stream <"${output_file}" | hfl_log_timestamp_stream "${HFL_LOG_FILE}"
 	fi
 	log "Retrying development image build with explicit network.host consent"
 	bake_file="$(mktemp "${TMPDIR:-/tmp}/hfl-dev-bake.XXXXXX")" || return 1
 	# Keep build arguments off terminal stdin and remove them after the build.
 	prepare_compose_files >&2 || return $?
 	compose --progress=plain build --print "$@" >"${bake_file}" || return $?
-	# Plain output keeps the exceptional retry safe through the session PTY proxy.
 	local -a command=(docker buildx bake --allow=network.host --file "${bake_file}" --progress=plain)
 	if [[ -n "${HFL_COMPOSE_TIMEOUT_SECONDS:-}" ]]; then
 		command=(timeout --foreground --kill-after=10s "${HFL_COMPOSE_TIMEOUT_SECONDS}s" "${command[@]}")
+	fi
+	if [[ "${compact}" -eq 1 ]]; then
+		status=0
+		"${command[@]}" >"${output_file}" 2>&1 || status=$?
+		report_backend_image_build "${output_file}" "${status}"
+		return "${status}"
 	fi
 	hfl_run_native_command "${command[@]}"
 )
@@ -920,6 +961,7 @@ build_dev_images() {
 	backend_fingerprint="$(cache_fingerprint \
 		.dockerignore deploy/docker/backend.Dockerfile deploy/docker/backend-entrypoint.sh \
 		deploy/docker/dev-process-supervisor.py deploy/bootstrap \
+		integrations/codex-plugin/package integrations/codex-plugin/scripts \
 		pyproject.toml uv.lock build/kopia/KOPIA_INFO.json build/kopia/dist/linux/amd64/kopia -- \
 		"apt=${MIRROR_APT}" "pip=${OPT_PIP_INDEX_URL}" \
 		"pip_host=${OPT_PIP_TRUSTED_HOST}" "kopia=${KOPIA_GIT_REF}" \

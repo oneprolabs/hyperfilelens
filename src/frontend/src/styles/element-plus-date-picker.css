@@ -100,40 +100,47 @@
   background: var(--el-fill-color-light, #f5f7fa) !important;
 }
 
-/* Backup Policy Start Time has a nested three-column time panel. Keep that
-   panel inside the date picker's editor cell instead of letting the global
-   popper overflow rule clip its right edge. */
+/* The policy editor may be stacked above other dialogs. */
 .policy-start-time-popper.el-picker__popper {
   z-index: 3600 !important;
 }
 
-.policy-start-time-popper .el-date-picker__editor-wrap .el-time-panel {
+/* Fit the nested time panel inside the clipped datetime calendar. */
+.policy-start-time-popper .el-date-picker__editor-wrap .el-time-panel,
+.integration-key-expiry-popper .el-date-picker__editor-wrap .el-time-panel {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
 }
 
-.policy-start-time-popper .el-time-spinner.has-seconds .el-time-spinner__wrapper {
+.policy-start-time-popper .el-time-spinner.has-seconds .el-time-spinner__wrapper,
+.integration-key-expiry-popper .el-time-spinner.has-seconds .el-time-spinner__wrapper {
   box-sizing: border-box;
   width: 33.3333%;
 }
 
 @media (max-width: 360px) {
   .policy-start-time-popper.el-picker__popper,
-  .policy-start-time-popper .el-date-picker {
+  .policy-start-time-popper .el-date-picker,
+  .integration-key-expiry-popper.el-picker__popper,
+  .integration-key-expiry-popper .el-date-picker {
     max-width: calc(100vw - 24px);
   }
 
   .policy-start-time-popper .el-date-picker,
-  .policy-start-time-popper .el-date-picker .el-picker-panel__content {
+  .policy-start-time-popper .el-date-picker .el-picker-panel__content,
+  .integration-key-expiry-popper .el-date-picker,
+  .integration-key-expiry-popper .el-date-picker .el-picker-panel__content {
     box-sizing: border-box;
   }
 
-  .policy-start-time-popper .el-date-picker {
+  .policy-start-time-popper .el-date-picker,
+  .integration-key-expiry-popper .el-date-picker {
     width: 100%;
   }
 
-  .policy-start-time-popper .el-date-picker .el-picker-panel__content {
+  .policy-start-time-popper .el-date-picker .el-picker-panel__content,
+  .integration-key-expiry-popper .el-date-picker .el-picker-panel__content {
     width: calc(100% - 30px);
   }
 }

@@ -35,6 +35,9 @@ def installation_org_context(user: Any, org: Organization) -> SimpleNamespace:
 
 
 def resolve_org_key(request: Request) -> str:
+    bound_key = getattr(request, "_hfl_integration_org_key", None)
+    if bound_key is not None:
+        return bound_key
     return str(
         request.headers.get("X-Org-Key", "")
         or request.query_params.get("org", "")

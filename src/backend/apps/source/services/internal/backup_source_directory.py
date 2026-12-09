@@ -131,6 +131,20 @@ def _join_child_path(parent: str, name: str, *, windows: bool) -> str:
     )
 
 
+def validate_restore_directory_name(name: str, *, windows: bool) -> None:
+    if not _valid_child_name(name):
+        raise BackupSourceDirectoryInvalid("Invalid folder name.")
+    if windows:
+        if any(char in name for char in '<>:"|?*'):
+            raise BackupSourceDirectoryInvalid("Invalid Windows folder name.")
+        if name.split(".", 1)[0].upper() in {
+            "CON", "PRN", "AUX", "NUL",
+            *(f"COM{index}" for index in range(1, 10)),
+            *(f"LPT{index}" for index in range(1, 10)),
+        }:
+            raise BackupSourceDirectoryInvalid("Reserved Windows folder name.")
+
+
 def create_backup_source_directory(
     *,
     organization_id: int,
@@ -153,15 +167,7 @@ def create_backup_source_directory(
         path=parent,
     )
     windows = _is_windows_node(target.node) and target.source_kind != "nas"
-    if windows:
-        if any(char in folder_name for char in '<>:"|?*'):
-            raise BackupSourceDirectoryInvalid("Invalid Windows folder name.")
-        if folder_name.split(".", 1)[0].upper() in {
-            "CON", "PRN", "AUX", "NUL",
-            *(f"COM{index}" for index in range(1, 10)),
-            *(f"LPT{index}" for index in range(1, 10)),
-        }:
-            raise BackupSourceDirectoryInvalid("Reserved Windows folder name.")
+    validate_restore_directory_name(folder_name, windows=windows)
     if target.source_kind == "nas" and not _is_subpath(target.root_path, target.path):
         raise BackupSourceDirectoryForbidden("Path is outside the mounted NAS directory.")
     if not node_supports_capability(target.node, RESTORE_TARGET_DIRECTORY_CREATE_CAPABILITY):
@@ -918,6 +924,7 @@ def get_backup_source_path_info(
         )
         raise BackupSourceDirectoryTimeout("Path validation timed out.")
     if not outcome.ok:
+        error_code = _agent_task_error_code(outcome)
         error = last_error
         if not error and isinstance(outcome.stream_message, dict):
             error = str(
@@ -937,9 +944,15 @@ def get_backup_source_path_info(
             target.path,
             error[:500],
         )
+        # Older Agents emit this exact error and an explicit exists=false on
+        # ENOENT. Never infer absence from an arbitrary failure or exists alone.
+        if (restore_target and not error_code and error == "path not found"
+                and isinstance(raw_result, dict) and raw_result.get("exists") is False
+                and _clean_path(str(raw_result.get("path") or "")) == target.path):
+            error_code = "PATH_NOT_FOUND"
         raise BackupSourceDirectoryError(
             error,
-            agent_error_code=_agent_task_error_code(outcome),
+            agent_error_code=error_code,
         )
 
     result = raw_result if isinstance(raw_result, dict) else {}

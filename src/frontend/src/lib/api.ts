@@ -235,7 +235,8 @@ export function isAbortError(err: unknown): boolean {
 
 function readCsrfToken(): string {
   if (typeof document === 'undefined') return ''
-  const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/)
+  const match = document.cookie.match(/(?:^|;\s*)hfl_csrftoken=([^;]+)/)
+    ?? document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/)
   return match ? decodeURIComponent(match[1]) : ''
 }
 

@@ -20,6 +20,16 @@ export function computeResponsiveDrawerWidth(
   return Math.round(Math.min(1080, Math.max(860, viewportWidth * 0.72)))
 }
 
+/** Second-layer detail drawer used by backup snapshots and other drill-downs. */
+export function computeNestedDetailDrawerSize(parentSize: string, nestedSize: string) {
+  const nestedWidth = Number.parseFloat(nestedSize)
+  const desiredWidth = Number.isFinite(nestedWidth) ? Math.min(860, nestedWidth + 40) : 840
+  const parentWidth = String(parentSize || '').trim().match(/^(\d+(?:\.\d+)?)px$/)
+  if (!parentWidth) return `${Math.round(desiredWidth)}px`
+  const width = Number(parentWidth[1])
+  return `${Math.round(Math.min(desiredWidth, width, Math.max(280, width - 48)))}px`
+}
+
 export function useResponsiveDrawerWidth(level: ResponsiveDrawerLevel = 1) {
   const drawerWidthPx = ref(computeResponsiveDrawerWidth(level))
   let resizeBound = false

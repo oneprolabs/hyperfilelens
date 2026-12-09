@@ -3,7 +3,17 @@ from rest_framework import serializers
 from apps.audit.models import AuditLog
 
 
-class AuditLogListSerializer(serializers.ModelSerializer):
+class AuditLogHTTPStatusSerializer(serializers.ModelSerializer):
+    http_status = serializers.SerializerMethodField()
+
+    def get_http_status(self, obj):
+        if obj.resource_type != "integration_api_key" or not isinstance(obj.metadata, dict):
+            return None
+        value = obj.metadata.get("http_status")
+        return value if type(value) is int and 100 <= value <= 599 else None
+
+
+class AuditLogListSerializer(AuditLogHTTPStatusSerializer):
     user_display = serializers.SerializerMethodField()
     timestamp = serializers.DateTimeField(source="created_at", read_only=True)
     organization_name = serializers.CharField(source="organization.name", read_only=True)
@@ -28,6 +38,7 @@ class AuditLogListSerializer(serializers.ModelSerializer):
             "result",
             "error_message",
             "ip_address",
+            "http_status",
             "request_method",
             "request_path",
             "correlation_id",
@@ -45,7 +56,7 @@ class AuditLogListSerializer(serializers.ModelSerializer):
         return "System"
 
 
-class AuditLogDetailSerializer(serializers.ModelSerializer):
+class AuditLogDetailSerializer(AuditLogHTTPStatusSerializer):
     user_display = serializers.SerializerMethodField()
     user_username = serializers.CharField(source="user.username", read_only=True, allow_null=True)
     timestamp = serializers.DateTimeField(source="created_at", read_only=True)
@@ -79,6 +90,7 @@ class AuditLogDetailSerializer(serializers.ModelSerializer):
             "result",
             "error_message",
             "error_code",
+            "http_status",
             "request_method",
             "request_path",
             "request_query",

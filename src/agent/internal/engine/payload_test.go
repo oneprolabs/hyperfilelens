@@ -135,6 +135,21 @@ func TestPathInfoFile(t *testing.T) {
 	}
 }
 
+func TestPathInfoReportsStableMissingCode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing")
+	result := New(nil).Run(context.Background(), Command{
+		ID:   "path-info-missing",
+		Kind: "path.info",
+		Payload: map[string]any{
+			"path":           path,
+			"restore_target": true,
+		},
+	}, nil)
+	if result.Status != "failed" || result.Result["exists"] != false || result.Result["error_code"] != "PATH_NOT_FOUND" {
+		t.Fatalf("unexpected missing path result: %#v", result)
+	}
+}
+
 func TestPathInfoSkipsMetadata(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "report.txt")

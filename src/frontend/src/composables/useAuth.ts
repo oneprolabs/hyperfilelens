@@ -25,6 +25,7 @@ import { rememberLoginOrganization } from '../lib/loginOrganizationPreference'
 import { insightPermissionHints, insightRouteRedirect } from '../lib/insightAccess'
 import { protectionRouteRedirect } from '../lib/protectionAccess'
 import { operationsRouteRedirect } from '../lib/operationsAccess'
+import { agentIntegrationRouteRedirect, canUseAgentIntegration, integrationAuditPermission } from '../lib/agentIntegrationNavigation'
 import { hasTenantHostMonitor } from '../ops/resolveRoutes'
 import { configurationRouteRedirect } from '../lib/configurationAccess'
 import { resolveGovernanceRoutes } from '../governance/resolveRoutes'
@@ -496,6 +497,10 @@ function authenticatedRouteRedirect(to: { path: string; meta: Record<string, unk
   if (insightRedirect) return insightRedirect
   const protectionRedirect = protectionRouteRedirect(to, has)
   if (protectionRedirect) return protectionRedirect
+  const integrationRedirect = agentIntegrationRouteRedirect(
+    to.path, canUseAgentIntegration(currentUser.value?.access_profile, isImpersonating()), has(integrationAuditPermission),
+  )
+  if (integrationRedirect) return integrationRedirect
   const operationsRedirect = operationsRouteRedirect(to, has, hasTenantHostMonitor())
   if (operationsRedirect) return operationsRedirect
   const configurationRedirect = configurationRouteRedirect(to, resolveGovernanceRoutes(), has)

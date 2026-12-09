@@ -6,9 +6,12 @@ import { resolveInsightEntry } from '../lib/insightAccess'
 import { resolveProtectionEntry } from '../lib/protectionAccess'
 import { resolveOperationsEntry } from '../lib/operationsAccess'
 import { hasTenantHostMonitor } from '../ops/resolveRoutes'
+import { agentIntegrationPath, canUseAgentIntegration } from '../lib/agentIntegrationNavigation'
+import { isImpersonating } from '../lib/impersonation'
 import {
   Activity,
   LayoutDashboard,
+  Plug,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -39,7 +42,7 @@ const insightRoutePrefixes = ['/node/ai-settings', '/node/knowledge-base', '/nod
 export function useAppPrimaryNav() {
   const { t } = useI18n()
   const route = useRoute()
-  const { has } = useTenantPermissions()
+  const { has, profile } = useTenantPermissions()
   const managedStorageEntry = () => __HFL_EXTENSIONS_FRONTEND__
     && resolveProtectionEntry(has) === '/node/managed-storage'
 
@@ -49,6 +52,9 @@ export function useAppPrimaryNav() {
     { to: '/insight', label: t('nav.insight'), icon: Sparkles },
     { to: '/node', label: t('nav.node'), icon: Settings },
     { to: '/ops', label: t('nav.ops'), icon: Activity },
+    ...(canUseAgentIntegration(profile?.value, isImpersonating())
+      ? [{ to: agentIntegrationPath, label: t('agentIntegration.title'), icon: Plug }]
+      : []),
   ].filter(item => {
     if (item.to === '/insight') return resolveInsightEntry(has) !== '/'
     if (item.to === '/protection' || item.to === '/node/managed-storage') {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 SENSITIVE_FIELDS = {
     "handoff_code",
+    "connection_code",
     "verifier",
     "challenge",
     "credential_digest",
@@ -30,6 +31,7 @@ SENSITIVE_FIELDS = {
     "access_key_id",
     "secret_access_key",
     "session_token",
+    "confirmation_token",
     "securitytoken",
     "issuer_ciphertext",
 }

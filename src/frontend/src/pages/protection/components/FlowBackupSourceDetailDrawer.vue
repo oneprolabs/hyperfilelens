@@ -137,7 +137,7 @@ import {
   type FlowSourceRow,
 } from '../composables/useFlowSourceAggregate'
 import { usePageRequestScope } from '../../../composables/usePageRequestScope'
-import { useResponsiveDrawerWidth } from '../../../composables/useResponsiveDrawerWidth'
+import { computeNestedDetailDrawerSize, useResponsiveDrawerWidth } from '../../../composables/useResponsiveDrawerWidth'
 import { useListSearch } from '../../../composables/useListSearch'
 import { isSnapshotRestorable } from '../lib/snapshotRestore'
 import { refreshFlowSourceDetailTab } from './flowSourceDetailRefresh'
@@ -743,14 +743,7 @@ const taskDetailDrawerSize = computed(() => {
   if (Number.isFinite(numeric) && numeric > 0) return `${Math.max(650, Math.min(775, (numeric - 120) * 1.25))}px`
   return '700px'
 })
-const snapshotDetailDrawerSize = computed(() => {
-  const nestedWidth = Number.parseFloat(nestedDrawerSize.value)
-  const desiredWidth = Number.isFinite(nestedWidth) ? Math.min(860, nestedWidth + 40) : 840
-  const outerMatch = String(props.drawerSize || '').trim().match(/^(\d+(?:\.\d+)?)px$/)
-  if (!outerMatch) return `${Math.round(desiredWidth)}px`
-  const outerWidth = Number(outerMatch[1])
-  return `${Math.round(Math.min(desiredWidth, Math.max(280, outerWidth - 48)))}px`
-})
+const snapshotDetailDrawerSize = computed(() => computeNestedDetailDrawerSize(props.drawerSize, nestedDrawerSize.value))
 const activeTaskUuid = computed(() => activeTask.value?.task_uuid || '')
 const activeTaskDependencies = computed(() =>
   (activeTask.value?.dependencies || []).filter((dependency) => dependency.is_active),

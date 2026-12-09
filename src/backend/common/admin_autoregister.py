@@ -33,6 +33,8 @@ def autoregister_project_models(*, site: admin.AdminSite | None = None) -> int:
             continue
         if model._meta.abstract or not model._meta.managed:
             continue
+        if not getattr(model, "allow_admin_autoregistration", True):
+            continue
         if admin_site.is_registered(model):
             continue
         admin_site.register(model)

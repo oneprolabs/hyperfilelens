@@ -1,0 +1,11 @@
+#!/bin/bash
+# Use the installed sibling script, never a Python module from the working directory.
+set -euo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+for candidate in /opt/homebrew/bin/python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+  if [[ -x $candidate ]] && { "$candidate" -I -S -c 'import sys; sys.exit(sys.version_info < (3, 6))'; } >/dev/null 2>&1; then
+    exec "$candidate" -I -S "$here/hflctl.py" "$@"
+  fi
+done
+printf '%s\n' 'hflctl: Install a maintained Python 3 (minimum 3.6), then retry. No pip packages are needed.' >&2
+exit 1

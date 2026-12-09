@@ -35,6 +35,15 @@ describe('Element Plus popper arrows', () => {
     )
   })
 
+  it('keeps all three time columns inside the custom key expiry calendar', () => {
+    expect(datePickerStyles).toMatch(
+      /\.integration-key-expiry-popper \.el-date-picker__editor-wrap \.el-time-panel\s*\{[^}]*box-sizing:\s*border-box;[^}]*width:\s*100%;/,
+    )
+    expect(datePickerStyles).toMatch(
+      /\.integration-key-expiry-popper \.el-time-spinner\.has-seconds \.el-time-spinner__wrapper\s*\{[^}]*width:\s*33\.3333%;/,
+    )
+  })
+
   it('clips the bordered arrow to its exposed triangular half', () => {
     expect(sharedStyles).toMatch(
       /\[data-popper-placement\^='bottom'\][\s\S]*?clip-path:\s*inset\(-3px 0 5px 0\)/,

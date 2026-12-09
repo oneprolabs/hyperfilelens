@@ -14,6 +14,7 @@ import { lazyRoute } from './lazyRoute'
 import { isDynamicImportFailure, reloadOnceForChunkLoadFailure } from './chunkLoadRecovery'
 import { LOGIN_ROUTE_NAME, withoutLegacySessionReason } from '../lib/loginNavigation'
 import { PROTECTION_RETENTION_LEGACY_ROUTE } from './legacyRoutes'
+import { agentIntegrationPath, integrationAuditPath, integrationKeysPath } from '../lib/agentIntegrationNavigation'
 
 import { prefetchAuthTurnstile } from '../composables/useTurnstileConfig'
 
@@ -212,6 +213,11 @@ export const router = createRouter({
         { path: 'ops/channels', component: OpsNotificationChannelsPage },
         { path: 'ops/delivery-history', component: OpsNotificationRecordsPage },
         { path: 'ops/audit-logs', component: OpsAuditPage },
+        { path: agentIntegrationPath.slice(1), component: lazyRoute(() => import('../pages/agent-integration/AgentIntegration.vue')) },
+        { path: integrationKeysPath.slice(1), component: lazyRoute(() => import('../pages/agent-integration/IntegrationKeys.vue')) },
+        { path: integrationAuditPath.slice(1), redirect: integrationKeysPath },
+        { path: 'account/agent-integration', redirect: agentIntegrationPath },
+        { path: 'account/integration-keys', redirect: integrationKeysPath },
         {
           path: 'account',
           component: AccountSettingsLayout,
@@ -240,6 +246,11 @@ export const router = createRouter({
 })
 
 router.beforeEach((to) => {
+  if (to.path.replace(/\/+$/, '').toLowerCase() === '/ops/audit-logs' && to.query.integration === '1') {
+    const query = { ...to.query }
+    delete query.integration
+    return { path: integrationAuditPath, query, hash: to.hash, replace: true }
+  }
   if (to.name !== LOGIN_ROUTE_NAME) return
   const query = withoutLegacySessionReason(to.query)
   if (!query) return

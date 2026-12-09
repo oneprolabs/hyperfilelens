@@ -32,6 +32,7 @@ urlpatterns = [
     path("_allauth/", include("allauth.headless.urls")),
     # REST API v1
     path("api/v1/iam/", include("apps.iam.urls")),
+    path("api/v1/agent-integration/", include("apps.agent_integration.urls")),
     path("api/v1/node/", include("apps.node.urls")),
     path("api/v1/storage/", include("apps.storage.urls")),
     path("api/v1/protection/", include("apps.protection.urls")),

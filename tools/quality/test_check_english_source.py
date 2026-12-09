@@ -73,6 +73,22 @@ class EnglishSourceCheckerTests(unittest.TestCase):
             text=True,
         )
 
+    def test_codex_plugin_sources_respect_english_boundary(self) -> None:
+        """Keep shipped prompts, examples and acceptance docs deployment-safe."""
+        relative_path = Path("integrations/codex-plugin")
+        source = CHECKER_SOURCE.resolve().parents[2] / relative_path
+        destination = self.repository_root / relative_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(
+            source,
+            destination,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+
+        result = self.run_checker()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_ignored_file_is_not_checked(self) -> None:
         """Ignore local files even when their paths and contents contain CJK."""
         ignored_directory = self.repository_root / ".tmp"

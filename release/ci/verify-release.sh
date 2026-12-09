@@ -264,6 +264,10 @@ wait_for_release_services() {
 	return 1
 }
 
+verify_installed_codex_release() {
+	python3 "${ROOT}/integrations/codex-plugin/scripts/verify_hosted_release.py" --port 11443
+}
+
 verify_installed_language_packs() {
 	local installed_version language_root
 	installed_version="$(sudo sed -n 's/^HFL_PRODUCT_VERSION=//p' /opt/hyperfilelens/.env | head -1)"
@@ -317,6 +321,7 @@ install_args=(install)
 sudo env HFL_PUBLIC_HOST="${smoke_host}" HFL_SHOW_GENERATED_CREDENTIALS=0 \
 	bash "${pkg_root}/install.sh" "${install_args[@]}"
 wait_for_release_services
+verify_installed_codex_release
 verify_installed_language_packs
 
 printf 'Running same-version in-place upgrade verification\n'
@@ -325,6 +330,7 @@ upgrade_args=(upgrade --from "${pkg_root}" --yes)
 sudo env HFL_PUBLIC_HOST="${smoke_host}" HFL_SHOW_GENERATED_CREDENTIALS=0 \
 	bash "${pkg_root}/install.sh" "${upgrade_args[@]}"
 wait_for_release_services
+verify_installed_codex_release
 verify_installed_language_packs
 
 export HFL_WEBSITE_PORT=11442

@@ -13,6 +13,7 @@ trap 'rm -rf "${tmp}"' EXIT
 # Only the explicit consent failure gets one Bake retry. Normal builds, other
 # errors, cancellation and unsupported Compose versions retain the old path.
 (
+	VERBOSE=1
 	calls="${tmp}/build-calls"
 	hint='additional privileges requested: pass "--allow=network.host" to grant requested privileges'
 	prepare_compose_files() { :; }
@@ -95,6 +96,106 @@ trap 'rm -rf "${tmp}"' EXIT
 	[[ "${actual}" -eq 9 && "$(grep -c '^bake-file:' "${calls}")" -eq 1 ]]
 	bake_file="$(sed -n 's/^bake-file://p' "${calls}")"
 	[[ ! -e "${bake_file}" ]]
+)
+
+# The default backend build records all native output, but only renders the
+# CLI milestones and final result in the shared dev log format.
+(
+	VERBOSE=0
+	HFL_LOG_COLOR=never
+	HFL_LOG_TERMINAL_TIMESTAMPS=1
+	HFL_LOG_FILE="${tmp}/compact-build.log"
+	terminal="${tmp}/compact-terminal.log"
+	consent='additional privileges requested: pass "--allow=network.host" to grant requested privileges'
+	prepare_compose_files() { :; }
+	compose_logged() { return 99; }
+	compose() {
+		case "$*" in
+		'--progress=plain build --print worker') printf '{}\n' ;;
+		'--progress=plain build worker')
+			if [[ "${fixture_retry}" -eq 1 ]]; then
+				printf '%s\n' "${consent}"
+				return 1
+			fi
+			fixture_build_output
+			;;
+		*) return 90 ;;
+		esac
+	}
+	fixture_build_output() {
+		printf '%s\n' '#1 [internal] load build context' '#16 0.2 [hflctl] Source package built and verified: package.tar.gz'
+		if [[ "${fixture_status}" -eq 0 ]]; then
+			printf '%s\n' '#16 0.4 [hflctl] Marketplace package staged and verified: marketplace.tar.gz'
+		else
+			printf '%s\n' '#16 0.4 hflctl self-test failed (exit 7)' '#16 ERROR: fixture diagnostic'
+		fi
+		return "${fixture_status}"
+	}
+	docker() {
+		case "$*" in
+		'compose build --help') printf '%s\n' '--print' ;;
+		'buildx bake --allow=network.host --file '* ) fixture_build_output ;;
+		*) return 90 ;;
+		esac
+	}
+	for fixture_retry in 0 1; do
+		for fixture_status in 0 7; do
+			: >"${HFL_LOG_FILE}"
+			actual=0
+			build_dev_image worker >"${terminal}" 2>&1 || actual=$?
+			[[ "${actual}" -eq "${fixture_status}" ]]
+			grep -F '[INFO] [hflctl] Source package built and verified:' "${terminal}" >/dev/null
+			grep -F '[internal] load build context' "${HFL_LOG_FILE}" >/dev/null
+			if [[ "${fixture_retry}" -eq 1 ]]; then
+				grep -F 'Retrying development image build' "${terminal}" >/dev/null
+				grep -F "${consent}" "${HFL_LOG_FILE}" >/dev/null
+				! grep -Fq "${consent}" "${terminal}"
+			fi
+			if [[ "${fixture_status}" -eq 0 ]]; then
+				grep -F '[INFO] [hflctl] Marketplace package staged and verified:' "${terminal}" >/dev/null
+				grep -F 'Backend development image is ready' "${terminal}" >/dev/null
+				! grep -Fq '[internal] load build context' "${terminal}"
+			else
+				grep -F 'fixture diagnostic' "${terminal}" >/dev/null
+				grep -F 'Full build output:' "${terminal}" >/dev/null
+				! grep -Fq 'Backend development image is ready' "${terminal}"
+			fi
+		done
+	done
+)
+
+# A normal up must refresh the backend when only the bundled plugin inputs
+# change. Use the real fingerprint/state helpers without building containers.
+(
+	ROOT="${tmp}/plugin-cache-repo"
+	STATE_FILE="${ROOT}/state.json"
+	DEV_OFFLINE=0
+	KOPIA_GIT_REF=fixture
+	KOPIA_ARTIFACT_MODE=fixture
+	HFL_BACKEND_BASE_IMAGE=fixture
+	HFL_FRONTEND_NODE_BASE_IMAGE=fixture
+	HFL_FRONTEND_NGINX_BASE_IMAGE=fixture
+	bundle="${ROOT}/integrations/codex-plugin"
+	mkdir -p "${bundle}/package" "${bundle}/scripts" "${ROOT}/tools/dev"
+	cp "${ROOT_REPO}/tools/dev/cache_state.py" "${ROOT}/tools/dev/cache_state.py"
+	calls="${ROOT}/build-calls"
+	docker() { [[ "$*" == 'image inspect hyperfilelens-backend:dev' || "$*" == 'image inspect hyperfilelens-frontend:dev' ]]; }
+	build_dev_image() { printf '%s\n' "$*" >>"${calls}"; }
+
+	printf '%s\n' 'original skill' >"${bundle}/package/skill"
+	printf '%s\n' 'original packager' >"${bundle}/scripts/packager"
+	build_dev_images 0
+	[[ "$(cat "${calls}")" == $'worker\nweb' ]]
+	: >"${calls}"
+	build_dev_images 0
+	[[ ! -s "${calls}" ]]
+	printf '%s\n' 'updated skill' >"${bundle}/package/skill"
+	build_dev_images 0
+	[[ "$(cat "${calls}")" == worker ]]
+	: >"${calls}"
+	printf '%s\n' 'updated packager' >"${bundle}/scripts/packager"
+	build_dev_images 0
+	[[ "$(cat "${calls}")" == worker ]]
 )
 
 # An OSS worktree changes only the runtime source bind mounts; the current
@@ -636,8 +737,23 @@ root = Path(sys.argv[1])
 for path in (root / "docker-compose.yml", root / "deploy/docker-compose.yml"):
     text = path.read_text()
     shared = text.split("x-backend-volumes: &backend-volumes\n", 1)[1].split("\nx-", 1)[0]
-    assert "  - orphan-executions:/var/log/hyperfilelens/.orphan-executions\n" in shared, path
+    assert any(
+        line.split()[-1] == "orphan-executions:/var/log/hyperfilelens/.orphan-executions"
+        for line in shared.splitlines() if line.lstrip().startswith("- ")
+    ), path
     assert "  orphan-executions:\n    driver: local\n" in text.split("\nvolumes:\n", 1)[1], path
 PY
+
+# Keyring provisioning belongs to the singleton job, before any migration.
+# API startup can only validate the mounted file, never create it.
+migrate_entrypoint="$(sed -n '/^  migrate)/,/^    ;;/p' "${backend_entrypoint}")"
+prepare_line="$(grep -nFx '    prepare_integration_keyring' <<<"${migrate_entrypoint}" | cut -d: -f1)"
+migrate_line="$(grep -nFx '    run_migrations_and_register' <<<"${migrate_entrypoint}" | cut -d: -f1)"
+[[ -n "${prepare_line}" && -n "${migrate_line}" ]]
+((prepare_line < migrate_line))
+for api_mode in api api-dev; do
+	sed -n "/^  ${api_mode})/,/^    ;;/p" "${backend_entrypoint}" \
+		| grep -Fx '    prepare_integration_keyring --check-only' >/dev/null
+done
 
 printf 'Development stack upgrade regression checks passed.\n'
