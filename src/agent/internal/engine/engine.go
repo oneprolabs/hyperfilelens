@@ -162,12 +162,22 @@ func (e *Engine) Run(ctx context.Context, cmd Command, sink ExecutionSink) (out 
 	if spec, ok, parseErr := parseRepositorySpec(p.Extra["repository"]); parseErr != nil {
 		return Result{Status: "failed", Error: parseErr.Error()}
 	} else if ok {
+		if spec.CredentialLease != nil && spec.Type == "s3" && kind == "repo.status" && stringValue(p.Extra["probe"]) == "backup_target_validation" {
+			spec.CredentialLease.checkControlClock = true
+		}
 		leaseCtx, releaseCredentials, leaseErr := e.startRepositoryCredentialLease(ctx, spec.CredentialLease)
 		if leaseErr != nil {
 			return repositoryCredentialFailure(leaseErr, nil)
 		}
 		ctx = leaseCtx
 		defer releaseCredentials()
+		if spec.CredentialLease != nil && spec.CredentialLease.checkControlClock {
+			defer func() {
+				if cause := context.Cause(leaseCtx); repositoryCredentialErrorCode(cause) != "" {
+					out = repositoryCredentialFailure(cause, nil)
+				}
+			}()
+		}
 		releaseClientState := e.acquireEphemeralKopiaServerClientState(ctx, spec)
 		defer releaseClientState()
 	}

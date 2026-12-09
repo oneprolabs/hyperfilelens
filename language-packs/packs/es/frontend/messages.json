@@ -1316,6 +1316,8 @@
       "targetValidationClockSkewReason": "Las solicitudes firmadas de S3 utilizan el reloj del host de origen. El servidor S3 rechazó la solicitud porque la marca de tiempo estaba fuera del intervalo permitido.",
       "targetValidationClockSkewCorrectTime": "Corrija la fecha, la hora y la zona horaria de {source}.",
       "targetValidationClockSkewSynchronize": "Sincronice {source} con una fuente NTP de confianza o con el servicio de hora de Windows y compruebe que la sincronización funciona correctamente.",
+      "targetValidationAgentClockAhead": "El reloj de {node} está adelantado al menos {seconds} segundos respecto al plano de control. La diferencia debe ser inferior a {limit} segundos.",
+      "targetValidationAgentClockBehind": "El reloj de {node} está atrasado al menos {seconds} segundos respecto al plano de control. La diferencia debe ser inferior a {limit} segundos.",
       "targetValidationProxySummary": "La validación del servidor Proxy de repositorios ha fallado para {source}.",
       "targetValidationProxyTitle": "Falló la conexión con el servidor de repositorios del Proxy",
       "targetValidationProxyFallback": "el host proxy seleccionado",

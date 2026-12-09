@@ -399,6 +399,53 @@ class BackupTargetValidationApiTests(TransactionTestCase):
                 self.assertNotIn("test-secret-key", json.dumps(row))
                 self.assertNotIn("repository is not connected", row["message"])
 
+    @mock.patch("apps.protection.services.backup_target_validation._managed_validation_authority")
+    @mock.patch("apps.protection.services.backup_target_validation._execute_agent_task")
+    def test_managed_s3_reports_execution_agent_clock_skew_without_raw_result(self, execute, authority):
+        authority.return_value = {"repository_authority": object()}
+        for offset, direction in ((120, "ahead of"), (-125, "behind")):
+            with self.subTest(offset=offset):
+                execute.return_value = _AgentOutcome(
+                    ok=False, status="failed", message="test-secret-key",
+                    result={
+                        "error_code": "AGENT_CLOCK_SKEW",
+                        "clock_limit_seconds": 120,
+                        "clock_offset_seconds": offset,
+                        "execution_node_name": "Untrusted agent-provided name",
+                        "arbitrary_field": "test-secret-key",
+                    },
+                )
+                row = validate_backup_targets(
+                    organization_id=self.org.id, sources=[self._source()],
+                )["results"][0]
+                self.assertEqual(row["code"], "AGENT_CLOCK_SKEW")
+                self.assertEqual(row["details"]["clock_offset_seconds"], offset)
+                self.assertEqual(row["details"]["clock_limit_seconds"], 120)
+                self.assertIn(f"{abs(offset)} seconds {direction}", row["message"])
+                self.assertTrue(row["details"]["execution_node_name"])
+                self.assertNotIn("Untrusted agent-provided name", json.dumps(row))
+                self.assertNotIn("test-secret-key", json.dumps(row))
+
+    @mock.patch("apps.protection.services.backup_target_validation._managed_validation_authority")
+    @mock.patch("apps.protection.services.backup_target_validation._execute_agent_task")
+    def test_managed_s3_distinguishes_expired_credentials_and_unverified_time(self, execute, authority):
+        authority.return_value = {"repository_authority": object()}
+        for agent_code, expected in (
+            ("REPOSITORY_CREDENTIAL_EXPIRED", "REPOSITORY_CREDENTIAL_EXPIRED"),
+            ("AGENT_CLOCK_SKEW", "AGENT_TIME_REFERENCE_UNVERIFIED"),
+        ):
+            with self.subTest(code=agent_code):
+                execute.return_value = _AgentOutcome(
+                    ok=False, status="failed", message="test-secret-key",
+                    result={"error_code": agent_code, "clock_offset_seconds": -119, "clock_limit_seconds": 120},
+                )
+                row = validate_backup_targets(
+                    organization_id=self.org.id, sources=[self._source()],
+                )["results"][0]
+                self.assertEqual(row["code"], expected)
+                self.assertNotIn("clock_offset_seconds", row["details"])
+                self.assertNotIn("test-secret-key", json.dumps(row))
+
     @mock.patch("apps.protection.services.backup_target_validation._execute_agent_task")
     def test_s3_non_clock_failure_keeps_existing_connection_error(self, execute):
         execute.return_value = _AgentOutcome(
