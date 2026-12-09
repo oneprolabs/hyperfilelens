@@ -6,21 +6,20 @@ import { Building2, ChevronDown } from 'lucide-vue-next'
 import { notifyError } from '../lib/notify'
 import { useOrganizationSwitcher } from '../composables/useOrganizationSwitcher'
 import { currentUser } from '../composables/useAuth'
-import { subscriptionMessage } from '../prototypes/personal-subscription/messages'
 
 type SwitcherState = ReturnType<typeof useOrganizationSwitcher>
 const props = withDefaults(defineProps<{
   variant?: 'desktop' | 'mobile'
   organizationSource?: Pick<SwitcherState, 'organizations' | 'loading' | 'switching' | 'currentKey' | 'currentName' | 'showSwitcher' | 'switchOrganization'>
 }>(), { variant: 'desktop' })
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const confirming = ref(false)
 const { organizations, loading, switching, currentKey, currentName,
   showSwitcher, switchOrganization } = props.organizationSource ?? useOrganizationSwitcher()
 const displayName = computed(() => !props.organizationSource && currentUser.value?.access_profile?.organization_mode === 'personal'
-  ? subscriptionMessage('personal', locale.value) : currentName.value)
+  ? t('nav.personalOrganization') : currentName.value)
 function organizationName(organization: { name: string; organization_mode?: 'personal' }) {
-  return organization.organization_mode === 'personal' ? subscriptionMessage('personal', locale.value) : organization.name
+  return organization.organization_mode === 'personal' ? t('nav.personalOrganization') : organization.name
 }
 
 async function chooseOrganization(value: string) {

@@ -557,6 +557,7 @@ export const en = {
     timezone: 'Time Zone: ',
     timezoneLabel: 'Time Zone',
     orgSwitcher: 'Organization',
+    personalOrganization: 'Personal',
     switchOrganization: 'Switch Organization',
     switchOrganizationNotice: 'Switching to {organization} will discard any unsaved changes on this page.',
     switchOrganizationConfirm: 'Switch',

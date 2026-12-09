@@ -453,6 +453,7 @@
     "timezone": "我的时区：",
     "timezoneLabel": "时区",
     "orgSwitcher": "组织",
+    "personalOrganization": "个人",
     "languageLabel": "语言",
     "languageSwitchDetail": "{current} · 切换到 {language}",
     "switchLanguage": "切换到 {language}",
