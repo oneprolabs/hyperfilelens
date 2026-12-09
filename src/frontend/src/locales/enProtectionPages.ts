@@ -509,6 +509,8 @@ export const enProtectionPages = {
     targetValidationClockSkewReason: 'S3 signed requests use the source host clock. The S3 server rejected this request because its timestamp was outside the allowed range.',
     targetValidationClockSkewCorrectTime: 'On {source}, correct the date, time, and time zone.',
     targetValidationClockSkewSynchronize: 'Synchronize {source} with a trusted NTP source or Windows Time service and verify that time synchronization is healthy.',
+    targetValidationAgentClockAhead: '{node} is at least {seconds} seconds ahead of the control plane. The time difference must be less than {limit} seconds.',
+    targetValidationAgentClockBehind: '{node} is at least {seconds} seconds behind the control plane. The time difference must be less than {limit} seconds.',
     targetValidationProxySummary: 'Proxy Repository Server validation failed for {source}.',
     targetValidationProxyTitle: 'Proxy Repository Server connection failed',
     targetValidationProxyFallback: 'the selected Proxy Host',

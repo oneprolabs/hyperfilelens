@@ -62,6 +62,8 @@ const messages: Record<string, string> = {
   'protection.backupsPage.targetValidationClockSkewReason': 'S3 rejected the signed request timestamp.',
   'protection.backupsPage.targetValidationClockSkewCorrectTime': 'Correct date, time, and time zone on {source}.',
   'protection.backupsPage.targetValidationClockSkewSynchronize': 'Synchronize {source} with NTP or Windows Time.',
+  'protection.backupsPage.targetValidationAgentClockAhead': '{node} is at least {seconds} seconds ahead of the control plane. The time difference must be less than {limit} seconds.',
+  'protection.backupsPage.targetValidationAgentClockBehind': '{node} is at least {seconds} seconds behind the control plane. The time difference must be less than {limit} seconds.',
   'protection.backupsPage.targetValidationProxySummary': 'Proxy validation failed for {source}.',
   'protection.backupsPage.targetValidationProxyTitle': 'Proxy Repository Server connection failed',
   'protection.backupsPage.targetValidationProxyFallback': 'the selected Proxy Host',
@@ -196,6 +198,37 @@ describe('backup target validation failure details', () => {
       stage: 'repository_connect',
       remediation: 'synchronize_source_time',
     })
+  })
+
+  it('guides the actual execution Agent to synchronize when control-plane skew blocks validation', () => {
+    const result: BackupTargetValidationResult = {
+      key: 'host:agent:52', status: 'failed', code: 'AGENT_CLOCK_SKEW',
+      message: 'proxy-1 is at least 125 seconds behind the control plane. The time difference must be less than 120 seconds.',
+      details: {
+        stage: 'managed_storage_credentials', execution_node_name: 'proxy-1',
+        clock_offset_seconds: -125, clock_limit_seconds: 120,
+      },
+    }
+    const details = backupTargetValidationFailureDetails({ result, sourceName: 'source-1', t })
+    expect(details.summary).toBe(result.message)
+    expect(details.issue).toBe(result.message)
+    expect(details.resolutions).toContain('Synchronize proxy-1 with NTP or Windows Time.')
+    expect(details.resolutions?.join(' ')).not.toContain('source-1')
+    const localized = createI18n({ legacy: false, locale: 'zh-hans', messages: { 'zh-hans': zh } })
+    expect(backupTargetValidationFailureSummary({ result, sourceName: 'source-1', t: localized.global.t }))
+      .toBe(zh.protection.backupsPage.targetValidationAgentClockBehind
+        .replace('{node}', 'proxy-1').replace('{seconds}', '125').replace('{limit}', '120'))
+  })
+
+  it('does not suggest clock or NAS changes for genuine credential expiration', () => {
+    const result: BackupTargetValidationResult = {
+      key: 'host:agent:52', status: 'failed', code: 'REPOSITORY_CREDENTIAL_EXPIRED',
+      message: 'The temporary storage credentials have expired. Retry to request fresh credentials.',
+      details: { stage: 'managed_storage_credentials' },
+    }
+    const details = backupTargetValidationFailureDetails({ result, sourceName: 'source-1', t })
+    expect(details.issue).toBe(result.message)
+    expect(details.resolutions).toHaveLength(1)
   })
 
   it('explains a missing Proxy Repository Server address and how to configure it', () => {

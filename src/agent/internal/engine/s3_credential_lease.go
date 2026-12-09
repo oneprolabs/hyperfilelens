@@ -32,9 +32,10 @@ type temporaryS3Identity struct {
 }
 
 type repositoryCredentialLease struct {
-	Path      string
-	Token     string
-	ExpiresAt time.Time
+	Path              string
+	Token             string
+	ExpiresAt         time.Time
+	checkControlClock bool
 }
 
 var repositoryCredentialLeasePath = regexp.MustCompile(`^/api/v1/subscription/managed-storage/leases/[a-f0-9-]{36}/$`)
@@ -89,12 +90,39 @@ func repositoryCredentialDenial(body io.Reader) error {
 	return credentialRefreshError{}
 }
 
+func repositoryCredentialErrorCode(err error) string {
+	var skew repositoryClockSkewError
+	switch {
+	case errors.As(err, &skew):
+		return "AGENT_CLOCK_SKEW"
+	case errors.Is(err, errRepositoryTimeReference):
+		return "AGENT_TIME_REFERENCE_UNVERIFIED"
+	case errors.Is(err, errRepositoryIdentityExpired):
+		return "REPOSITORY_CREDENTIAL_EXPIRED"
+	case errors.Is(err, errRepositoryLeaseExpired):
+		return "REPOSITORY_EXECUTION_LEASE_EXPIRED"
+	case errors.Is(err, errRepositoryLifetimeInsufficient):
+		return "REPOSITORY_CREDENTIAL_EXPIRING"
+	case errors.Is(err, errRepositoryIdentityInvalid):
+		return "REPOSITORY_CREDENTIAL_INVALID"
+	case errors.Is(err, errRepositoryUserStorageLimit):
+		return repositoryUserStorageLimitCode
+	default:
+		return ""
+	}
+}
+
 func repositoryCredentialFailure(err error, result map[string]any) Result {
-	if errors.Is(err, errRepositoryUserStorageLimit) {
+	if code := repositoryCredentialErrorCode(err); code != "" {
 		if result == nil {
 			result = make(map[string]any)
 		}
-		result["error_code"] = repositoryUserStorageLimitCode
+		result["error_code"] = code
+		var skew repositoryClockSkewError
+		if errors.As(err, &skew) {
+			result["clock_offset_seconds"] = int64(skew.minimumOffset / time.Second)
+			result["clock_limit_seconds"] = int64(managedTargetClockLimit / time.Second)
+		}
 	}
 	return Result{Status: "failed", Result: result, Error: err.Error()}
 }
@@ -115,6 +143,7 @@ func (e credentialRefreshError) Error() string {
 type repositoryLeaseTiming struct {
 	poll, retryMin, retryMax, safetyMargin, initialWindow time.Duration
 	now                                                   func() time.Time
+	transport                                             http.RoundTripper
 }
 
 func defaultRepositoryLeaseTiming(interval time.Duration) repositoryLeaseTiming {
@@ -191,7 +220,9 @@ func (e *Engine) startRepositoryCredentialLeaseWithTiming(
 			return http.ErrUseLastResponse
 		},
 	}
-	if tlsclient.InsecureTLSEnabled() {
+	if timing.transport != nil {
+		client.Transport = timing.transport
+	} else if tlsclient.InsecureTLSEnabled() {
 		client.Transport = tlsclient.Transport()
 	}
 	taskCtx, cancel := context.WithCancelCause(ctx)
@@ -207,12 +238,23 @@ func (e *Engine) startRepositoryCredentialLeaseWithTiming(
 		return ctx, nil, fmt.Errorf("cannot prepare temporary storage credentials")
 	}
 	path := filepath.Join(dir, "identity.json")
-	deadline := timing.now().Add(timing.initialWindow)
+	started := timing.now()
+	deadline := started.Add(timing.initialWindow)
+	legacyDeadline := deadline
 	if !lease.ExpiresAt.IsZero() {
-		deadline = minTime(deadline, lease.ExpiresAt.Add(-timing.safetyMargin))
+		// Keep the original behavior for legacy responses. This absolute time
+		// cannot be applied to a clock-skew-aware startup before redemption.
+		legacyDeadline = minTime(deadline, lease.ExpiresAt.Add(-timing.safetyMargin))
 	}
-	fetch := func() error {
-		remaining := deadline.Sub(timing.now())
+	possiblyVerified := lease.checkControlClock && base.Scheme == "https" && !tlsclient.InsecureTLSEnabled()
+	if !possiblyVerified {
+		deadline = legacyDeadline
+	}
+	usingControlTime := false
+	firstIdentity := true
+	fetchOnce := func() error {
+		sent := timing.now()
+		remaining := deadline.Sub(sent)
 		if remaining <= 0 {
 			return errRepositoryCredentialRefresh
 		}
@@ -246,28 +288,62 @@ func (e *Engine) startRepositoryCredentialLeaseWithTiming(
 			return credentialRefreshError{retryable: response.StatusCode == http.StatusRequestTimeout ||
 				response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500 && response.StatusCode <= 599}
 		}
-		var identity temporaryS3Identity
+		var payload struct {
+			temporaryS3Identity
+			ServerTime json.RawMessage `json:"server_time"`
+		}
 		decoder := json.NewDecoder(io.LimitReader(response.Body, 65537))
-		if err := decoder.Decode(&identity); err != nil || decoder.Decode(new(any)) != io.EOF {
+		if err := decoder.Decode(&payload); err != nil || decoder.Decode(new(any)) != io.EOF {
 			return fmt.Errorf("invalid temporary storage credential response")
 		}
 		now := timing.now()
-		if identity.AccessKeyID == "" || identity.SecretAccessKey == "" || identity.SessionToken == "" ||
-			!now.Add(60*time.Second).Before(identity.ExpiresAt) || identity.ExpiresAt.After(now.Add(960*time.Second)) ||
-			!now.Add(timing.safetyMargin).Before(identity.LeaseExpiresAt) ||
-			identity.LeaseExpiresAt.After(now.Add(31*time.Minute)) {
-			return fmt.Errorf("temporary storage credentials expired or incomplete")
-		}
 		// A response that arrived after the previous safety deadline cannot
 		// revive an execution which should already have stopped.
 		if !now.Before(deadline) {
 			return errRepositoryCredentialRefresh
 		}
+		identity := payload.temporaryS3Identity
+		var nextDeadline time.Time
+		verifiedPeer := response.TLS != nil && len(response.TLS.VerifiedChains) != 0
+		verifyControlTime := lease.checkControlClock && verifiedPeer && len(payload.ServerTime) > 0
+		if verifyControlTime {
+			var err error
+			identity, nextDeadline, err = validateManagedTargetIdentity(identity, payload.ServerTime, sent, now, timing.safetyMargin)
+			if err != nil {
+				return err
+			}
+		} else {
+			if usingControlTime {
+				return errRepositoryTimeReference
+			}
+			if firstIdentity && !now.Before(legacyDeadline) {
+				return errRepositoryCredentialRefresh
+			}
+			if identity.AccessKeyID == "" || identity.SecretAccessKey == "" || identity.SessionToken == "" ||
+				!now.Add(60*time.Second).Before(identity.ExpiresAt) || identity.ExpiresAt.After(now.Add(960*time.Second)) ||
+				!now.Add(timing.safetyMargin).Before(identity.LeaseExpiresAt) ||
+				identity.LeaseExpiresAt.After(now.Add(31*time.Minute)) {
+				return fmt.Errorf("temporary storage credentials expired or incomplete")
+			}
+			nextDeadline = minTime(identity.ExpiresAt, identity.LeaseExpiresAt).Add(-timing.safetyMargin)
+		}
 		if err := publishTemporaryS3Identity(installationRoot, path, identity); err != nil {
 			return err
 		}
-		deadline = minTime(identity.ExpiresAt, identity.LeaseExpiresAt).Add(-timing.safetyMargin)
+		if current := timing.now(); verifyControlTime && (!current.Before(deadline) || !current.Before(nextDeadline)) {
+			return errRepositoryCredentialRefresh
+		}
+		deadline = nextDeadline
+		firstIdentity = false
+		usingControlTime = verifyControlTime
 		return nil
+	}
+	fetch := func() error {
+		err := fetchOnce()
+		if errors.Is(err, errRepositoryTimeReference) && timing.now().Before(deadline) {
+			return fetchOnce()
+		}
+		return err
 	}
 	// Start-up outages get the same bounded retry treatment, but no workload
 	// starts before the first authenticated, complete identity is available.
@@ -315,6 +391,9 @@ func (e *Engine) startRepositoryCredentialLeaseWithTiming(
 				cause = errRepositoryCredentialRefresh
 			} else if errors.Is(err, errRepositoryUserStorageLimit) {
 				cause = errRepositoryUserStorageLimit
+			}
+			if lease.checkControlClock && repositoryCredentialErrorCode(err) != "" {
+				cause = err
 			}
 			cancel(cause)
 			return

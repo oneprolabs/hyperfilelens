@@ -31,6 +31,7 @@ const proxyRepositoryCodes = new Set([
   'PROXY_REPOSITORY_SERVER_CONNECTION_FAILED',
 ])
 const s3ClockSkewCode = 'S3_CLOCK_SKEW'
+const agentClockSkewCode = 'AGENT_CLOCK_SKEW'
 const mountHelperRemediations = new Set([
   'install_nas_mount_helper',
   'repair_nas_mount_helper',
@@ -64,6 +65,19 @@ export function backupTargetValidationFailureSummary({
   sourceName,
   t,
 }: ValidationFailureDetailsInput): string {
+  if (result.code === agentClockSkewCode && result.details) {
+    const { clock_offset_seconds: offset, clock_limit_seconds: limit } = result.details
+    if (typeof offset === 'number' && typeof limit === 'number' && Math.abs(offset) >= limit && limit > 0) {
+      return t(offset > 0
+        ? 'protection.backupsPage.targetValidationAgentClockAhead'
+        : 'protection.backupsPage.targetValidationAgentClockBehind', {
+        node: mountHelperNodeLabel(result.details, t), seconds: Math.abs(offset), limit,
+      })
+    }
+  }
+  if (result.details?.stage === 'managed_storage_credentials') {
+    return result.message || t('protection.backupsPage.targetValidationFailedSummary')
+  }
   if (result.code === s3ClockSkewCode) {
     return t('protection.backupsPage.targetValidationClockSkewSummary')
   }
@@ -88,6 +102,24 @@ function backupTargetValidationFailureDetailsBase({
   const input = { result, sourceName, t, title, validationKind }
   const message = String(result.message || '').trim()
     || t('protection.backupsPage.targetValidationFailedFallback')
+
+  if (result.details?.stage === 'managed_storage_credentials') {
+    const node = mountHelperNodeLabel(result.details, t)
+    const summary = backupTargetValidationFailureSummary(input)
+    return {
+      title: validationFailureTitle(input),
+      summary,
+      errorCode: result.code || undefined,
+      issue: summary,
+      resolutions: [
+        ...(result.code === agentClockSkewCode
+          ? [t('protection.backupsPage.targetValidationClockSkewSynchronize', { source: node })]
+          : []),
+        validationRetryStep(input),
+      ],
+      rawDetail: { error_code: result.code, ...result.details },
+    }
+  }
 
   if (result.code === s3ClockSkewCode) {
     return {

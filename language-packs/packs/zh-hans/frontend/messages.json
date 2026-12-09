@@ -1316,6 +1316,8 @@
       "targetValidationClockSkewReason": "S3 签名请求使用源主机时钟。 S3 服务器拒绝了此请求，因为其时间戳超出了允许的范围。",
       "targetValidationClockSkewCorrectTime": "在 {source} 上，更正日期、时间和时区。",
       "targetValidationClockSkewSynchronize": "将 {source} 与受信任的 NTP 源或 Windows 时间服务同步，并验证时间同步是否正常。",
+      "targetValidationAgentClockAhead": "{node} 的系统时间比控制端至少快 {seconds} 秒。允许的时差小于 {limit} 秒。",
+      "targetValidationAgentClockBehind": "{node} 的系统时间比控制端至少慢 {seconds} 秒。允许的时差小于 {limit} 秒。",
       "targetValidationProxySummary": "Proxy {source} 的存储仓库服务器验证失败。",
       "targetValidationProxyTitle": "Proxy 存储仓库服务器连接失败",
       "targetValidationProxyFallback": "选定的代理主机",

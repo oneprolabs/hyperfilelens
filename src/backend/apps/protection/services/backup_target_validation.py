@@ -83,6 +83,15 @@ _S3_CLOCK_SKEW_MARKERS = (
     "the difference between the request time and the server's time is too large",
     "request time is too skewed",
 )
+MANAGED_TARGET_CLOCK_LIMIT_SECONDS = 120
+_AGENT_CLOCK_SKEW = "AGENT_CLOCK_SKEW"
+_MANAGED_CREDENTIAL_FAILURE_MESSAGES = {
+    "AGENT_TIME_REFERENCE_UNVERIFIED": "Control-plane time could not be verified. Retry the target validation.",
+    "REPOSITORY_CREDENTIAL_EXPIRED": "The temporary storage credentials have expired. Retry to request fresh credentials.",
+    "REPOSITORY_EXECUTION_LEASE_EXPIRED": "The storage execution lease has expired. Retry the target validation.",
+    "REPOSITORY_CREDENTIAL_EXPIRING": "The temporary storage credentials or execution lease are too close to expiry. Retry the target validation.",
+    "REPOSITORY_CREDENTIAL_INVALID": "The temporary storage credential response has missing fields or an invalid lifetime.",
+}
 _NAS_MOUNT_HELPER_RESULTS = {
     (
         "NAS_MOUNT_HELPER_MISSING",
@@ -583,6 +592,7 @@ def _validate_s3_route(
                 repository_endpoint_type=assignment.request.repository_endpoint_type,
             )
         )
+        authority = _managed_validation_authority(assignment)
         outcome = _execute_agent_task(
             organization_id=organization_id,
             node_id=assignment.target.node.id,
@@ -597,11 +607,13 @@ def _validate_s3_route(
             registry=registry,
             deadline=validation_deadline,
             max_wait_seconds=TARGET_VALIDATION_AGENT_SECONDS,
-            **_managed_validation_authority(assignment),
+            **authority,
         )
         return _s3_outcome_result(
             outcome,
             repository=assignment.repository,
+            managed_backup_validation=bool(authority) and assignment.probe == "backup_target_validation",
+            execution_node_name=assignment.target.node.name,
         )
     except Exception as exc:
         return _validation_exception_result(exc, repository=assignment.repository)
@@ -1562,7 +1574,46 @@ def _s3_outcome_result(
     outcome: _AgentOutcome,
     *,
     repository: Repository,
+    managed_backup_validation: bool = False,
+    execution_node_name: str = "",
 ) -> TargetValidationResult:
+    if managed_backup_validation and not outcome.ok and not outcome.timed_out:
+        code = outcome.result.get("error_code")
+        if code == _AGENT_CLOCK_SKEW:
+            offset = outcome.result.get("clock_offset_seconds")
+            limit = outcome.result.get("clock_limit_seconds")
+            if (
+                type(offset) is int and type(limit) is int
+                and limit == MANAGED_TARGET_CLOCK_LIMIT_SECONDS
+                and limit <= abs(offset) <= 9_223_372_036
+            ):
+                direction = "ahead of" if offset > 0 else "behind"
+                node = execution_node_name or "The execution Agent"
+                return TargetValidationResult(
+                    status="failed",
+                    code=_AGENT_CLOCK_SKEW,
+                    message=(
+                        f"{node} is at least {abs(offset)} seconds {direction} the control plane. "
+                        f"The time difference must be less than {limit} seconds."
+                    ),
+                    details={
+                        "stage": "managed_storage_credentials",
+                        "remediation": "synchronize_execution_agent_time",
+                        "execution_node_name": execution_node_name,
+                        "clock_offset_seconds": offset,
+                        "clock_limit_seconds": limit,
+                    },
+                    task_id=outcome.task_id,
+                )
+            code = "AGENT_TIME_REFERENCE_UNVERIFIED"
+        if isinstance(code, str) and code in _MANAGED_CREDENTIAL_FAILURE_MESSAGES:
+            return TargetValidationResult(
+                status="failed",
+                code=code,
+                message=_MANAGED_CREDENTIAL_FAILURE_MESSAGES[code],
+                details={"stage": "managed_storage_credentials"},
+                task_id=outcome.task_id,
+            )
     if not outcome.ok and not outcome.timed_out and _is_s3_clock_skew_failure(outcome):
         return TargetValidationResult(
             status="failed",
