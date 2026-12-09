@@ -5,7 +5,7 @@ import type { Composer } from 'vue-i18n'
 import { useResponsiveLayout } from '../../composables/useResponsiveLayout'
 import BillingTable from './BillingTable.vue'
 import BillingStatus from './BillingStatus.vue'
-import { billingRecordFor, type OrderStatus } from './model'
+import { billingRecordFor, orderStatusLabelKey, type OrderStatus } from './model'
 
 const { composer, productTable } = defineProps<{
   composer: Composer
@@ -23,7 +23,6 @@ const { composer, productTable } = defineProps<{
   cancelledBillId?: string
   productTable?: boolean
   loading?: boolean
-  searchField?: 'orderNumber' | 'description'
   pagination?: { page: number; pageSize: number; total?: number }
   searchApplied?: boolean
   filterKey?: string
@@ -32,11 +31,15 @@ const { composer, productTable } = defineProps<{
 const orderQuery = defineModel<string>('query', { required: true })
 const typeFilter = defineModel<string>('type', { default: '' })
 const statusFilter = defineModel<string>('status', { required: true })
-const emit = defineEmits<{ clear: []; refresh: []; copy: [id: string]; details: [id: string]; action: [order: OrderRow]; reorder: [order: OrderRow]; 'update:searchField': [value: 'orderNumber' | 'description']; search: []; clearSearch: []; page: [value: number]; pageSize: [value: number] }>()
+const planFilter = defineModel<string>('planFilter', { default: '' })
+const emit = defineEmits<{ clear: []; refresh: []; copy: [id: string]; details: [id: string]; action: [order: OrderRow]; reorder: [order: OrderRow]; search: []; clearSearch: []; page: [value: number]; pageSize: [value: number] }>()
 const { t } = composer
+const planChoices = (['plus', 'pro'] as const).flatMap(plan => (['monthly', 'yearly'] as const).map(cycle => ({ plan, cycle, value: `${plan}:${cycle}` })))
 const { isPhone } = useResponsiveLayout()
 const orderColumns = ['orderNumber', 'orderDate', 'description', 'amount', 'status', 'action'] as const
-const statusFilterLabel = (status: OrderStatus) => t(status === 'activationIssue' && productTable ? 'hflOrderActivationNeedsAttention' : status)
+const orderColumnLabels = { orderDate: 'orderCreatedDate', description: 'planAndCycle', status: 'orderStatusLabel' } as const
+const columnLabel = (column: typeof orderColumns[number]) => t(productTable && column in orderColumnLabels ? orderColumnLabels[column as keyof typeof orderColumnLabels] : column)
+const statusFilterLabel = (status: OrderStatus) => t(orderStatusLabelKey(status))
 function handleSearchEnter(event: Event | KeyboardEvent) {
   if (!(event instanceof KeyboardEvent) || event.isComposing || event.keyCode === 229) return
   emit('search')
@@ -54,12 +57,12 @@ function handleSearchEnter(event: Event | KeyboardEvent) {
       </button>
     </div>
     <BillingTable
-      :product-table="productTable" :label="t('ordersTab')" :columns="orderColumns" :column-label="t"
+      :product-table="productTable" :label="t('ordersTab')" :columns="orderColumns" :column-label="columnLabel"
       :loading="loading" resize-key="personal-billing.orders" :empty-label="t(failed ? 'billingRecordsLoadFailed' : (searchApplied ?? Boolean(orderCount)) ? 'noMatchingBills' : 'noBills')"
       :pagination="pagination" @page="emit('page', $event)" @page-size="emit('pageSize', $event)"
-      :reset-key="filterKey ?? JSON.stringify([searchField, orderQuery, typeFilter, statusFilter])"
+      :reset-key="filterKey ?? JSON.stringify([planFilter, orderQuery, typeFilter, statusFilter])"
       :fixed-left-column="isPhone ? undefined : 'orderNumber'" fixed-right-column="action"
-      :column-widths="{ orderNumber: 230, orderDate: 125, description: 210, amount: 140, status: 130, action: 156 }"
+      :column-widths="{ orderNumber: 230, orderDate: 160, description: 210, amount: 140, status: 130, action: 156 }"
       :rows="filteredOrders" :row-key="order => order.id" :row-attributes="order => ({ 'data-bill-order': order.id })"
     >
       <template v-if="productTable && $slots.toolbar" #toolbar><slot name="toolbar" /></template>
@@ -67,16 +70,13 @@ function handleSearchEnter(event: Event | KeyboardEvent) {
         <ElSelect v-if="orderType" v-model="typeFilter" clearable style="width: 160px" :placeholder="t('allTypes')" :aria-label="t('allTypes')">
           <ElOption v-for="item in ['purchase', 'upgrade', 'renewal']" :key="item" :value="item" :label="t(item)" />
         </ElSelect>
-        <ElSelect v-model="statusFilter" clearable style="width: 150px" :placeholder="t('allStatuses')" :aria-label="t('allStatuses')">
+        <ElSelect v-model="statusFilter" clearable style="width: 165px" :placeholder="t('allOrderStatuses')" :aria-label="t('allOrderStatuses')">
           <ElOption v-for="item in orderStatuses" :key="item" :value="item" :label="statusFilterLabel(item)" />
         </ElSelect>
-        <ElInput v-model="orderQuery" class="hfl-list-search hfl-list-search-group" size="small" clearable maxlength="100" :placeholder="t('orderSearchPlaceholder')" :aria-label="t(searchField === 'description' ? 'orderDescriptionSearch' : 'orderNumberSearch')" @keydown.enter="handleSearchEnter" @clear="emit('clearSearch')">
-          <template #prepend>
-            <ElSelect :model-value="searchField ?? 'orderNumber'" :aria-label="t('orderSearchField')" @update:model-value="emit('update:searchField', $event)">
-              <ElOption value="orderNumber" :label="t('orderNumber')" />
-              <ElOption value="description" :label="t('description')" />
-            </ElSelect>
-          </template>
+        <ElSelect v-model="planFilter" clearable value-on-clear="" style="width: 194px" :placeholder="t('allOrderPlanCycles')" :aria-label="t('planAndCycle')">
+          <ElOption v-for="choice in planChoices" :key="choice.value" :value="choice.value" :label="`${t(choice.plan)} · ${t(choice.cycle)}`" />
+        </ElSelect>
+        <ElInput v-model="orderQuery" class="hfl-list-search" size="small" clearable maxlength="100" :placeholder="t('orderNumberSearch')" :aria-label="t('orderNumberSearch')" @keydown.enter="handleSearchEnter" @clear="emit('clearSearch')">
           <template #prefix><Search :size="16" class="hfl-list-search__icon" aria-hidden="true" /></template>
         </ElInput>
         <slot name="filters" />
@@ -99,8 +99,8 @@ function handleSearchEnter(event: Event | KeyboardEvent) {
       <template #cell="{ column, row: order }">
         <div v-if="column === 'orderNumber'" :class="productTable ? 'flex min-w-0 items-center gap-2' : 'billing-record-actions billing-order-number'" :data-bill-order="productTable ? order.id : undefined">
           <a :class="productTable ? 'hfl-table-name-link hfl-table-name-link--single' : 'btn link'" :href="orderHref(order.id)" @click.left.exact.prevent="emit('details', order.id)">{{ order.id }}</a>
-          <ElButton v-if="productTable" link size="small" class="shrink-0" :aria-label="t('copyOrderNumberFor', { order: order.id })" :title="t('copyOrderNumber')" @click="emit('copy', order.id)"><Copy :size="14" aria-hidden="true" /></ElButton>
-          <button v-else type="button" class="btn icon-only" :aria-label="t('copyOrderNumberFor', { order: order.id })" :title="t('copyOrderNumber')" @click="emit('copy', order.id)"><Copy :size="14" aria-hidden="true" /></button>
+          <ElButton v-if="productTable" link size="small" class="shrink-0 hfl-table-no-tooltip" :aria-label="t('copyOrderNumberFor', { order: order.id })" @click="emit('copy', order.id)"><Copy :size="14" aria-hidden="true" /></ElButton>
+          <button v-else type="button" class="btn icon-only hfl-table-no-tooltip" :aria-label="t('copyOrderNumberFor', { order: order.id })" @click="emit('copy', order.id)"><Copy :size="14" aria-hidden="true" /></button>
         </div>
         <template v-else-if="column === 'orderDate'">{{ orderDate(order) }}</template>
         <div v-else-if="column === 'description' && productTable">

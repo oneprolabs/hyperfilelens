@@ -6,9 +6,9 @@ const range = defineModel<[string, string] | null>({ required: true })
 
 function recentDays(days: number): [Date, Date] {
   const now = new Date()
-  const year = now.getUTCFullYear()
-  const month = now.getUTCMonth()
-  const day = now.getUTCDate()
+  const year = now.getFullYear()
+  const month = now.getMonth()
+  const day = now.getDate()
   return [new Date(year, month, day - days + 1), new Date(year, month, day)]
 }
 </script>

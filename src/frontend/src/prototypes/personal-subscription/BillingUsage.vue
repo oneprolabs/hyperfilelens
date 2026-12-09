@@ -26,7 +26,10 @@ const { t } = composer
   <section class="billing-card bundle-included" :class="{ 'bundle-usage-overview': view === 'usage', 'bc-usage-compact': inactive }" :aria-label="view === 'usage' ? t(inactive ? 'usage' : 'usageForPlan', { plan: t(current.id) }) : undefined">
     <header v-if="view !== 'usage'">
       <h3>{{ t('usageForPlan', { plan: t(current.id) }) }}</h3>
-      <button type="button" class="btn link" @click="emit('go', 'usage')">{{ t('viewUsage') }}</button>
+      <a class="bc-dialog-link" :href="href('usage')" @click.left.exact.prevent="emit('go', 'usage')">
+        <span>{{ t('viewUsage') }}</span>
+        <ChevronRight class="icon" aria-hidden="true" />
+      </a>
     </header>
     <div v-for="meter in meters" :key="meter.key" class="bundle-meter">
       <div class="bundle-meter-heading"><strong>{{ meter.label }}</strong><span :class="{ 'billing-state neutral': inactive && meter.key === 'token' }">{{ meter.used }}<template v-if="meter.limit !== null"> / {{ meter.limit }}</template></span></div>
@@ -43,7 +46,6 @@ const { t } = composer
         <span>{{ t('output') }} <strong>{{ meter.breakdown.output }}</strong></span>
       </div>
     </div>
-    <a v-if="view !== 'usage'" class="bc-dialog-link" :href="href('usage')" @click.left.exact.prevent="emit('go', 'usage')">{{ t('viewUsageDetails') }}<ChevronRight class="icon" aria-hidden="true" /></a>
     <footer v-if="view === 'usage'" class="bc-usage-meta">
       <span v-if="generatedAt" role="status">{{ t('usageGeneratedAt', { time: generatedAt }) }}</span>
       <button type="button" class="btn link" @click="emit('refresh')">

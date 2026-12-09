@@ -528,7 +528,7 @@ button:disabled {
 }
 
 .bundle-usage-overview .bundle-meter {
-  padding-block: 16px 20px;
+  padding-block: 16px;
 }
 
 .bc-quota-notice-with-action {
@@ -574,7 +574,6 @@ button:disabled {
   flex-wrap: wrap;
   align-items: center;
   gap: 0 8px;
-  margin-block-start: 8px;
   padding-block-start: 4px;
   border-block-start: 1px solid var(--border);
   color: var(--muted);
@@ -2050,6 +2049,18 @@ button:disabled {
   margin: 0;
 }
 
+.bc-checkout-grid--upgrade-preview .bc-checkout-total {
+  display: grid;
+  flex-basis: 100%;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px 12px;
+}
+
+.bc-checkout-grid--upgrade-preview .bc-checkout-total dd {
+  text-align: end;
+}
+
 .bc-upgrade-comparison {
   margin-block-start: 16px;
 }
@@ -2159,8 +2170,11 @@ button:disabled {
 }
 
 .bc-checkout-secondary-button:not(:disabled):is(:hover, :focus-visible) {
-  background: color-mix(in srgb, var(--purple) 6%, transparent);
   color: var(--purple);
+}
+
+.bc-checkout-secondary-button:not(.bc-checkout-help-link, :disabled):is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--purple) 6%, transparent);
 }
 
 .bc-checkout-secondary-button:focus-visible {
@@ -2758,25 +2772,6 @@ button:disabled {
   gap: 12px;
 }
 
-.bc-billing-support-field + .bc-billing-support-field {
-  padding-block-start: 12px;
-  border-block-start: 1px solid var(--border);
-}
-
-.bc-billing-support-field-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px 12px;
-  margin-block-end: 4px;
-}
-
-.bc-billing-support-field-heading h3 {
-  font-size: 13px;
-  font-weight: 600;
-}
-
 .bc-billing-support-value {
   line-height: 1.6;
   overflow-wrap: anywhere;
@@ -2789,10 +2784,6 @@ button:disabled {
   border-radius: 8px;
   background: #f8f9fc;
   white-space: pre-wrap;
-}
-
-.bc-billing-support-note {
-  margin-block-start: 12px;
 }
 
 .bc-billing-support-feedback:not(:empty) {

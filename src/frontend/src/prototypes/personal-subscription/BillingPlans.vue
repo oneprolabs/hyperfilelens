@@ -42,6 +42,7 @@ const { t } = composer
         </label>
       </fieldset>
     </div>
+    <slot name="plan-status" />
     <p v-if="renewalOnly && !visiblePlans.length" class="billing-notice">{{ t('noEligibleRenewalPlans', { used: storage === null ? '—' : size(storage) }) }}</p>
     <div v-else class="billing-shop-grid" :class="{ 'paid-plans': subscription && !renewalOnly, 'bc-eligible-plans': renewalOnly }">
       <article v-for="plan in visiblePlans" :key="plan.id" class="billing-card billing-shop-plan" :class="{ 'is-free': plan.id === 'free', 'is-recommended': plan.id === (selectedPlan ?? 'plus') }">

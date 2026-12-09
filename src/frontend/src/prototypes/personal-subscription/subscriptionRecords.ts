@@ -18,6 +18,7 @@ export type SubscriptionChange = {
   action: string
   before?: Choice
   after?: Choice
+  cancelledTarget?: Choice
   requested?: string
   expected?: string
   applied?: string
@@ -42,9 +43,13 @@ export function subscriptionChangeAction(change: SubscriptionChange) {
   return subscriptionChangeActions.has(change.action) ? change.action : 'subscriptionChangeGeneric'
 }
 
-export function subscriptionPlanSummary(change: SubscriptionChange, label: (choice: Choice) => string) {
+export function subscriptionPlanSummary(change: SubscriptionChange, label: (choice: Choice) => string, targetLabel: (plan: string) => string) {
+  if (subscriptionChangeAction(change) === 'subscriptionScheduleCancelled') {
+    return change.cancelledTarget ? label(change.cancelledTarget) : '—'
+  }
   const before = change.before && label(change.before)
   const after = change.after && label(change.after)
+  if (!before && after && subscriptionChangeAction(change) === 'subscriptionScheduleCreated') return targetLabel(after)
   return before && after && before !== after ? `${before} → ${after}` : after ?? before ?? '—'
 }
 
@@ -58,18 +63,6 @@ export function subscriptionEffectiveStatus(change: SubscriptionChange) {
     'subscriptionPlanDowngrade', 'subscriptionCycleChanged'].includes(change.action)) {
     return { label: 'subscriptionAppliedAtUnavailable' } as const
   }
-}
-
-export function subscriptionRecordListDate(change: SubscriptionChange) {
-  return change.changedOn ? { value: change.changedOn, label: 'subscriptionRecordedAt' } as const : changeDate(change)
-}
-
-export function changeDate(change: SubscriptionChange) {
-  if (change.applied) return { value: change.applied, label: 'subscriptionAppliedAt' } as const
-  if (change.changedOn) return { value: change.changedOn, label: change.status === 'applied' ? 'subscriptionRecordedAt' : 'subscriptionStatusChangedAt' } as const
-  if (change.expected) return { value: change.expected, label: 'expectedEffectiveDate' } as const
-  if (change.requested) return { value: change.requested, label: 'subscriptionRequestedAt' } as const
-  return undefined
 }
 
 export function subscriptionChanges(account: Account): SubscriptionChange[] {
@@ -92,5 +85,5 @@ export function subscriptionChanges(account: Account): SubscriptionChange[] {
   if (subscription?.status === 'active' && subscription.scheduled && subscription.end > account.today && !events.some(event => event.status === 'scheduled')) {
     changes.push({ before: { plan: subscription.plan, cycle: subscription.cycle }, after: subscription.scheduled, id: 'scheduled', action: 'subscriptionPlanChange', expected: subscription.end, status: 'scheduled' })
   }
-  return changes.sort((left, right) => (changeDate(right)?.value ?? '').localeCompare(changeDate(left)?.value ?? ''))
+  return changes.sort((left, right) => (right.changedOn ?? '').localeCompare(left.changedOn ?? ''))
 }

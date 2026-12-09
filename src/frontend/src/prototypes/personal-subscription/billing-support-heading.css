@@ -1,0 +1,21 @@
+.bc-billing-support-heading {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-block-end: 12px;
+}
+
+.bc-billing-support-heading > .page-title {
+  margin: 0;
+  color: var(--text-primary, var(--text, inherit));
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.bc-billing-support-heading .el-button > span {
+  gap: 6px;
+}

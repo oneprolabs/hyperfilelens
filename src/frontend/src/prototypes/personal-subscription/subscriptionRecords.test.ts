@@ -1,18 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { addDays, createOrder, newAccount, nextRenewal, setOrderIssue, setScheduledChange, settle, type Choice } from './model'
-import { changeDate, confirmedPayments, paymentTimestampLabel, subscriptionChangeAction, subscriptionChanges, subscriptionEffectiveStatus, subscriptionPlanSummary, subscriptionRecordListDate } from './subscriptionRecords'
+import { confirmedPayments, paymentTimestampLabel, subscriptionChangeAction, subscriptionChanges, subscriptionEffectiveStatus, subscriptionPlanSummary } from './subscriptionRecords'
 
 describe('subscription records', () => {
-  it('keeps the recorded time in the list even when an effective time exists', () => {
-    const change = { id: 'change', action: 'subscriptionChangeApplied', status: 'applied', applied: '2026-11-14', changedOn: '2026-11-15' } as const
-    expect(subscriptionRecordListDate(change)).toEqual({ value: '2026-11-15', label: 'subscriptionRecordedAt' })
-    expect(subscriptionRecordListDate({ ...change, changedOn: undefined })).toEqual({ value: '2026-11-14', label: 'subscriptionAppliedAt' })
-  })
-
   it('shows effective-time context only where it applies to the status', () => {
     const legacy = { id: 'legacy', action: 'subscriptionChangeApplied', status: 'applied', changedOn: '2026-11-15' } as const
     expect(subscriptionEffectiveStatus(legacy)).toEqual({ label: 'subscriptionAppliedAtUnavailable' })
-    expect(changeDate(legacy)?.label).toBe('subscriptionRecordedAt')
     expect(subscriptionEffectiveStatus({ ...legacy, action: 'subscriptionChangeRenewalOff' })).toBeUndefined()
     expect(subscriptionEffectiveStatus({ ...legacy, action: 'subscriptionEnded', applied: '2026-11-14' })).toBeUndefined()
     expect(subscriptionEffectiveStatus({ ...legacy, status: 'scheduled' })).toBeUndefined()
@@ -20,16 +13,6 @@ describe('subscription records', () => {
     expect(subscriptionEffectiveStatus({ ...legacy, status: 'blocked', expected: '2026-11-16' })).toBeUndefined()
     expect(subscriptionEffectiveStatus({ ...legacy, status: 'scheduled', expected: '2026-11-16' })).toEqual({ label: 'subscriptionStatusExpectedAt', value: '2026-11-16' })
     expect(subscriptionEffectiveStatus({ ...legacy, action: 'upgrade', applied: '2026-11-14' })).toEqual({ label: 'subscriptionStatusEffectiveAt', value: '2026-11-14' })
-  })
-
-  it('labels actual, expected and status dates according to the source field', () => {
-    const base = { id: 'test', action: 'subscriptionPlanChange', expected: '2026-11-11' } as const
-    expect(changeDate({ ...base, status: 'scheduled' })).toEqual({ value: '2026-11-11', label: 'expectedEffectiveDate' })
-    expect(changeDate({ ...base, status: 'blocked', changedOn: '2026-11-12' })).toEqual({ value: '2026-11-12', label: 'subscriptionStatusChangedAt' })
-    expect(changeDate({ ...base, status: 'applied', changedOn: '2026-11-14' })).toEqual({ value: '2026-11-14', label: 'subscriptionRecordedAt' })
-    expect(changeDate({ ...base, status: 'applied', changedOn: '2026-11-14', applied: '2026-11-13' })).toEqual({ value: '2026-11-13', label: 'subscriptionAppliedAt' })
-    expect(changeDate({ ...base, status: 'applied' })?.label).toBe('expectedEffectiveDate')
-    expect(changeDate({ ...base, expected: undefined, status: 'scheduled', requested: '2026-11-01' })).toEqual({ value: '2026-11-01', label: 'subscriptionRequestedAt' })
   })
 
   it('keeps the change type separate from a status-only or unknown source action', () => {
@@ -49,11 +32,15 @@ describe('subscription records', () => {
     const monthly = { plan: 'plus', cycle: 'monthly' } as const
     const yearly = { plan: 'plus', cycle: 'yearly' } as const
     const label = (choice: Choice) => `${choice.plan} · ${choice.cycle}`
-    expect(subscriptionPlanSummary({ ...base, before: monthly, after: yearly }, label)).toBe('plus · monthly → plus · yearly')
-    expect(subscriptionPlanSummary({ ...base, before: monthly, after: { ...monthly } }, label)).toBe('plus · monthly')
-    expect(subscriptionPlanSummary({ ...base, after: monthly }, label)).toBe('plus · monthly')
-    expect(subscriptionPlanSummary({ ...base, before: monthly }, label)).toBe('plus · monthly')
-    expect(subscriptionPlanSummary(base, label)).toBe('—')
+    const target = (plan: string) => `Target: ${plan}`
+    expect(subscriptionPlanSummary({ ...base, before: monthly, after: yearly }, label, target)).toBe('plus · monthly → plus · yearly')
+    expect(subscriptionPlanSummary({ ...base, before: monthly, after: { ...monthly } }, label, target)).toBe('plus · monthly')
+    expect(subscriptionPlanSummary({ ...base, after: monthly }, label, target)).toBe('plus · monthly')
+    expect(subscriptionPlanSummary({ ...base, before: monthly }, label, target)).toBe('plus · monthly')
+    expect(subscriptionPlanSummary(base, label, target)).toBe('—')
+    const scheduled = { ...base, action: 'subscriptionScheduleCreated', status: 'scheduled' } as const
+    expect(subscriptionPlanSummary({ ...scheduled, before: monthly, after: yearly }, label, target)).toBe('plus · monthly → plus · yearly')
+    expect(subscriptionPlanSummary({ ...scheduled, after: yearly }, label, target)).toBe('Target: plus · yearly')
   })
 
   it('keeps explicitly confirmed payments with no timestamp after dated payments', () => {
@@ -85,8 +72,8 @@ describe('subscription records', () => {
     if (!account.subscription) throw new Error('Expected an active subscription')
     account.subscription.scheduled = { plan: 'plus', cycle: 'yearly' }
     expect(subscriptionChanges(account)).toMatchObject([
-      { action: 'subscriptionPlanChange', after: { plan: 'plus', cycle: 'yearly' }, expected: account.subscription.end, status: 'scheduled' },
       { action: 'purchase', before: { plan: 'free' }, after: { plan: 'pro' }, applied: order.effective, status: 'applied' },
+      { action: 'subscriptionPlanChange', after: { plan: 'plus', cycle: 'yearly' }, expected: account.subscription.end, status: 'scheduled' },
     ])
   })
 
