@@ -275,8 +275,8 @@ class GovernedResourceMixin:
                     )
                 for field, kind, action in (
                     ("repository_id", "repository", "resource.view"),
-                    ("backup_policy_id", "backup_policy", "resources.view"),
-                    ("file_filter_rule_id", "file_filter_rule", "resources.view"),
+                    ("backup_policy_id", "backup_policy", "resource.view"),
+                    ("file_filter_rule_id", "file_filter_rule", "resource.view"),
                 ):
                     if data.get(field):
                         refs.append((kind, data[field], action))
