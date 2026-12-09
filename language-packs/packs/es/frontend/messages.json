@@ -453,6 +453,7 @@
     "timezone": "Zona horaria:",
     "timezoneLabel": "Zona horaria",
     "orgSwitcher": "Organización",
+    "personalOrganization": "Cuenta personal",
     "languageLabel": "Idioma",
     "languageSwitchDetail": "{current} · Cambiar a {language}",
     "switchLanguage": "Cambiar a {language}",
