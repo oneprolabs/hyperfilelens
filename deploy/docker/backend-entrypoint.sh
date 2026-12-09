@@ -58,6 +58,11 @@ persist_migration_output() {
   fi
 }
 
+prepare_integration_keyring() {
+  [ -n "${HFL_INTEGRATION_KEYRING_FILE:-}" ] || return 0
+  python manage.py prepare_integration_keyring "$@"
+}
+
 run_migrations_and_register() {
   compact="${HFL_MIGRATION_OUTPUT:-verbose}"
   if [ "${compact}" = "compact" ]; then
@@ -375,6 +380,7 @@ case "${1:-api}" in
     # Singleton installer job: docker compose --profile tools run --rm migration
     ensure_log_dir
     wait_for_postgres
+    prepare_integration_keyring
     run_migrations_and_register
     if [ "${HFL_MIGRATION_OUTPUT:-verbose}" = "compact" ]; then
       emit_migration_event OK "Database initialization completed"
@@ -386,9 +392,11 @@ case "${1:-api}" in
   api)
     ensure_log_dir
     wait_for_postgres
+    prepare_integration_keyring --check-only
     run_api_stack
     ;;
   api-dev)
+    prepare_integration_keyring --check-only
     run_api_dev
     ;;
   worker)

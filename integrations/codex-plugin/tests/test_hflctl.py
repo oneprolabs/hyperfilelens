@@ -1,0 +1,396 @@
+import argparse
+import contextlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import Mock, patch
+
+MODULE = Path(__file__).resolve().parents[1] / "package/skills/hfl-backup-ops/scripts/hflctl.py"
+SPEC = importlib.util.spec_from_file_location("hflctl", str(MODULE))
+hflctl = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(hflctl)
+ID = "11000000-0000-4000-8000-000000000001"
+KEY = "hfl_api_" + "a" * 64
+CODE = "hfl_connect_" + "b" * 64
+ORIGIN = "https://hfl.example.test"
+CONTEXT = {"key_id": ID, "scope": "backup_tasks.read", "user": {"id": 1, "name": "Test user"},
+           "organization": {"key": "test", "name": "Test organization"}}
+
+
+class ClientTests(unittest.TestCase):
+    def setUp(self):
+        self.connection = Mock()
+        self.response = self.connection.return_value.getresponse.return_value
+        self.response.status = 200
+        self.client = hflctl.Client(ORIGIN, connection=self.connection)
+
+    def serve(self, data):
+        self.response.read.return_value = json.dumps({"code": 0, "data": data}).encode()
+
+    def test_context_explains_recognized_credential_rejections_without_echoing_payload(self):
+        self.response.status = 401
+        for code, expected in (
+            ("KEY_DISABLED", "API key used by this connection is disabled"),
+            ("KEY_EXPIRED", "API key used by this connection has expired"),
+            ("KEY_REVOKED", "API key used by this connection was revoked"),
+            ("DEVICE_EXPIRED", "device's saved HFL connection has expired"),
+            ("DEVICE_REVOKED", "device's saved HFL connection was revoked"),
+            ("CREDENTIAL_INVALID", "exact cause is unavailable"),
+            ("IDENTITY_UNAVAILABLE", "no longer has access"),
+        ):
+            with self.subTest(code=code):
+                self.response.read.return_value = json.dumps({"code": 401, "data": {
+                    "code": "AGENT_INTEGRATION." + code, "title": KEY,
+                }}).encode()
+                with self.assertRaises(hflctl.Failure) as error:
+                    self.client.context(KEY)
+                message = str(error.exception)
+                self.assertIn(expected, message)
+                self.assertIn("AGENT_INTEGRATION." + code, message)
+                self.assertNotIn(KEY, message)
+                self.assertEqual("Generate a complete" in message, code != "IDENTITY_UNAVAILABLE")
+        self.response.read.assert_called_with(8193)
+
+    def test_unknown_401_and_403_are_not_reported_as_specific_key_states(self):
+        for payload in (b"not-json", b"x" * 8200, json.dumps({"data": {"code": KEY}}).encode()):
+            self.response.status = 401
+            self.response.read.return_value = payload
+            with self.assertRaisesRegex(hflctl.Failure, "exact cause is unavailable") as error:
+                self.client.context(KEY)
+            self.assertNotIn(KEY, str(error.exception))
+        self.response.status = 403
+        self.response.read.reset_mock()
+        with self.assertRaisesRegex(hflctl.Failure, "organization and permissions") as error:
+            self.client.context(KEY)
+        self.assertNotIn("Generate a complete", str(error.exception))
+        self.response.read.assert_not_called()
+
+    def test_context_uses_https_and_returns_only_known_fields(self):
+        self.serve(dict(CONTEXT, secret=KEY))
+        self.assertEqual(self.client.context(KEY), dict(CONTEXT, instance=ORIGIN))
+        tls = self.connection.call_args[1]["context"]
+        self.assertTrue(tls.check_hostname)
+        self.assertEqual(tls.verify_mode, hflctl.ssl.CERT_REQUIRED)
+        args, kwargs = self.connection.return_value.request.call_args
+        self.assertEqual(args, ("GET", "/api/v1/agent-integration/context/"))
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer " + KEY)
+
+    def test_context_uses_account_authorization_without_breaking_legacy_servers(self):
+        self.serve(dict(CONTEXT, authorization={"mode": "user_permissions", "business_changes": "checklist_confirmation"}))
+        context = self.client.context(KEY)
+        self.assertEqual(context["scope"], "user.permissions")
+        self.assertEqual(context["authorization"]["mode"], "user_permissions")
+        self.assertEqual(context["key_id"], ID)
+        self.serve(CONTEXT)
+        self.assertEqual(self.client.context(KEY)["scope"], "backup_tasks.read")
+
+    def test_unknown_authorization_metadata_is_not_treated_as_permission(self):
+        self.serve(dict(CONTEXT, authorization={"mode": "administrator", "business_changes": "automatic"}))
+        with self.assertRaisesRegex(hflctl.Failure, "unsupported authorization contract") as error:
+            self.client.context(KEY)
+        self.assertNotIn(KEY, str(error.exception))
+
+    def test_standalone_direct_loopback_only(self):
+        self.serve(CONTEXT)
+        local = hflctl.Client("https://localhost:9443", True, self.connection)
+        local.context(KEY)
+        self.assertEqual(self.connection.call_args[0], ("127.0.0.1", 9443))
+        self.assertFalse(self.connection.call_args[1]["context"].check_hostname)
+        self.assertEqual(self.connection.return_value.request.call_args[1]["headers"]["Host"], "localhost:9443")
+        for value in (ORIGIN, "https://localhost.evil.test", "https://127.0.0.2", "https://localhost@other.test"):
+            with self.subTest(value=value), self.assertRaises(hflctl.Failure):
+                hflctl.Client(value, True, self.connection)
+
+    def test_lan_tls_exception_checks_exact_origin_without_sending_credentials(self):
+        origin = "https://192.0.2.10:11443"
+        client = hflctl.Client(origin, connection=self.connection, allow_unverified_tls=True)
+        self.response.read.side_effect = [json.dumps({"unverified_tls_origin": origin}).encode(),
+                                          json.dumps({"code": 0, "data": CONTEXT}).encode()]
+        self.assertEqual(client.context(KEY)["organization"], CONTEXT["organization"])
+        calls = self.connection.return_value.request.call_args_list
+        self.assertEqual(calls[0][0], ("GET", hflctl.ROOT + "plugin-release/"))
+        self.assertNotIn("Authorization", calls[0][1]["headers"])
+        self.assertEqual(calls[1][1]["headers"]["Authorization"], "Bearer " + KEY)
+        self.assertEqual(self.connection.call_args[0], ("192.0.2.10", 11443))
+        self.assertFalse(self.connection.call_args[1]["context"].check_hostname)
+
+    def test_tls_exception_rejects_missing_or_mismatched_opt_in_and_redirects_before_credentials(self):
+        origin = "https://192.0.2.10:11443"
+        for status, payload in ((200, {}), (200, {"unverified_tls_origin": ORIGIN}), (302, {})):
+            with self.subTest(status=status, payload=payload):
+                self.connection.reset_mock()
+                self.response.status = status
+                self.response.read.return_value = json.dumps(payload).encode()
+                client = hflctl.Client(origin, connection=self.connection, allow_unverified_tls=True)
+                with self.assertRaisesRegex(hflctl.Failure, "no credential was sent"):
+                    client.context(KEY)
+                self.assertEqual(self.connection.return_value.request.call_count, 1)
+                self.assertNotIn("Authorization", self.connection.return_value.request.call_args[1]["headers"])
+
+    def test_rejects_non_origin_input_before_network(self):
+        for value in ("http://hfl.example.test", ORIGIN + "?", ORIGIN + "#", ORIGIN + "/api",
+                      ORIGIN + ":0", ORIGIN + ":99999", "https://test@hfl.example.test", ORIGIN + "\n"):
+            with self.subTest(value=value), self.assertRaises(hflctl.Failure):
+                hflctl.Client(value, connection=self.connection)
+        self.connection.assert_not_called()
+
+    def test_redirect_and_forbidden_never_read_or_print_response_body(self):
+        self.response.read.return_value = KEY.encode()
+        for status in (302, 403):
+            with self.subTest(status=status):
+                self.response.status = status
+                with self.assertRaises(hflctl.Failure) as error:
+                    self.client.context(KEY)
+                self.assertNotIn(KEY, str(error.exception))
+        self.assertEqual(self.connection.call_count, 2)
+        self.response.read.assert_not_called()
+
+    def test_tls_error_does_not_share_exception_details(self):
+        self.connection.return_value.request.side_effect = hflctl.ssl.SSLError(KEY)
+        with self.assertRaisesRegex(hflctl.Failure, "configured HFL instance") as error:
+            self.client.context(KEY)
+        self.assertNotIn(KEY, str(error.exception))
+
+    def test_redeem_checks_key_identity_and_uses_only_post_body_for_code(self):
+        self.serve({"key_id": ID, "secret": KEY})
+        self.assertEqual(self.client.redeem(ID, CODE), KEY)
+        args, kwargs = self.connection.return_value.request.call_args
+        self.assertEqual(args, ("POST", "/api/v1/agent-integration/enrollment/redeem/"))
+        self.assertEqual(json.loads(kwargs["body"].decode()), {"key_id": ID, "connection_code": CODE})
+        self.assertNotIn("Authorization", kwargs["headers"])
+        self.serve({"key_id": "wrong", "secret": KEY})
+        with self.assertRaises(hflctl.Failure):
+            self.client.redeem(ID, CODE)
+
+    def test_page_validation_and_summary_allowlist(self):
+        self.serve({"tasks": [{"task_uuid": ID, "status": "success", "created_at": "2026-12-03T12:00:00Z",
+                               "detail_path": "/ops/tasks?taskUuid=" + ID, "private": KEY}],
+                    "page": 2, "page_size": 1, "has_next": False})
+        tasks = self.client.task_page(KEY, 2, 1)["tasks"]
+        self.assertNotIn("private", tasks[0])
+        self.assertTrue(self.connection.return_value.request.call_args[0][1].endswith("page=2&page_size=1"))
+        with self.assertRaises(hflctl.Failure):
+            self.client.task_page(KEY, 1, 1)
+        with self.assertRaises(hflctl.Failure):
+            self.client.task_page(KEY, 1, 51)
+
+
+    def test_wizard_uses_fixed_routes_and_sends_only_nonsecret_selection(self):
+        self.serve({"id": ID, "version": 1, "ready_to_submit": False})
+        args = hflctl.arguments(["wizard", "create", "backup", "--request-id", ID,
+                                 "--source-id", "10", "--source-path", "/data", "--run-now", "no"])
+        self.assertFalse(self.client.wizard(KEY, args)["ready_to_submit"])
+        request, kwargs = self.connection.return_value.request.call_args
+        self.assertEqual(request, ("POST", "/api/v1/agent-integration/wizard/drafts/"))
+        self.assertNotIn(KEY, kwargs["body"].decode())
+        self.assertEqual(json.loads(kwargs["body"].decode()), {
+            "request_id": ID, "kind": "backup", "selection": {"source_id": 10, "source_path": "/data", "run_now": False},
+        })
+        self.response.status = 204
+        self.assertEqual(self.client.wizard(KEY, hflctl.arguments(["wizard", "cancel", ID])), {"state": "cancelled"})
+
+    def test_wizard_submit_requires_explicit_flag_and_reads_token_from_stdin(self):
+        arguments = ["wizard", "submit", ID, "--version", "7"]
+        with self.assertRaises(hflctl.Failure):
+            hflctl.arguments(arguments)
+        args = hflctl.arguments(arguments + ["--confirmed", "run_existing_backup"])
+        self.serve({"state": "submitted"})
+        self.assertEqual(self.client.wizard(KEY, args, stdin=io.StringIO("test-checklist-token\n"))["state"], "submitted")
+        request_args, kwargs = self.connection.return_value.request.call_args
+        self.assertEqual(request_args, ("POST", "/api/v1/agent-integration/wizard/drafts/" + ID + "/submit/"))
+        self.assertEqual(json.loads(kwargs["body"].decode()), {"version": 7, "confirmation_token": "test-checklist-token",
+                                                                "confirmed": "run_existing_backup"})
+        self.assertNotIn("test-checklist-token", request_args[1])
+
+    def test_wizard_configuration_keeps_save_only_distinct_from_first_run(self):
+        args = hflctl.arguments(["wizard", "create", "backup", "--request-id", ID, "--source-id", "17",
+                                 "--repository-id", "23", "--source-path", "/data/music", "--configuration-name",
+                                 "Music backup", "--run-now", "no"])
+        self.assertEqual(hflctl.wizard_selection(args)["configuration_name"], "Music backup")
+        self.assertFalse(hflctl.wizard_selection(args)["run_now"])
+        self.serve({"state": "configuration_saved", "initial_backup": "not_requested"})
+        args = hflctl.arguments(["wizard", "submit", ID, "--version", "2", "--confirmed", "save_backup_configuration"])
+        self.assertEqual(self.client.wizard(KEY, args, stdin=io.StringIO("fixture-token"))["state"], "configuration_saved")
+        body = self.connection.return_value.request.call_args[1]["body"]
+        self.assertEqual(json.loads(body)["confirmed"], "save_backup_configuration")
+
+    def test_source_discovery_is_unfiltered_read_only_and_preserves_candidate_bounds(self):
+        # A bare flow choice can discover candidates without an example-derived
+        # name/path. Empty, unique and truncated inventories remain just data.
+        for count, truncated in ((0, False), (1, False), (2, False), (25, True)):
+            with self.subTest(count=count, truncated=truncated):
+                packet = {"kind": "source", "items": [
+                    {"id": index, "name": "fixture-agent-{}".format(index), "status": "offline"}
+                    for index in range(1, count + 1)
+                ], "truncated": truncated}
+                self.serve(packet)
+                self.connection.return_value.request.reset_mock()
+                result = self.client.wizard(KEY, hflctl.arguments(["wizard", "candidates", "source"]))
+                self.assertEqual(result, packet)
+                request = self.connection.return_value.request
+                request.assert_called_once()
+                args, kwargs = request.call_args
+                self.assertEqual(args, ("GET", "/api/v1/agent-integration/wizard/candidates/?kind=source"))
+                self.assertIsNone(kwargs["body"])
+
+    def test_source_discovery_does_not_reuse_a_previous_explicit_filter(self):
+        self.serve({"kind": "source", "items": [], "truncated": False})
+        self.client.wizard(KEY, hflctl.arguments([
+            "wizard", "candidates", "source", "--name", "fixture-agent",
+        ]))
+        self.assertIn("name=fixture-agent", self.connection.return_value.request.call_args[0][1])
+        self.client.wizard(KEY, hflctl.arguments(["wizard", "candidates", "source"]))
+        self.assertEqual(self.connection.return_value.request.call_args[0],
+                         ("GET", "/api/v1/agent-integration/wizard/candidates/?kind=source"))
+        # Discovery must not turn a previous candidate into a CLI default.
+        selection = hflctl.wizard_selection(hflctl.arguments([
+            "wizard", "create", "backup", "--request-id", ID,
+        ]))
+        self.assertEqual(selection, {})
+
+    def test_wizard_help_returns_both_menu_levels_without_a_second_request(self):
+        packet = {"topics": [{"id": "1", "flows": [{"id": "1.1", "availability": "draft_only"}]},
+                             {"id": "2", "flows": [{"id": "2.1", "availability": "permission_scoped_read"}]}]}
+        self.serve(packet)
+        self.assertEqual(self.client.wizard(KEY, hflctl.arguments(["wizard", "help"])), packet)
+        request = self.connection.return_value.request
+        request.assert_called_once()
+        self.assertEqual(request.call_args[0], ("GET", "/api/v1/agent-integration/wizard/help/"))
+
+    def test_operations_task_uses_fixed_get_and_no_secret_query_values(self):
+        self.serve({"task_uuid": ID, "status": "success"})
+        args = hflctl.arguments(["operations", "task", ID])
+        self.assertEqual(self.client.operations(KEY, args)["status"], "success")
+        request, kwargs = self.connection.return_value.request.call_args
+        self.assertEqual(request, ("GET", "/api/v1/agent-integration/operations/tasks/" + ID + "/"))
+        self.assertIsNone(kwargs["body"])
+        self.assertNotIn(KEY, request[1])
+        with self.assertRaises(hflctl.Failure):
+            self.client.operations(KEY, hflctl.arguments(["operations", "task", "../drafts"]))
+        self.connection.return_value.request.assert_called_once()
+
+    def test_wizard_rules_validate_intent_and_submit_with_a_distinct_confirmation(self):
+        args = hflctl.arguments(["wizard", "create", "backup_policy", "--request-id", ID,
+                                 "--rule-name", "Daily archive", "--daily-time", "23:00", "--schedule-timezone",
+                                 "Asia/Shanghai", "--retention-days", "90", "--recent-points", "3"])
+        self.serve({"state": "draft"})
+        self.client.wizard(KEY, args)
+        body = json.loads(self.connection.return_value.request.call_args[1]["body"])
+        self.assertEqual(body["kind"], "backup_policy")
+        self.assertEqual(body["selection"], {"rule_name": "Daily archive", "daily_time": "23:00", "schedule_timezone": "Asia/Shanghai",
+                                             "retention_days": 90, "recent_points": 3})
+        args = hflctl.arguments(["wizard", "create", "file_filter_rule", "--request-id", ID,
+                                 "--rule-name", "Exclude cache", "--ignore-patterns", "", "--ignore-cache-directories", "yes"])
+        self.assertEqual(hflctl.wizard_selection(args)["ignore_patterns"], "")
+        self.assertTrue(hflctl.wizard_selection(args)["ignore_cache_directories"])
+        args = hflctl.arguments(["wizard", "submit", ID, "--version", "1", "--confirmed", "create_file_filter_rule"])
+        self.client.wizard(KEY, args, stdin=io.StringIO("local-confirmation-fixture"))
+        body = json.loads(self.connection.return_value.request.call_args[1]["body"])
+        self.assertEqual(body["confirmed"], "create_file_filter_rule")
+
+    def test_wizard_refuses_insecure_connection_before_network(self):
+        local = hflctl.Client("https://localhost", True, self.connection)
+        with self.assertRaisesRegex(hflctl.Failure, "verified HTTPS"):
+            local.wizard(KEY, hflctl.arguments(["wizard", "candidates", "source"]))
+        self.connection.assert_not_called()
+
+    def test_report_uses_fixed_read_only_path_and_requires_report_schema(self):
+        packet = {"schema": "hfl.ops-report.v1", "kind": "backup_operations", "organization": "test",
+                  "generated_at": "2026-12-03T10:00:00Z", "scope": {}, "summary": {"tasks": 0},
+                  "examples": [], "example_limit": 20}
+        self.serve(dict(packet, private=KEY))
+        window = {"start": "2026-12-02T00:00:00+08:00", "end": "2026-12-03T00:00:00+08:00"}
+        self.assertEqual(self.client.report(KEY, "backup-operations", window), packet)
+        args, kwargs = self.connection.return_value.request.call_args
+        self.assertEqual(args[0], "GET")
+        self.assertTrue(args[1].startswith("/api/v1/agent-integration/reports/backup-operations/?"))
+        self.assertIn("%2B08%3A00", args[1])
+        self.assertNotIn(KEY, args[1])
+        self.assertIsNone(kwargs["body"])
+        self.serve(dict(packet, schema="unknown"))
+        with self.assertRaisesRegex(hflctl.Failure, "Invalid operations report"):
+            self.client.report(KEY, "backup-operations", window)
+
+    def test_report_refuses_malformed_window_before_network(self):
+        with self.assertRaisesRegex(hflctl.Failure, "explicit UTC offsets"):
+            self.client.report(KEY, "backup-failures", {"start": KEY, "end": "2026-12-03T00:00:00Z"})
+        self.connection.assert_not_called()
+
+    def test_protection_report_rejection_does_not_echo_error_body(self):
+        self.response.status = 403
+        self.response.read.return_value = KEY.encode()
+        with self.assertRaisesRegex(hflctl.Failure, "protection permissions") as error:
+            self.client.report(KEY, "protection-gaps", {"max_snapshot_age_hours": 24})
+        self.response.read.assert_not_called()
+        self.assertNotIn(KEY, str(error.exception))
+
+
+class CommandTests(unittest.TestCase):
+    def test_reports_command_dispatches_using_the_stored_connection(self):
+        store, client = Mock(), Mock()
+        store.load.return_value = {"origin": ORIGIN, "key": KEY, "standalone": False}
+        arguments = hflctl.arguments(["reports", "protection-gaps", "--max-snapshot-age-hours", "72", "--json"])
+        self.assertEqual(hflctl.run(arguments, lambda: store, lambda *args: client), client.report.return_value)
+        client.report.assert_called_once_with(KEY, "protection-gaps", {"max_snapshot_age_hours": 72})
+        store.save.assert_not_called()
+
+    def test_enrollment_saves_device_credential_after_identity_check(self):
+        store, client = Mock(), Mock(origin=ORIGIN)
+        client.redeem.return_value = KEY
+        client.context.return_value = CONTEXT
+        opts = hflctl.arguments(["connect", "--url", ORIGIN, "--key-id", ID, "--enrollment-stdin"])
+        result = hflctl.run(opts, lambda: store, lambda *args: client, io.StringIO(CODE + "\n"))
+        self.assertEqual(result, CONTEXT)
+        store.save.assert_called_once_with({"origin": ORIGIN, "key": KEY, "standalone": False})
+        store.reset_mock()
+        client.context.return_value = dict(CONTEXT, key_id="different")
+        with self.assertRaises(hflctl.Failure):
+            hflctl.run(opts, lambda: store, lambda *args: client, io.StringIO(CODE))
+        store.save.assert_not_called()
+
+    def test_connect_rejects_manual_entry_without_touching_network_or_store(self):
+        store_factory, client_factory = Mock(), Mock()
+        for options, value, interactive in (
+            ([], KEY, True),
+            (["--key-id", ID], CODE, True),
+            (["--enrollment-stdin"], CODE, False),
+            (["--enrollment-stdin", "--key-id", ID], CODE, True),
+            (["--enrollment-stdin", "--key-id", ID], KEY, False),
+            (["--enrollment-stdin", "--key-id", ID], "", False),
+        ):
+            with self.subTest(options=options, interactive=interactive):
+                args = hflctl.arguments(["connect", "--url", ORIGIN] + options)
+                stream = Mock()
+                stream.isatty.return_value = interactive
+                stream.read.return_value = value
+                with self.assertRaisesRegex(hflctl.Failure, "complete installation and connection prompt") as error:
+                    hflctl.run(args, store_factory, client_factory, stdin=stream)
+                self.assertNotIn(KEY, str(error.exception))
+                self.assertNotIn(CODE, str(error.exception))
+                if interactive or not args.key_id:
+                    stream.read.assert_not_called()
+        store_factory.assert_not_called()
+        client_factory.assert_not_called()
+
+    def test_missing_store_credential_blocks_network(self):
+        store, client = Mock(), Mock()
+        opts = argparse.Namespace(command="context")
+        store.load.side_effect = hflctl.Failure("No connection")
+        with self.assertRaisesRegex(hflctl.Failure, "No connection"):
+            hflctl.run(opts, lambda: store, client)
+        client.assert_not_called()
+
+    def test_argument_errors_and_json_output_are_redacted(self):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            self.assertEqual(hflctl.main(["connect", "--url", ORIGIN, "--key", KEY]), 1)
+            with patch.object(hflctl, "run", return_value={"text": CODE}):
+                self.assertEqual(hflctl.main(["context", "--json"]), 0)
+        self.assertNotIn(KEY, stderr.getvalue())
+        self.assertEqual(json.loads(stdout.getvalue()), {"text": "[redacted]"})
+
+
+if __name__ == "__main__":
+    unittest.main()

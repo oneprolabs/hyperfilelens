@@ -110,8 +110,17 @@ _TASK_TERMINAL = frozenset(
 _ACTIVE_NODE_STATUSES = frozenset({NodeTask.Status.PENDING, NodeTask.Status.RUNNING})
 
 
+def _lock_restore_plan_configurations(*, organization_id: int, config_ids: list[int]) -> None:
+    # Console and integration writes share this lock. In addition to row locks,
+    # it fences newly inserted mappings while a source-level checklist is saved.
+    list(BackupConfig.objects.select_for_update().filter(
+        organization_id=organization_id, pk__in=config_ids,
+    ).order_by("pk").values_list("pk", flat=True))
+
+
 @transaction.atomic
 def create_restore_plan(*, organization_id: int, data: dict[str, Any]) -> RestorePlan:
+    _lock_restore_plan_configurations(organization_id=organization_id, config_ids=[_int(data, "backup_config_id")])
     payload = _plan_payload(organization_id=organization_id, data=data)
     _validate_restore_plan_configuration(
         organization_id=organization_id, payload=payload
@@ -121,6 +130,9 @@ def create_restore_plan(*, organization_id: int, data: dict[str, Any]) -> Restor
 
 @transaction.atomic
 def update_restore_plan(*, plan: RestorePlan, data: dict[str, Any]) -> RestorePlan:
+    _lock_restore_plan_configurations(organization_id=plan.organization_id, config_ids=[
+        plan.backup_config_id, _int(data, "backup_config_id", default=plan.backup_config_id),
+    ])
     merged = {
         "backup_config_id": plan.backup_config_id,
         "backup_config_dir_id": plan.backup_config_dir_id,
@@ -148,6 +160,7 @@ def update_restore_plan(*, plan: RestorePlan, data: dict[str, Any]) -> RestorePl
 
 @transaction.atomic
 def delete_restore_plan(*, plan: RestorePlan) -> dict[str, Any]:
+    _lock_restore_plan_configurations(organization_id=plan.organization_id, config_ids=[plan.backup_config_id])
     plan_id = int(plan.id)
     plan.delete()
     return {"deleted": True, "id": plan_id}

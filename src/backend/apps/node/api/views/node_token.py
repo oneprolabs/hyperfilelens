@@ -62,4 +62,4 @@ class NodeTokenViewSet(
                 "include_token": True,
             },
         )
-        return Response(out.data, status=status.HTTP_201_CREATED)
+        return Response(out.data, status=status.HTTP_201_CREATED, headers={"Cache-Control": "no-store"})

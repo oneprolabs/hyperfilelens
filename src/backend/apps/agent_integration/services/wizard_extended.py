@@ -1,0 +1,98 @@
+"""Confirmed, idempotent adapters for host enrollment and non-overwriting restores.
+
+Plans contain only non-secret intent. Every submit reauthorizes and rebinds the
+current resource revisions before calling the normal domain service.
+"""
+import hashlib
+import json
+from types import SimpleNamespace
+
+from django.core import signing
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
+from django.views.decorators.debug import sensitive_variables
+from rest_framework.exceptions import PermissionDenied
+
+from apps.agent_integration.services import wizard, wizard_backup
+from apps.agent_integration.services.access import drafts_ready, lock_identity
+from apps.iam.permissions_org import IsOrgOperator
+from common.errors.app_error import AppError
+
+KINDS = {"restore", "restore_plan", "restore_plan_run", "host", "proxy_host", "source_nas", "backup_paths", "backup_settings"}
+OPERATIONS = ("restore_once", "create_restore_plan", "run_restore_plan", "prepare_host_enrollment", "prepare_proxy_enrollment", "create_source_nas", "update_backup_directories", "update_backup_configuration")
+SALT = "hfl.agent_integration.extended_operation.v1"
+
+
+def authorized(request, action, resource):
+    return drafts_ready(request) and IsOrgOperator().has_permission(request, SimpleNamespace(
+        governance_org_action=action, governance_read_action=action, governance_resource_type=resource,
+    ))
+
+
+def adapter(kind):
+    from apps.agent_integration.services import wizard_host, wizard_restore, wizard_restore_plan, wizard_backup_paths, wizard_source_nas
+    if kind in ("restore_plan", "restore_plan_run"):
+        return wizard_restore_plan
+    if kind == "source_nas":
+        return wizard_source_nas
+    if kind in ("backup_paths", "backup_settings"):
+        return wizard_backup_paths
+    return wizard_host if kind in ("host", "proxy_host") else wizard_restore
+
+
+def _binding(draft, plan):
+    digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return {"id": str(draft.pk), "key": str(draft.owner_key_id), "device": draft.device_id,
+            "version": draft.version, "digest": digest}
+
+
+def preview(request, draft):
+    wizard.assert_editable(draft)
+    handler = adapter(draft.kind)
+    if draft.kind in ("restore_plan", "restore_plan_run"):
+        return handler.preview(request, draft)
+    plan = handler.plan(request, draft)
+    return {"checklist": plan, "confirmation_token": signing.dumps(_binding(draft, plan), salt=SALT), "confirmation_required": True}
+
+
+def receipt(request, draft):
+    adapter(draft.kind).check_receipt(request, draft)
+    return adapter(draft.kind).receipt(request, draft)
+
+
+@transaction.atomic
+@sensitive_variables("nas_credentials", "result")
+def submit(request, draft_id, *, version, confirmation_token, confirmed, nas_credentials=None):
+    lock_identity(request)
+    draft = wizard.get(request, draft_id, lock=True)
+    if draft.kind not in KINDS - {"restore_plan", "restore_plan_run"} or draft.version != version:
+        raise wizard.DraftConflict()
+    if nas_credentials is not None and draft.kind != "source_nas":
+        raise wizard.DraftConflict("NAS credentials are only accepted when creating a NAS source.")
+    handler = adapter(draft.kind)
+    if not handler.can(request, draft.kind):
+        raise PermissionDenied("The connected account is not authorized for this operation.")
+    if draft.execution_receipt:
+        if draft.execution_receipt.get("operation") != confirmed:
+            raise wizard.DraftConflict("The confirmed operation does not match this draft.")
+        return receipt(request, draft)
+    wizard.assert_editable(draft)
+    plan = handler.plan(request, draft, lock=True)
+    if confirmed != plan["operation"]:
+        raise wizard.DraftConflict("Confirm the exact operation from the reviewed checklist.")
+    try:
+        bound = signing.loads(confirmation_token, salt=SALT, max_age=wizard_backup.TOKEN_MAX_AGE)
+    except signing.BadSignature:
+        raise wizard.DraftConflict("The checklist confirmation is invalid or expired.") from None
+    if bound != _binding(draft, plan):
+        raise wizard.DraftConflict("The draft or linked resources changed. Review and confirm a new checklist.")
+    try:
+        # Domain errors must roll back any partial write before returning a conflict.
+        with transaction.atomic():
+            result = (handler.execute(request, draft, plan, credentials=nas_credentials)
+                      if draft.kind == "source_nas" else handler.execute(request, draft, plan))
+    except (DjangoValidationError, AppError):
+        raise wizard.DraftConflict("HFL rejected the operation admission checks; no operation was accepted.") from None
+    draft.execution_receipt = {"draft_id": str(draft.pk), "version": version, "operation": confirmed, **result}
+    draft.save(update_fields=["execution_receipt"])
+    return receipt(request, draft)

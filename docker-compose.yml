@@ -10,20 +10,26 @@ x-backend-environment: &backend-environment
   TZ: UTC
   WATCHFILES_FORCE_POLLING: ${WATCHFILES_FORCE_POLLING:-true}
 
+# Mount the directory so both colors see an atomically replaced keyring.
+x-integration-keyring-mount: &integration-keyring-mount
+  type: bind
+  source: ${HFL_INTEGRATION_KEYRING_DIR:-./data/integration-secrets}
+  target: /run/hfl-integration-secrets
+
 x-backend-volumes: &backend-volumes
-  - ${WORKTREE_DIR:-.}/src/backend:/opt/hyperfilelens/backend
-  - ./deploy/bootstrap:/opt/hyperfilelens/bootstrap:ro
+  - &backend-source-volume ${WORKTREE_DIR:-.}/src/backend:/opt/hyperfilelens/backend
+  - &backend-bootstrap-volume ./deploy/bootstrap:/opt/hyperfilelens/bootstrap:ro
   # Language packs follow the product version synchronized by dev/stack.sh.
-  - ./data/lang-packs/versions/${HFL_PRODUCT_VERSION:-latest}:/opt/hyperfilelens/backend/lang-packs:ro
-  - ./data/media:/opt/hyperfilelens/backend/media
-  - ./data/staticfiles:/opt/hyperfilelens/backend/staticfiles
-  - ./data/logs:/var/log/hyperfilelens
+  - &backend-language-volume ./data/lang-packs/versions/${HFL_PRODUCT_VERSION:-latest}:/opt/hyperfilelens/backend/lang-packs:ro
+  - &backend-media-volume ./data/media:/opt/hyperfilelens/backend/media
+  - &backend-static-volume ./data/staticfiles:/opt/hyperfilelens/backend/staticfiles
+  - &backend-logs-volume ./data/logs:/var/log/hyperfilelens
   # Keep execution leases on Linux-local storage, including Docker Desktop.
-  - orphan-executions:/var/log/hyperfilelens/.orphan-executions
-  - ./data/sourcelens/logs:/var/log/sourcelens:ro
-  - ./data/runtime:/opt/hyperfilelens/runtime:ro
+  - &backend-orphan-volume orphan-executions:/var/log/hyperfilelens/.orphan-executions
+  - &backend-sourcelens-volume ./data/sourcelens/logs:/var/log/sourcelens:ro
+  - &backend-runtime-volume ./data/runtime:/opt/hyperfilelens/runtime:ro
   # Persist observation caches only; connection configs/credentials stay separate.
-  - ./data/kopia-usage-cache:/var/cache/hyperfilelens/usage
+  - &backend-usage-volume ./data/kopia-usage-cache:/var/cache/hyperfilelens/usage
 
 x-backend-image: &backend-image
   image: hyperfilelens-backend:dev
@@ -48,6 +54,20 @@ services:
     environment:
       <<: *backend-environment
       LOG_FILE: /var/log/hyperfilelens/migration.log
+      HFL_INTEGRATION_KEYRING_FILE: /run/hfl-integration-secrets/integration_api_keyring.json
+    volumes:
+      - *backend-source-volume
+      - *backend-bootstrap-volume
+      - *backend-language-volume
+      - *backend-media-volume
+      - *backend-static-volume
+      - *backend-logs-volume
+      - *backend-orphan-volume
+      - *backend-sourcelens-volume
+      - *backend-runtime-volume
+      - *backend-usage-volume
+      - <<: *integration-keyring-mount
+        read_only: false
     depends_on:
       postgres:
         condition: service_healthy
@@ -123,6 +143,20 @@ services:
     environment:
       <<: *backend-environment
       LOG_FILE: /var/log/hyperfilelens/api.log
+      HFL_INTEGRATION_KEYRING_FILE: /run/hfl-integration-secrets/integration_api_keyring.json
+    volumes:
+      - *backend-source-volume
+      - *backend-bootstrap-volume
+      - *backend-language-volume
+      - *backend-media-volume
+      - *backend-static-volume
+      - *backend-logs-volume
+      - *backend-orphan-volume
+      - *backend-sourcelens-volume
+      - *backend-runtime-volume
+      - *backend-usage-volume
+      - <<: *integration-keyring-mount
+        read_only: true
     depends_on:
       postgres:
         condition: service_healthy

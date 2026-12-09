@@ -228,6 +228,27 @@ function deterministicChunkName(moduleId: string): string | undefined {
   return undefined
 }
 
+function localCodexCatalogPlugin(): Plugin {
+  return {
+    name: 'hfl-codex-local-catalog',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (req.method !== 'GET' || req.url?.split('?')[0] !== '/__hfl_dev/codex-catalog.json') return next()
+        res.setHeader('Cache-Control', 'no-store')
+        try {
+          const { source, name, version } = JSON.parse(readFileSync(resolve(frontendDir, '.tmp/codex-local-catalog.json'), 'utf8'))
+          res.setHeader('Content-Type', 'application/json; charset=utf-8')
+          res.end(JSON.stringify({ source, name, version }))
+        } catch {
+          res.statusCode = 404
+          res.end()
+        }
+      })
+    },
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig(() => ({
   envDir: repoRoot,
@@ -271,6 +292,7 @@ export default defineConfig(() => ({
       : ['src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
   },
   plugins: [
+    localCodexCatalogPlugin(),
     ...(platformFrontendSrc ? [hflExtOssBridgePlugin()] : []),
     vue(),
     tailwindcss(),

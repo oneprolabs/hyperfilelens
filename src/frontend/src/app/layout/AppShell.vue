@@ -15,6 +15,8 @@ import type { MenuItem } from '../../components/ModulePage.vue'
 import { useInsightSideNav } from '../../composables/useInsightSideNav'
 import { useNodeSideNav } from '../../composables/useNodeSideNav'
 import { useOpsMenus } from '../../composables/useOpsMenus'
+import { useAgentIntegrationMenus } from '../../composables/useAgentIntegrationMenus'
+import { agentIntegrationPath, integrationAuditPath } from '../../lib/agentIntegrationNavigation'
 import { useProtectionSideNav } from '../../composables/useProtectionSideNav'
 import MobileNavigationDrawer from '../../components/MobileNavigationDrawer.vue'
 import { useAppPrimaryNav } from '../../composables/useAppPrimaryNav'
@@ -49,6 +51,7 @@ const protectionFallbackMenus = useProtectionSideNav()
 const insightFallbackMenus = useInsightSideNav()
 const nodeFallbackMenus = useNodeSideNav()
 const opsFallbackMenus = useOpsMenus()
+const integrationFallbackMenus = useAgentIntegrationMenus()
 const mobileNavigationOpen = ref(false)
 const { itemsWithActiveState: primaryNavItems } = useAppPrimaryNav()
 
@@ -86,6 +89,7 @@ const fallbackMenuItems = computed<MenuItem[]>(() => {
   ) {
     return insightFallbackMenus.value
   }
+  if (pathMatchesPrefix(path, agentIntegrationPath)) return integrationFallbackMenus.value
   if (pathMatchesPrefix(path, '/ops')) return opsFallbackMenus.value
   if (pathMatchesPrefix(path, '/account')) return nodeFallbackMenus.value
   if (pathMatchesPrefix(path, '/node')) return nodeFallbackMenus.value
@@ -234,6 +238,7 @@ watch(
               || matchedRoute.path === '/node/repositories'
               || matchedRoute.path === '/node/managed-storage'
               || matchedRoute.path === '/ops/tasks'
+              || matchedRoute.path === integrationAuditPath
               || matchedRoute.name === 'protection-backup-data-browser'
               || (matchedRoute.meta.personalBilling === true && (matchedRoute.params.section === 'billing' || matchedRoute.params.section === 'history'))
               ? matchedRoute.path

@@ -25,6 +25,7 @@ export type AuditLogRow = {
   error_message?: string
   error_code?: string
   ip_address?: string | null
+  http_status?: number | null
   request_method?: string
   request_path?: string
   correlation_id?: string

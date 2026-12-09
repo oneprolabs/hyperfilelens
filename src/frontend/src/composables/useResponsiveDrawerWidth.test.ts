@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { computeResponsiveDrawerWidth } from './useResponsiveDrawerWidth'
+import { computeNestedDetailDrawerSize, computeResponsiveDrawerWidth } from './useResponsiveDrawerWidth'
 
 describe('computeResponsiveDrawerWidth', () => {
   it('keeps phone drawers inside the visible viewport', () => {
@@ -17,4 +17,14 @@ describe('computeResponsiveDrawerWidth', () => {
     expect(computeResponsiveDrawerWidth(2, 1280)).toBe(717)
     expect(computeResponsiveDrawerWidth(3, 1280)).toBe(589)
   })
+})
+
+
+it.each([
+  [1392, '1002px', '820px'],
+  [390, '374px', '326px'],
+  [280, '264px', '264px'],
+])('sizes primary and nested detail drawers at viewport %s', (viewport, outer, inner) => {
+  expect(`${computeResponsiveDrawerWidth(1, viewport)}px`).toBe(outer)
+  expect(computeNestedDetailDrawerSize(outer, `${computeResponsiveDrawerWidth(2, viewport)}px`)).toBe(inner)
 })

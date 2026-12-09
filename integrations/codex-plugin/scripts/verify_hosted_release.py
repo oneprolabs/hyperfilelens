@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Verify the Codex bundle through an isolated formal-install tenant gateway."""
+
+import argparse
+import hashlib
+import http.client
+import json
+from pathlib import Path
+import ssl
+import tempfile
+
+from smoke import smoke
+
+BASE = "/api/v1/agent-integration/plugin-release/"
+MODULE = Path(__file__).resolve().parents[1]
+INSTALLER = MODULE.parents[1] / "src/backend/apps/agent_integration/assets/install.sh"
+
+
+def download(port, path, limit):
+    # The isolated release fixture uses a self-signed certificate. This verifier
+    # cannot connect off-machine and never follows redirects or sends credentials.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    conn = http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=15)
+    try:
+        conn.request("GET", BASE + path)
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError("HFL returned HTTP {} for {}".format(response.status, BASE + path))
+        contents = response.read(limit + 1)
+        if not contents or len(contents) > limit:
+            raise ValueError("Unexpected download size for " + BASE + path)
+        return contents
+    finally:
+        conn.close()
+
+
+def verify(port):
+    version = json.loads((MODULE / "package/plugin.json").read_text(encoding="utf-8"))["version"]
+    name = "hfl-codex-marketplace-{}-source.tar.gz".format(version)
+    manifest = json.loads(download(port, "", 16384))
+    if (manifest.get("format") != "skill-cli-v1" or manifest.get("enrollment") != "stdin-v1"
+            or manifest.get("version") != version or set(manifest.get("artifacts", {})) != {"source"}
+            or manifest["artifacts"]["source"]["filename"] != name):
+        raise ValueError("HFL is not serving the expected bundled Skill release")
+    if download(port, "install.sh", 131072) != INSTALLER.read_bytes():
+        raise ValueError("The HFL-hosted installer does not match the release source")
+    if tuple(map(int, version.split("."))) >= (0, 3, 0):
+        if (manifest.get("installer") != "python-v1" or manifest.get("installer_enrollment") != "stdin-v1"
+                or "macos" not in manifest.get("platforms", [])):
+            raise ValueError("HFL is not advertising the universal Python installer and a validated platform")
+        if download(port, "install.py", 131072) != INSTALLER.with_suffix(".py").read_bytes():
+            raise ValueError("The HFL-hosted Python installer does not match the release source")
+    contents = download(port, "artifacts/" + name, 1024 * 1024)
+    digest = hashlib.sha256(contents).hexdigest()
+    if digest != manifest["artifacts"]["source"]["sha256"]:
+        raise ValueError("The HFL-hosted package checksum does not match the manifest")
+    with tempfile.TemporaryDirectory() as temp:
+        archive = Path(temp) / name
+        archive.write_bytes(contents)
+        smoke(archive, marketplace=True, expected_source=MODULE / "package")
+    print("HFL-hosted Codex Skill {} verified: {}".format(version, digest))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, required=True, help="Loopback HTTPS tenant gateway port")
+    args = parser.parse_args()
+    try:
+        verify(args.port)
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, http.client.HTTPException) as error:
+        parser.exit(1, "Codex release verification failed: {}\n".format(error))
+
+
+if __name__ == "__main__":
+    main()

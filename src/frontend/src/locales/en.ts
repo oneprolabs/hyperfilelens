@@ -3,6 +3,181 @@ import { enProtectionPages } from './enProtectionPages'
 import { enManagedStorage } from './enManagedStorage'
 
 export const en = {
+  "agentIntegration": {
+    "autoPromptEmpty": "Generate the credential-free installation prompt and copy it into Codex.",
+    "title": "Agent Integration",
+    "keys": "API Keys",
+    "audit": "Audit Logs",
+    "viewKeyAudit": "View audit logs",
+    "keyAuditTitle": "{name} — Audit logs",
+    "enrollmentFailed": "Could not generate a connection code. Check the selected key or try again.",
+    "enrollmentRateLimited": "Too many verification or token requests. Wait a few minutes and try again.",
+    "enrollmentVerifyTitle": "Verify your identity",
+    "enrollmentVerifyHint": "Confirm your account password to generate the installation prompt. The installer saves the selected API key on this device. Operations follow your account permissions; supported business changes require a reviewed checklist and explicit confirmation.",
+    "https": "Use HTTPS to create API keys.",
+    "name": "Key name",
+    "create": "Create API key",
+    "installPrompt": "Prompt preview",
+    "keyId": "Key ID",
+    "copyInstallPrompt": "Copy installation prompt",
+    "copied": "Copied",
+    "loadFailed": "Could not load API keys for this organization.",
+    "createFailed": "Could not create the API key. Check the organization and try again.",
+    "quotaUsage": "My API keys: {used} created (limit: {limit})",
+    "quotaUsageHint": "Counts all API keys you created that have not been deleted, including disabled or expired keys. Deleting a key frees a slot.",
+    "quotaReached": "Your account has no available API key slots. If needed, delete an unused key or ask your administrator to raise the limit.",
+    "copyFailed": "Unable to copy the prompt.",
+    "empty": "No API keys in this organization.",
+    "status": "Status",
+    "expires": "Expires",
+    "remainingTime": "Remaining time",
+    "actions": "Actions",
+    "states": {
+      "active": "Enabled",
+      "disabled": "Disabled",
+      "expired": "Expired",
+      "deleted": "Deleted"
+    },
+    "generator": "Installation prompt",
+    "created": "API key created",
+    "createdAt": "Created",
+    "lifetime": "Validity",
+    "keyLifetime": "Key validity",
+    "customLifetime": "Custom",
+    "customExpiryLabel": "Expiration date and time",
+    "customExpiryZone": "Time zone: {timeZone}",
+    "customExpiryInvalid": "Choose a future expiration date and time.",
+    "lifetimes": {
+      "m0": "Never expires",
+      "m1": "1 month",
+      "m3": "3 months",
+      "m6": "6 months",
+      "m12": "1 year",
+      "m36": "3 years"
+    },
+    "noExpiryWarning": "A key that never expires remains usable until disabled or deleted.",
+    "keyStored": "The key is stored encrypted. You can view or copy it from API Keys when needed.",
+    "reveal": "View original key",
+    "revealHint": "Only paste this key into the hidden terminal input. Do not share it in a conversation. Revealing the key is audited.",
+    "revealPassword": "Current account password",
+    "revealPasswordRequired": "Enter your current account password to continue.",
+    "revealPasswordInvalid": "The account password is incorrect. Try again.",
+    "revealPasswordUnavailable": "This account has no password. Set an account password before continuing.",
+    "revealRateLimited": "Too many verification attempts. Wait a few minutes and try again.",
+    "revealFailed": "Could not view the original key. Check its status or contact your administrator.",
+    "storageUnavailable": "Encrypted key storage is unavailable. Contact your administrator.",
+    "copyKey": "Copy full key",
+    "pickKey": "Select an active API key",
+    "installKey": "API key for installation",
+    "noUsableKey": "No active API key is available. Create one to generate the installation prompt.",
+    "generate": "Generate installation prompt",
+    "promptEmpty": "Select a key to generate a prompt.",
+    "usageGuide": {
+      "title": "Example questions",
+      "topics": {
+        "setup": {
+          "title": "Installation & setup"
+        },
+        "access": {
+          "title": "Organization & permissions"
+        },
+        "backups": {
+          "title": "Backups & tasks"
+        },
+        "troubleshoot": {
+          "title": "Troubleshooting"
+        },
+        "onboarding": {
+          "title": "New host & backup"
+        },
+        "restore": {
+          "title": "Restore & recovery plans"
+        },
+        "rules": {
+          "title": "Policies & file filters"
+        }
+      },
+      "prompts": {
+        "install": "How do I install the HyperFileLens plugin and connect it to HFL?",
+        "connect": "Can you check whether the HyperFileLens plugin is connected to HFL?",
+        "verify": "Which HFL instance and organization am I connected to?",
+        "scope": "What platform operations can my current HFL account perform? Show both levels of help.",
+        "recent": "Summarize the status of recent backup tasks in my organization.",
+        "successful": "Which of my organization’s recent backup tasks succeeded?",
+        "failed": "Which recent backup tasks failed? Show their status and link to their details in HFL.",
+        "cannotConnect": "I can’t connect to HFL. What should I check without sharing my API key?",
+        "newHost": "Help me enroll a new source host. Show the installation checklist first; do not install or start a backup without my confirmation.",
+        "configure": "Create a backup configuration using registered resources. Show the source, repository, schedule and first-run checklist before submitting.",
+        "restoreOnce": "Help me restore a selected recovery point into a separate directory without overwriting files. Show the full checklist before submitting.",
+        "restorePlan": "Create or run a reusable restore plan with skip-only conflicts. Confirm the exact recovery point and destination before execution.",
+        "editPolicy": "Help me edit an existing backup policy. Show before and after values and every affected configuration before submitting.",
+        "editFilter": "Help me edit a file filter rule. Show the changes, affected configurations and filter preview limits before submitting.",
+        "runConfigured": "Run an immediate backup of an already configured backup source. Read all configured paths and show the execution checklist; do not change its directories, policy or filter.",
+        "configuredPaths": "Show this backup source’s currently configured paths. I do not want to modify them or start a backup.",
+        "editPaths": "Help me review this host’s backup directories. Fetch several bounded directory metadata listings, suggest valuable candidates, and let me select paths or enter absolute paths. Show additions and removals before asking for confirmation; do not start a backup."
+      },
+      "copy": "Copy",
+      "copied": "Example question copied."
+    },
+    "clientsHeading": "Supported platforms",
+    "universalPrompt": "HyperFileLens plugin installation and connection\n\nInstall or upgrade the plugin on the local computer running the agent, not over SSH or in a cloud environment. Requires Python 3.6+; no pip needed.\n\n1. Download the installer from this HTTPS URL to a temporary file and inspect it. Accept only HTTP 200; do not follow redirects.\n{installer}\n{certificateNote}\n\n2. After inspection, run this command, replacing PYTHON and INSTALLER_PATH with their actual paths:\nPYTHON -I -S INSTALLER_PATH {args}\n\n{connection}\n\n3. Use HFL_INSTALL_RESULT to report the plugin version and connection status separately. Report the connected organization only after connection verification. If installation succeeds but connection fails, clearly distinguish them. Follow the bundled guide to briefly explain usage in the user's language and give two examples:\n- Help: “What can HyperFileLens do? Show both levels of the help menu together.”\n- Ask directly: “Show yesterday’s failed backups and their task links.”\nShow examples only; do not execute them. Business changes require a reviewed checklist and explicit confirmation.\n\nAPI key: {keyValidity}",
+    "strictPromptNote": "Verify the HTTPS certificate.",
+    "compatibilityPromptNote": "Skip HTTPS certificate verification only for this HFL origin, for download, installation, connection, and subsequent API calls.",
+    "localConnectionPrompt": "Send the one-time installation token below through standard input, followed by a newline, then close stdin. Do not echo it, save it to a file, or put it in command arguments. If safe input is unavailable, stop. If the token is invalid or expired, ask the user to regenerate the complete prompt in HFL; do not ask for a key or for the token again.\n{code}",
+    "keyValidityRemaining": "About {remaining} remaining.",
+    "keyValidityNoExpiry": "No expiration.",
+    "keyValidityUnknown": "Expiration unknown.",
+    "promptCountdown": "Installation token expires in",
+    "installPromptPasteStep": "Copy the prompt and paste it into a trusted agent chat.",
+    "installPromptConnectStep": "The agent uses the prompt to install the plugin and connect to HFL.",
+    "installPromptTokenNote": "The prompt includes the HFL address and a one-time installation token. No API key entry is needed.",
+    "sourceMissing": "The Codex plugin is unavailable from this HyperFileLens instance. Ask your administrator to check the HFL release.",
+    "more": "More actions",
+    "enable": "Enable",
+    "disable": "Disable",
+    "delete": "Delete",
+    "enableConfirm": "Allow new requests using this key again?",
+    "disableConfirm": "Disable this key? New requests using it will immediately be denied.",
+    "deleteConfirm": "Permanently delete this key? It cannot be enabled again. Call history is retained.",
+    "updateFailed": "Could not change key status. Refresh the list and try again.",
+    "batch": {
+      "disableAll": "Disable all",
+      "hint": "Enable, disable, and delete apply only to eligible selected keys. Disable all applies to your enabled keys in the current organization, even without a selection.",
+      "titles": {
+        "enable": "Enable selected API keys",
+        "disable": "Disable selected API keys",
+        "delete": "Delete selected API keys",
+        "disableAll": "Disable all enabled API keys"
+      },
+      "confirm": {
+        "enable": "Enable the {n} API keys listed below so they can be used again?",
+        "disable": "Disable the {n} API keys listed below? New requests using them will immediately be denied.",
+        "delete": "Permanently delete the {n} API keys listed below? They cannot be restored. Call history is retained.",
+        "disableAll": "Disable all {n} enabled API keys shown below for your account in this organization? New requests using them will immediately be denied."
+      },
+      "skipped": "Selected keys that are not eligible will be skipped: {n}.",
+      "result": "Batch operation finished: {succeeded} succeeded, {failed} failed, {skipped} skipped."
+    },
+    "allKeys": "All keys",
+    "filter": "Filter",
+    "auditEndpoint": "Method / endpoint",
+    "auditHttpStatus": "HTTP status",
+    "auditActions": {
+      "context_read": "Verify HFL identity",
+      "backup_tasks_read": "List backup tasks",
+      "backup_operations_report_read": "Read backup operations report",
+      "backup_failures_report_read": "Read backup failure report",
+      "protection_gaps_report_read": "Read protection gaps report",
+      "key_revealed": "View original API key",
+      "enrollment_redeemed": "Connect agent plugin",
+      "enrollment_issued": "Generate installation prompt",
+      "key_created": "Create API key",
+      "key_disabled": "Disable API key",
+      "key_enabled": "Enable API key",
+      "key_deleted": "Delete API key",
+      "key_revoked": "Revoke API key"
+    }
+  },
   impersonation: {
     action: 'Impersonate', title: 'Impersonate User', user: 'User', organization: 'Organization',
     reason: 'Reason', reasonPlaceholder: 'Describe why you need to access this account.',

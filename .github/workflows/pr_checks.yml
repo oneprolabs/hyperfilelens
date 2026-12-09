@@ -196,6 +196,73 @@ jobs:
         working-directory: src/agent
         run: go test ./internal/infra/kopialayout ./internal/platform/filelock ./internal/infra/database ./internal/infra/logging
 
+  codex-plugin:
+    name: Codex plugin checks
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Test and assemble the local Skill
+        working-directory: integrations/codex-plugin
+        run: |
+          python3 -I -S -m unittest discover -s tests
+          python3 -B -m unittest discover -s scripts
+          ./scripts/build.sh
+
+  codex-plugin-native-windows:
+    name: Codex Windows bootstrap and credential store
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Test native Windows bootstrap and protected connection file
+        run: |
+          python -I -S -m unittest discover -s integrations/codex-plugin/tests
+          python -B -m unittest discover -s integrations/codex-plugin/scripts -p test_native_bootstrap.py
+
+  codex-plugin-native-linux:
+    name: Codex Linux bootstrap and private connection file
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Test Linux bootstrap and private connection file
+        run: |
+          python3 -I -S -m unittest discover -s integrations/codex-plugin/tests
+          python3 -B -m unittest discover -s integrations/codex-plugin/scripts -p test_native_bootstrap.py
+
+  codex-plugin-python36:
+    name: Codex CLI Python 3.6 compatibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Test the CLI and packaged script on Python 3.6.15
+        run: |
+          integrations/codex-plugin/scripts/build.sh
+          runtime=docker.io/library/python@sha256:e10aa83604948c6d8d9f72a9a20193d84bb2dbe550b725eb5208387117fde065
+          docker run --rm --network none -v "$PWD:/repo:ro" -w /repo "$runtime" \
+            python -I -S -m unittest discover -s integrations/codex-plugin/tests
+          docker run --rm --network none -v "$PWD:/repo:ro" -w /repo "$runtime" \
+            python -I -S -m unittest discover -s integrations/codex-plugin/scripts -p test_bootstrap_transport.py
+          version=$(python3 -c 'import json; print(json.load(open("integrations/codex-plugin/package/plugin.json"))["version"])')
+          docker run --rm --network none -v "$PWD:/repo:ro" -w /repo "$runtime" \
+            python -I -S integrations/codex-plugin/scripts/smoke.py "build/codex-plugin/$version/source/hyperfilelens-$version-source.tar.gz"
+
   commit-log:
     name: Commit messages use English
     runs-on: ubuntu-24.04

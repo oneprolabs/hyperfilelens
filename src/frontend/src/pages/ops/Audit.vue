@@ -8,6 +8,7 @@ import OpsStatCard from '../../components/ops/OpsStatCard.vue'
 import HflTablePanel from '../../components/HflTablePanel.vue'
 import HflDateTimeRangePicker from '../../components/HflDateTimeRangePicker.vue'
 import { useOpsMenus } from '../../composables/useOpsMenus'
+import { useAgentIntegrationMenus } from '../../composables/useAgentIntegrationMenus'
 import { useResponsiveDrawerWidth } from '../../composables/useResponsiveDrawerWidth'
 import { useListSearch } from '../../composables/useListSearch'
 import { formatLocalDateTime } from '../../lib/dateTime'
@@ -25,10 +26,24 @@ import { apiErrorMessageI18n } from '../../lib/api'
 const { t, te } = useI18n()
 const route = useRoute()
 const router = useRouter()
+const integrationAudit = computed(() => route.meta.integrationAudit === true)
+const keyFilter = ref('')
+const keyId = computed(() => typeof route.query.key_id === 'string' ? route.query.key_id : '')
+const validKeyId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+const keyFilterInvalid = computed(() => !!keyFilter.value.trim() && !validKeyId.test(keyFilter.value.trim()))
+
+function applyKeyFilter() {
+  if (keyFilterInvalid.value) return
+  const query = { ...route.query, key_id: keyFilter.value.trim() || undefined }
+  void router.replace({ path: route.path, query })
+}
+
 const opsMenus = useOpsMenus()
+const integrationMenus = useAgentIntegrationMenus()
 const { drawerSize: filterDrawerSize } = useResponsiveDrawerWidth(2)
 const { drawerSize: detailDrawerSize } = useResponsiveDrawerWidth()
 const rows = ref<AuditLogRow[]>([])
+let logsRequest = 0
 const stats = ref({
   total_count: 0,
   today_count: 0,
@@ -71,7 +86,7 @@ const impersonationDetails = computed(() => {
   return value && typeof value === 'object' ? value as Record<string, unknown> : null
 })
 
-const actionOptions = [
+const baseActionOptions = [
   'create',
   'update',
   'delete',
@@ -89,6 +104,11 @@ const actionOptions = [
   'node_task.dispatch',
   'notification.delivery_attempt',
 ]
+
+const integrationActions = ['context_read', 'backup_tasks_read', 'key_created', 'key_revealed', 'enrollment_issued', 'enrollment_redeemed', 'key_disabled', 'key_enabled', 'key_deleted', 'key_revoked']
+const actionOptions = computed(() => integrationAudit.value
+  ? integrationActions.map(action => `agent_integration.${action}`)
+  : baseActionOptions)
 
 const resourceTypeOptions = [
   'task',
@@ -182,6 +202,10 @@ function formatJson(value?: Record<string, unknown>) {
 }
 
 function actionLabel(action: string) {
+  if (action.startsWith('agent_integration.')) {
+    const suffix = action.slice('agent_integration.'.length)
+    if (integrationActions.includes(suffix)) return t(`agentIntegration.auditActions.${suffix}`)
+  }
   const key = `ops.audit.actions.${action.replace(/\./g, '_')}`
   if (te(key)) return t(key)
   const legacyKey = `ops.audit.action_${action.replace(/\./g, '')}`
@@ -249,7 +273,10 @@ function buildParams(): Record<string, string | number> {
     if (filters.search_field !== 'all') p.search_field = filters.search_field
   }
   if (filters.action) p.action = filters.action
-  if (filters.resource_type) p.resource_type = filters.resource_type
+  if (integrationAudit.value) {
+    p.resource_type = 'integration_api_key'
+    if (keyId.value) p.resource_id = keyId.value
+  } else if (filters.resource_type) p.resource_type = filters.resource_type
   if (filters.result) p.result = filters.result
   if (filters.time_range && filters.time_range !== 'custom') p.time_range = filters.time_range
   if (filters.time_range === 'custom') {
@@ -264,6 +291,7 @@ function buildParams(): Record<string, string | number> {
 }
 
 async function fetchStats() {
+  if (integrationAudit.value) return
   try {
     const data = await auditStatistics()
     stats.value = {
@@ -276,14 +304,16 @@ async function fetchStats() {
 }
 
 async function fetchLogs(options: { manageLoading?: boolean } = {}) {
+  const request = ++logsRequest
   const manageLoading = options.manageLoading ?? true
   if (manageLoading) loading.value = true
   try {
     const res = await listAuditLogs(buildParams())
+    if (request !== logsRequest) return
     rows.value = res.results
     pagination.count = res.count
   } finally {
-    if (manageLoading) loading.value = false
+    if (request === logsRequest && manageLoading) loading.value = false
   }
 }
 
@@ -291,9 +321,10 @@ async function openDetailModal(row: AuditLogRow) {
   detailLog.value = row
   openDetail.value = true
   try {
-    detailLog.value = await getAuditLog(row.id)
+    const result = await getAuditLog(row.id)
+    if (openDetail.value && detailLog.value?.id === row.id) detailLog.value = result
   } catch {
-    detailLog.value = row
+    // Keep the row summary if the detail request is unavailable.
   }
 }
 
@@ -367,7 +398,10 @@ async function exportLogs(format: 'json' | 'csv') {
   try {
     const params: Record<string, string> = {}
     if (filters.action) params.action = filters.action
-    if (filters.resource_type) params.resource_type = filters.resource_type
+    if (integrationAudit.value) {
+      params.resource_type = 'integration_api_key'
+      if (keyId.value) params.resource_id = keyId.value
+    } else if (filters.resource_type) params.resource_type = filters.resource_type
     if (filters.result) params.result = filters.result
     await exportAuditLogs(format, params)
   } catch (e: unknown) {
@@ -389,8 +423,18 @@ async function applyFilters() {
 }
 
 onMounted(() => {
+  keyFilter.value = keyId.value
   applyRouteCorrelation()
   void Promise.all([fetchStats(), fetchLogs()])
+})
+
+watch([integrationAudit, keyId], ([currentMode], [previousMode]) => {
+  logsRequest++
+  keyFilter.value = keyId.value
+  rows.value = []
+  openDetail.value = false
+  if (currentMode !== previousMode) filters.action = ''
+  runFilterSearch()
 })
 
 watch(
@@ -414,12 +458,35 @@ watch(
 
 <template>
   <ModulePage
-    :title="t('ops.audit.pageTitle')"
-    :menus="opsMenus"
+    :title="t(integrationAudit ? 'agentIntegration.audit' : 'ops.audit.pageTitle')"
+    :menus="integrationAudit ? integrationMenus : opsMenus"
     body-fill
   >
     <div class="hfl-ops-page hfl-ops-page--fill">
-      <div class="hfl-ops-stats-grid hfl-ops-stats-grid--2">
+      <div
+        v-if="integrationAudit"
+        class="flex flex-wrap items-center gap-2"
+      >
+        <label for="integration-audit-key">{{ t('agentIntegration.keyId') }}</label>
+        <el-input
+          id="integration-audit-key"
+          v-model="keyFilter"
+          :placeholder="t('agentIntegration.allKeys')"
+          maxlength="36"
+          style="width: min(100%, 320px)"
+          @keyup.enter="applyKeyFilter"
+        />
+        <el-button
+          :disabled="keyFilterInvalid"
+          @click="applyKeyFilter"
+        >
+          {{ t('agentIntegration.filter') }}
+        </el-button>
+      </div>
+      <div
+        v-else
+        class="hfl-ops-stats-grid hfl-ops-stats-grid--2"
+      >
         <OpsStatCard
           :label="t('ops.audit.statTotal')"
           :value="stats.total_count"
@@ -615,6 +682,24 @@ watch(
               </template>
             </el-table-column>
             <el-table-column
+              v-if="integrationAudit"
+              :label="t('agentIntegration.auditEndpoint')"
+              min-width="210"
+            >
+              <template #default="{ row }">
+                <code>{{ row.request_method }} {{ displayValue(row.request_path) }}</code>
+              </template>
+            </el-table-column>
+            <el-table-column
+              v-if="integrationAudit"
+              :label="t('agentIntegration.auditHttpStatus')"
+              width="100"
+            >
+              <template #default="{ row }">
+                {{ displayValue(row.http_status) }}
+              </template>
+            </el-table-column>
+            <el-table-column
               :label="t('ops.audit.colUser')"
               min-width="150"
               class-name="hfl-audit-user-column"
@@ -742,7 +827,10 @@ watch(
             />
           </el-select>
         </el-form-item>
-        <el-form-item :label="t('ops.audit.phFilterResourceType')">
+        <el-form-item
+          v-if="!integrationAudit"
+          :label="t('ops.audit.phFilterResourceType')"
+        >
           <el-select
             v-model="advancedFilterDraft.resource_type"
             clearable
@@ -864,6 +952,13 @@ watch(
                   class="hfl-detail-row__value"
                   :class="{ 'hfl-detail-row__empty': !hasDisplayValue(detailLog.action) }"
                 >{{ actionLabel(detailLog.action) }}</span>
+              </div>
+              <div
+                v-if="detailLog.resource_type === 'integration_api_key'"
+                class="hfl-detail-row"
+              >
+                <span class="hfl-detail-row__label">{{ t('agentIntegration.auditHttpStatus') }}</span>
+                <span class="hfl-detail-row__value">{{ displayValue(detailLog.http_status) }}</span>
               </div>
               <div class="hfl-detail-row">
                 <span class="hfl-detail-row__label">{{ t('ops.audit.colResult') }}</span>

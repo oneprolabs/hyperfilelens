@@ -1,4 +1,179 @@
 {
+  "agentIntegration": {
+    "autoPromptEmpty": "生成不含密钥的安装提示词，再复制到 Codex。",
+    "title": "智能体集成",
+    "keys": "接口密钥",
+    "audit": "审计日志",
+    "viewKeyAudit": "查看审计日志",
+    "keyAuditTitle": "{name} — 审计日志",
+    "enrollmentFailed": "无法生成连接码，请检查所选密钥或重试。",
+    "enrollmentRateLimited": "验证或请求令牌过于频繁，请稍等几分钟后重试。",
+    "enrollmentVerifyTitle": "验证身份",
+    "enrollmentVerifyHint": "请输入当前账号密码以生成安装提示词。安装器会在本机保存所选接口密钥。操作权限随当前账号确定；业务变更须先核对执行清单并明确确认。",
+    "https": "请使用 HTTPS 创建接口密钥。",
+    "name": "密钥名称",
+    "create": "创建接口密钥",
+    "installPrompt": "提示词预览",
+    "keyId": "密钥编号",
+    "copyInstallPrompt": "复制安装提示词",
+    "copied": "已复制",
+    "loadFailed": "无法加载当前组织的接口密钥。",
+    "createFailed": "无法创建接口密钥。请核对当前组织后重试。",
+    "quotaUsage": "我的接口密钥：已创建 {used} 把，最多 {limit} 把",
+    "quotaUsageHint": "统计你在所有组织中创建且尚未删除的接口密钥。禁用或过期的密钥仍计入，删除后释放名额。",
+    "quotaReached": "当前账号没有可用的接口密钥名额。如需新建，请删除不再使用的密钥，或联系管理员调整上限。",
+    "copyFailed": "无法复制提示词。",
+    "empty": "当前组织暂无接口密钥。",
+    "status": "状态",
+    "expires": "到期时间",
+    "remainingTime": "剩余时间",
+    "actions": "操作",
+    "states": {
+      "active": "已启用",
+      "disabled": "已禁用",
+      "expired": "已过期",
+      "deleted": "已删除"
+    },
+    "generator": "安装提示词",
+    "created": "接口密钥创建成功",
+    "createdAt": "创建时间",
+    "lifetime": "有效期",
+    "keyLifetime": "密钥有效期",
+    "customLifetime": "自定义",
+    "customExpiryLabel": "截止日期和时间",
+    "customExpiryZone": "时区：{timeZone}",
+    "customExpiryInvalid": "请选择尚未到达的截止日期和时间。",
+    "lifetimes": {
+      "m0": "永不过期",
+      "m1": "1 个月",
+      "m3": "3 个月",
+      "m6": "6 个月",
+      "m12": "1 年",
+      "m36": "3 年"
+    },
+    "noExpiryWarning": "永不过期的密钥在禁用或删除前持续有效，请妥善保管。",
+    "keyStored": "密钥已加密保存，需要时可在「接口密钥」中查看或复制。",
+    "reveal": "查看密钥原文",
+    "revealHint": "请只把密钥粘贴到本机终端的隐藏输入中，不要分享至对话。查看操作会被审计。",
+    "revealPassword": "当前账号密码",
+    "revealPasswordRequired": "请输入当前账号密码以继续。",
+    "revealPasswordInvalid": "当前账号密码不正确，请重试。",
+    "revealPasswordUnavailable": "当前账号未设置密码。请先设置账号密码再继续。",
+    "revealRateLimited": "验证次数过多，请稍等几分钟后重试。",
+    "revealFailed": "无法查看密钥原文。请检查密钥状态或联系管理员。",
+    "storageUnavailable": "密钥加密存储不可用，请联系管理员。",
+    "copyKey": "复制完整密钥",
+    "pickKey": "选择有效的接口密钥",
+    "installKey": "安装使用的接口密钥",
+    "noUsableKey": "当前没有可用的接口密钥。请先创建密钥，再生成安装提示词。",
+    "generate": "生成安装提示词",
+    "promptEmpty": "选择接口密钥后生成提示词。",
+    "usageGuide": {
+      "title": "示例问题",
+      "topics": {
+        "setup": {
+          "title": "安装与接入"
+        },
+        "access": {
+          "title": "组织与权限"
+        },
+        "backups": {
+          "title": "备份与任务"
+        },
+        "troubleshoot": {
+          "title": "状态排查"
+        },
+        "onboarding": {
+          "title": "新主机与备份配置"
+        },
+        "restore": {
+          "title": "恢复与恢复计划"
+        },
+        "rules": {
+          "title": "策略与过滤规则"
+        }
+      },
+      "prompts": {
+        "install": "如何安装 HyperFileLens 插件并连接 HFL？",
+        "connect": "请帮我检查 HyperFileLens 插件是否已成功连接 HFL。",
+        "verify": "我当前连接的是哪个 HFL 实例和组织？",
+        "scope": "当前 HFL 账号可以执行哪些平台操作？请一次列出两级帮助菜单。",
+        "recent": "请汇总当前组织最近的备份任务状态。",
+        "successful": "当前组织最近有哪些备份任务已成功？",
+        "failed": "最近有哪些备份任务失败？请列出状态和 HFL 中的任务详情链接。",
+        "cannotConnect": "无法连接 HFL 时，可以在不分享接口密钥的情况下检查哪些问题？",
+        "newHost": "请帮我接入一台新的源端主机。先展示安装清单，未经我确认不要安装或启动备份。",
+        "configure": "请使用已注册资源创建备份配置，提交前展示备份源、仓库、调度和首次执行清单。",
+        "restoreOnce": "请帮我将选定恢复点恢复到独立目录，不覆盖文件。提交前先展示完整执行清单。",
+        "restorePlan": "请帮我创建或执行可复用的恢复计划，仅跳过冲突而不覆盖文件；执行前确认具体恢复点和目标目录。",
+        "editPolicy": "请帮我编辑现有备份策略。提交前展示修改前后值及所有受影响的备份配置。",
+        "editFilter": "请帮我编辑文件过滤规则。提交前展示修改内容、受影响配置和过滤效果预览的限制。",
+        "runConfigured": "请对现有已配置的备份源执行立即备份。先读取全部已配置路径并展示执行清单，不修改目录、策略或过滤规则。",
+        "configuredPaths": "请查看该备份源当前已配置的路径，不修改目录，也不启动备份。",
+        "editPaths": "请帮我分析该主机的备份目录。一次获取多组有界目录元数据，建议有价值的候选项，让我选择或输入绝对路径。先展示增加、移除清单再请求确认，不要启动备份。"
+      },
+      "copy": "复制",
+      "copied": "已复制示例问题。"
+    },
+    "clientsHeading": "支持的平台",
+    "universalPrompt": "HyperFileLens 插件安装与连接\n\n请在智能体实际运行的本机安装或升级插件，不要使用 SSH 或云端环境。需要 Python 3.6+，无需 pip。\n\n1. 从以下地址下载安装器到临时文件并检查。仅接受 HTTP 200，不跟随重定向。\n{installer}\n{certificateNote}\n\n2. 检查通过后执行以下命令，将 PYTHON 和 INSTALLER_PATH 替换为实际路径：\nPYTHON -I -S INSTALLER_PATH {args}\n\n{connection}\n\n3. 根据安装器回执 HFL_INSTALL_RESULT 分别报告插件版本和连接状态。只有连接已核验，才报告已连接的组织；安装成功但连接失败时，明确区分。按包内指南，用用户的语言简短说明怎么用，并给两个示例：\n- 查看帮助：「HyperFileLens 能做什么？请一次列出两级帮助菜单。」\n- 直接提问：「列出昨天失败的备份和任务链接。」\n只展示示例，不执行。涉及业务变更时，须先展示执行清单并明确确认。\n\n接口密钥：{keyValidity}",
+    "localConnectionPrompt": "将下方一次性安装令牌通过标准输入传入，加一个换行后关闭输入。不要回显、写入文件或放进命令参数。无法安全传入时停止；令牌失效时，请用户回 HFL 重新生成整份提示词，不要索要密钥或要求再次输入令牌。\n{code}",
+    "keyValidityRemaining": "剩余约 {remaining}。",
+    "keyValidityNoExpiry": "永不过期。",
+    "keyValidityUnknown": "有效期未知。",
+    "promptCountdown": "安装令牌剩余有效期",
+    "installPromptPasteStep": "复制提示词，粘贴到受信任的智能体对话。",
+    "installPromptConnectStep": "智能体将按提示词安装插件并连接 HFL。",
+    "installPromptTokenNote": "提示词已包含 HFL 地址和一次性安装令牌，无需另输接口密钥。",
+    "sourceMissing": "此 HyperFileLens 实例暂未提供 Codex 插件，请联系管理员检查已安装的 HFL 版本。",
+    "more": "更多操作",
+    "enable": "启用",
+    "disable": "禁用",
+    "delete": "删除",
+    "enableConfirm": "允许使用该密钥的新请求恢复访问？",
+    "disableConfirm": "禁用后，使用该密钥的新请求会立即被拒绝。",
+    "deleteConfirm": "永久删除该密钥？删除后不能再启用，历史调用审计仍保留。",
+    "updateFailed": "无法更新密钥状态，请刷新列表后重试。",
+    "batch": {
+      "disableAll": "全部禁用",
+      "hint": "启用、禁用和删除仅处理已选且符合条件的密钥。「全部禁用」无需选择，会禁用当前账号在当前组织下所有已启用的接口密钥。",
+      "titles": {
+        "enable": "批量启用接口密钥",
+        "disable": "批量禁用接口密钥",
+        "delete": "批量删除接口密钥",
+        "disableAll": "禁用全部已启用的接口密钥"
+      },
+      "confirm": {
+        "enable": "启用下方的 {n} 把接口密钥，允许使用这些密钥的新请求恢复访问？",
+        "disable": "禁用下方的 {n} 把接口密钥？使用这些密钥的新请求将立即被拒绝。",
+        "delete": "永久删除下方的 {n} 把接口密钥？删除后无法恢复，历史调用记录仍保留。",
+        "disableAll": "禁用下方列出的 {n} 把接口密钥？这是当前账号在当前组织下所有已启用的接口密钥，使用这些密钥的新请求将立即被拒绝。"
+      },
+      "skipped": "已选密钥中有 {n} 把不符合操作条件，将跳过。",
+      "result": "批量操作完成：成功 {succeeded} 把，失败 {failed} 把，跳过 {skipped} 把。"
+    },
+    "allKeys": "全部密钥",
+    "filter": "筛选",
+    "auditEndpoint": "请求方法 / 接口",
+    "auditHttpStatus": "HTTP 状态码",
+    "auditActions": {
+      "context_read": "确认 HFL 身份",
+      "backup_tasks_read": "查询备份任务",
+      "backup_operations_report_read": "查询备份运维报告",
+      "backup_failures_report_read": "查询备份失败报告",
+      "protection_gaps_report_read": "查询保护缺口报告",
+      "key_revealed": "查看接口密钥原文",
+      "enrollment_redeemed": "连接智能体插件",
+      "enrollment_issued": "生成安装提示词",
+      "key_created": "创建接口密钥",
+      "key_disabled": "禁用接口密钥",
+      "key_enabled": "启用接口密钥",
+      "key_deleted": "删除接口密钥",
+      "key_revoked": "撤销接口密钥"
+    },
+    "strictPromptNote": "校验 HTTPS 证书。",
+    "compatibilityPromptNote": "仅对此 HFL 地址跳过 HTTPS 证书校验，适用于下载、安装、连接和后续 API 调用。"
+  },
   "analytics": {
     "pages": {
       "backupDetails": "备份详情",

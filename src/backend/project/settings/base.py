@@ -10,6 +10,8 @@ cache, logging_config, iam (deploy), security.
 
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 from .env import BASE_DIR, env_bool, env_csv, env_int, env_str
 
 # Load extensions onto sys.path before INSTALLED_APPS (Gunicorn/Daphne entrypoints).
@@ -23,6 +25,15 @@ except Exception:  # pragma: no cover - settings must still load with empty sock
 
 # Override in production; default is for local dev only.
 SECRET_KEY = env_str("SECRET_KEY", "dev-only-change-me")
+HFL_INTEGRATION_KEYRING_FILE = env_str("HFL_INTEGRATION_KEYRING_FILE")
+HFL_INTEGRATION_KEY_LIMIT_PER_USER = env_int("HFL_INTEGRATION_KEY_LIMIT_PER_USER", 100)
+if HFL_INTEGRATION_KEY_LIMIT_PER_USER < 0:
+    raise ImproperlyConfigured("HFL_INTEGRATION_KEY_LIMIT_PER_USER must be a non-negative integer.")
+# Single-node deployments use origin-scoped HTTPS compatibility by default.
+HFL_AGENT_VERIFY_TLS = env_bool("HFL_AGENT_VERIFY_TLS", default=False)
+# Optional origin pin; empty binds compatibility to the current HTTPS console origin.
+HFL_AGENT_UNVERIFIED_TLS_ORIGIN = env_str("HFL_AGENT_UNVERIFIED_TLS_ORIGIN")
+HFL_CODEX_RELEASE_DIR = env_str("HFL_CODEX_RELEASE_DIR", "/opt/hyperfilelens/bundled/codex-plugin")
 DEBUG = env_bool("DJANGO_DEBUG", default=False)
 SENTRY_ENABLED = env_bool("SENTRY_ENABLED", default=False)
 SENTRY_ENVIRONMENT = env_str("SENTRY_ENVIRONMENT")
@@ -73,6 +84,7 @@ INSTALLED_APPS = [
     "apps.configuration.apps.ConfigurationConfig",
     "apps.instance_settings.apps.InstanceSettingsConfig",
     "apps.iam.apps.IamConfig",
+    "apps.agent_integration.apps.AgentIntegrationConfig",
     "apps.node.apps.NodeConfig",
     "apps.storage.apps.StorageConfig",
     "apps.protection.apps.ProtectionConfig",

@@ -381,11 +381,11 @@ class ProtectionBackupConfigApiTests(TestCase):
         return payload
 
     @mock.patch(
-        "apps.protection.api.views.backup_config."
+        "apps.protection.tasks.directory_size_estimate."
         "refresh_backup_config_directory_estimates_task.delay"
     )
     @mock.patch(
-        "apps.protection.api.views.backup_config."
+        "apps.protection.tasks.repository_policy."
         "sync_backup_config_repository_policy_task.delay"
     )
     def test_create_backup_config_queues_directory_size_precache(

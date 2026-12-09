@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Turn a verified Skill source archive into a deployable marketplace release."""
+
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import os
+import re
+import tarfile
+from pathlib import Path
+import tempfile
+
+SKILL = "skills/hfl-backup-ops"
+LAUNCHER = SKILL + "/scripts/hflctl"
+FILES = {"plugin.json", SKILL + "/SKILL.md", SKILL + "/USAGE.md", LAUNCHER, LAUNCHER + ".py"}
+PACKAGE = "source"
+FORMAT = "skill-cli-v1"
+MAX_PAYLOAD = 1024 * 1024
+
+
+def marketplace():
+    return {
+        "name": "hfl-instance",
+        "interface": {"displayName": "HyperFileLens"},
+        "plugins": [{
+            "name": "hyperfilelens",
+            "source": {"source": "local", "path": "./plugins/hyperfilelens"},
+            "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+        }],
+    }
+
+
+def stage(plugin_archive, output):
+    with tarfile.open(plugin_archive, "r:gz") as source:
+        members = {}
+        allowed_directories = {"skills", SKILL, SKILL + "/scripts"}
+        seen = set()
+        for member in source:
+            if member.name in seen:
+                raise ValueError("Duplicate entry in plugin archive")
+            seen.add(member.name)
+            if member.isdir() and member.name in allowed_directories:
+                continue
+            if not member.isfile() or member.name not in FILES or member.name in members:
+                raise ValueError("Unexpected file in plugin archive")
+            members[member.name] = member
+        if set(members) != FILES or any(not 0 < member.size <= MAX_PAYLOAD // len(FILES) for member in members.values()):
+            raise ValueError("Incomplete or oversized plugin archive")
+        plugin = json.load(source.extractfile(members["plugin.json"]))
+        version = plugin.get("version", "")
+        if plugin.get("name") != "hyperfilelens" or not re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", version):
+            raise ValueError("Invalid plugin name or version")
+        if set(plugin) != {"$schema", "name", "version", "description"} or tuple(map(int, version.split("."))) < (0, 2, 0):
+            raise ValueError("Expected a Skill and CLI release")
+        filename = f"hfl-codex-marketplace-{version}-{PACKAGE}.tar.gz"
+        output.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=output) as temp_dir:
+            temp = Path(temp_dir)
+            artifact = temp / filename
+            # Do not let the temp filename, wall clock or source file metadata
+            # affect a package that Codex caches by plugin version.
+            with (artifact.open("wb") as stream,
+                  gzip.GzipFile(filename="", fileobj=stream, mode="wb", mtime=0) as compressed,
+                  tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as bundle):
+                index = (json.dumps(marketplace(), indent=2) + "\n").encode()
+                member = tarfile.TarInfo(".agents/plugins/marketplace.json")
+                member.size = len(index)
+                member.mode = 0o644
+                bundle.addfile(member, io.BytesIO(index))
+                for name in sorted(FILES):
+                    file = members[name]
+                    member = tarfile.TarInfo(f"plugins/hyperfilelens/{name}")
+                    member.size = file.size
+                    member.mode = 0o755 if name == LAUNCHER else 0o644
+                    bundle.addfile(member, source.extractfile(file))
+            with artifact.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            manifest = {
+                "version": version,
+                "format": FORMAT,
+                "enrollment": "stdin-v1",
+                "artifacts": {PACKAGE: {"filename": filename, "sha256": digest}},
+            }
+            (temp / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+            destination = output / filename
+            try:
+                # Link atomically; never overwrite an existing version.
+                os.link(artifact, destination)
+            except FileExistsError:
+                if (destination.is_symlink() or not destination.is_file()
+                        or destination.stat().st_size != artifact.stat().st_size
+                        or destination.read_bytes() != artifact.read_bytes()):
+                    raise ValueError("This version is already staged with different bytes; bump the version") from None
+            (temp / "manifest.json").replace(output / "manifest.json")
+    return output / filename
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    print(stage(args.archive, args.output))
+
+
+if __name__ == "__main__":
+    main()

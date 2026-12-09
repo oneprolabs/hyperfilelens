@@ -884,8 +884,9 @@ func (e *Engine) runPathInfo(ctx context.Context, p Payload) (string, map[string
 	if statErr != nil {
 		if errors.Is(statErr, fs.ErrNotExist) {
 			return "failed", map[string]any{
-				"path":   path,
-				"exists": false,
+				"path":       path,
+				"exists":     false,
+				"error_code": "PATH_NOT_FOUND",
 			}, "path not found"
 		}
 		if errors.Is(statErr, fs.ErrPermission) {

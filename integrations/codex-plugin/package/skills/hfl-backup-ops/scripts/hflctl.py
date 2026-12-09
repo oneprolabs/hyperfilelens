@@ -1,0 +1,1116 @@
+"""One-shot scoped HyperFileLens client for the installed Codex Skill."""
+
+import argparse
+import base64
+import ctypes as C
+import http.client
+import json
+import os
+from pathlib import Path
+import platform as host_platform
+import re
+import subprocess
+import ssl
+import stat
+import sys
+import tempfile
+from urllib.parse import urlencode, urlsplit
+
+ROOT = "/api/v1/agent-integration/"
+FORMAT = "skill-cli-v1"
+KEY = re.compile(r"hfl_api_[0-9a-f]{64}")
+CODE = re.compile(r"hfl_connect_[0-9a-f]{64}")
+SECRET = re.compile(r"hfl_(?:api|connect)_[0-9a-f]{64}", re.IGNORECASE)
+UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+HOST = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?\Z")
+LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+MAX_RESPONSE = 1024 * 1024
+REPORT_SCHEMA = "hfl.ops-report.v1"
+REPORT_KINDS = {
+    "backup-operations": "backup_operations",
+    "backup-failures": "backup_failures",
+    "protection-gaps": "protection_gaps",
+}
+
+
+REPORT_DATETIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})")
+
+
+class Failure(Exception):
+    """A diagnostic safe to print without including user or server input."""
+
+
+RECONNECT = "Generate a complete installation and connection prompt in HFL and use it to reconnect in a local agent session."
+AUTH_FAILURES = {
+    "KEY_DISABLED": "The HFL API key used by this connection is disabled. Select another active API key, or have the key enabled, then reconnect.",
+    "KEY_EXPIRED": "The HFL API key used by this connection has expired. Select or create an active API key, then reconnect.",
+    "KEY_REVOKED": "The HFL API key used by this connection was revoked. Select or create an active API key, then reconnect.",
+    "DEVICE_EXPIRED": "This device's saved HFL connection has expired. Reconnect using an active HFL API key.",
+    "DEVICE_REVOKED": "This device's saved HFL connection was revoked. Reconnect using an active HFL API key.",
+    "CREDENTIAL_INVALID": "HFL no longer recognizes this device's saved connection. The exact cause is unavailable; check the selected API key in HFL.",
+}
+
+
+def integration_error_code(response):
+    # The error body is untrusted. Only callers' allowlisted codes may reach
+    # stderr; never print error titles, diagnostics, paths or other raw fields.
+    try:
+        limit = 8192
+        raw = response.read(limit + 1)
+        envelope = json.loads(raw.decode("utf-8")) if len(raw) <= limit else None
+        data = envelope.get("data") if isinstance(envelope, dict) else None
+        if isinstance(data, dict) and isinstance(data.get("code"), str):
+            prefix = "AGENT_INTEGRATION."
+            if data["code"].startswith(prefix):
+                return data["code"][len(prefix):]
+    except (OSError, ValueError, RecursionError, http.client.HTTPException):
+        pass
+    return None
+
+
+def unauthorized_failure(response):
+    code = integration_error_code(response)
+    if code == "IDENTITY_UNAVAILABLE":
+        return Failure("[AGENT_INTEGRATION.IDENTITY_UNAVAILABLE] The connected HFL user or organization no longer has access. Ask an administrator to check account and organization membership before reconnecting.")
+    if code in AUTH_FAILURES:
+        return Failure("[AGENT_INTEGRATION.{}] {} {}".format(code, AUTH_FAILURES[code], RECONNECT))
+    return Failure("HFL no longer accepts this device's saved connection (HTTP 401). The exact cause is unavailable; check that the selected HFL API key is active. " + RECONNECT)
+
+
+DESTINATION_FAILURES = {
+    "TARGET_UNAVAILABLE": "The target Agent must be active and online.",
+    "TARGET_CHECK_TIMEOUT": "HFL timed out checking a restore destination; directory existence is unverified.",
+    "TARGET_ACCESS_DENIED": "The target Agent cannot access or create the requested directory.",
+    "TARGET_PATH_PROTECTED": "Select a directory outside protected paths.",
+    "TARGET_UNVERIFIED": "The Agent could not verify a restore destination; do not assume it is missing.",
+    "TARGET_NOT_DIRECTORY": "A restore destination or its parent is not a directory.",
+    "TARGET_MISSING": "A restore destination is missing; review a new configuration checklist before creating it.",
+    "TARGET_PARENT_MISSING": "The parent directory is missing; select an existing parent.",
+    "TARGET_AGENT_UPGRADE_REQUIRED": "The Agent is too old to create this restore directory; upgrade it or reuse an existing directory.",
+    "TARGET_NAME_INVALID": "Use a valid folder name for the target Agent's operating system.",
+    "TARGET_PATH_PLATFORM_MISMATCH": "Use an absolute path for the target Agent's operating system.",
+    "TARGET_CREATE_FAILED": "The Agent could not create the restore directory; the plan was not saved.",
+    "TARGET_MISSING_AFTER_CREATE": "The restore directory could not be verified after creation; the plan was not saved.",
+}
+
+
+def wizard_conflict(response):
+    code = integration_error_code(response)
+    if code in DESTINATION_FAILURES:
+        return Failure("[AGENT_INTEGRATION.{}] {}".format(code, DESTINATION_FAILURES[code]))
+    return Failure("The HFL draft changed, expired, or cannot be created; reload its current state.")
+
+
+def matches(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def address(value, standalone):
+    try:
+        parsed = urlsplit(value)
+        host, port = parsed.hostname, parsed.port
+        if (
+            any(ord(ch) <= 32 or ord(ch) >= 127 for ch in value)
+            or any(ch in value for ch in "?#@%\\")
+            or parsed.scheme != "https"
+            or not host
+            or not (HOST.fullmatch(host) or ":" in host and parsed.netloc.startswith("["))
+            or parsed.path not in ("", "/")
+            or port == 0
+        ):
+            raise ValueError
+        authority = "[{}]".format(host) if ":" in host else host
+        if port is not None:
+            authority += ":{}".format(port)
+        if parsed.netloc.lower() != authority:
+            raise ValueError
+    except (ValueError, TypeError):
+        raise Failure("Enter a bare HTTPS origin for the HFL instance.") from None
+    if standalone and host not in LOOPBACK:
+        raise Failure("Standalone mode is only available for localhost, 127.0.0.1 or [::1].")
+    origin_authority = authority.rsplit(":", 1)[0] if port == 443 else authority
+    return "https://" + origin_authority, host, port, authority
+
+
+class Client:
+    def __init__(self, origin, standalone=False, connection=http.client.HTTPSConnection, allow_unverified_tls=False):
+        if standalone and allow_unverified_tls:
+            raise Failure("Choose only one HFL certificate mode.")
+        self.origin, self.host, self.port, self.authority = address(origin, standalone)
+        self.standalone = standalone
+        self.connection = connection
+        self.allow_unverified_tls = allow_unverified_tls
+        self._exception_checked = False
+
+    def _connection(self, timeout=15):
+        target = "127.0.0.1" if self.standalone and self.host == "localhost" else self.host
+        if self.standalone or self.allow_unverified_tls:
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            tls.check_hostname = False
+            tls.verify_mode = ssl.CERT_NONE
+        else:
+            tls = ssl.create_default_context()
+        return self.connection(target, self.port, timeout=timeout, context=tls)
+
+    def _check_tls_exception(self):
+        # Fetch the deployment policy without a credential before using the
+        # persisted exception. This is opt-out enforcement, not TLS identity.
+        if not self.allow_unverified_tls or self._exception_checked:
+            return
+        try:
+            conn = self._connection()
+            try:
+                conn.request("GET", ROOT + "plugin-release/", headers={"Host": self.authority})
+                response = conn.getresponse()
+                if response.status != 200:
+                    raise ValueError
+                raw = response.read(16385)
+                manifest = json.loads(raw.decode("utf-8")) if len(raw) <= 16384 else None
+                if not isinstance(manifest, dict) or manifest.get("unverified_tls_origin") != self.origin:
+                    raise ValueError
+            finally:
+                conn.close()
+        except (OSError, ValueError, RecursionError, http.client.HTTPException):
+            raise Failure("HFL has not enabled HTTPS compatibility for this exact origin; no credential was sent.") from None
+        self._exception_checked = True
+
+    def request(self, endpoint, key=None, query=None, payload=None, method=None, timeout=None):
+        method = method or ("POST" if payload is not None else "GET")
+        path = ROOT + endpoint + ("?" + urlencode(query) if query else "")
+        headers = {"Accept": "application/json", "Host": self.authority}
+        if key is not None:
+            if not matches(KEY, key):
+                raise Failure("Invalid HFL credential format.")
+            headers["Authorization"] = "Bearer " + key
+        body = None
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(payload).encode("utf-8")
+        self._check_tls_exception()
+        try:
+            conn = self._connection() if timeout is None else self._connection(timeout=timeout)
+            try:
+                conn.request(method, path, body=body, headers=headers)
+                response = conn.getresponse()
+                status = response.status
+                if status == 204 and method == "DELETE" and endpoint.startswith("wizard/drafts/"):
+                    return {"state": "cancelled"}
+                if status != 200:
+                    if endpoint == "enrollment/redeem/":
+                        raise Failure("HFL could not redeem the connection code (HTTP {}); generate a new prompt if needed.".format(status))
+                    if endpoint == "wizard/windows-install-command/" and status == 409:
+                        raise Failure("HFL could not issue this Windows enrollment (HTTP 409); inspect any existing enrollment before requesting a new one.")
+                    if endpoint == "wizard/windows-install-command/" and status == 404:
+                        raise Failure("This HFL instance does not provide direct Windows installation commands (HTTP 404); use the HFL console or upgrade the instance.")
+                    if status == 409 and endpoint.startswith("wizard/"):
+                        raise wizard_conflict(response)
+                    if status == 404 and endpoint.startswith("wizard/"):
+                        raise Failure("The HFL draft or resource is unavailable, or this HFL version does not support wizard preparation.")
+                    if status == 404 and endpoint.startswith("reports/"):
+                        raise Failure("This HFL version does not serve the requested operations report.")
+                    if status == 403 and endpoint == "reports/protection-gaps/":
+                        raise Failure("HFL denied the protection gaps report; check the account's protection permissions.")
+                    if status == 401:
+                        raise unauthorized_failure(response)
+                    if status == 403:
+                        raise Failure("HFL denied access for the current connection (HTTP 403). Check the organization and permissions for this operation. This response does not identify an expired or disabled key.")
+                    raise Failure("HFL request failed (HTTP {}). Redirects are not followed.".format(status))
+                restore_submission = payload is not None and endpoint.endswith("/submit/") and payload.get(
+                    "confirmed") in ("create_restore_plan", "run_restore_plan")
+                limit = (16384 if endpoint == "wizard/windows-install-command/" else
+                         8192 if payload is not None and not restore_submission else MAX_RESPONSE)
+                raw = response.read(limit + 1)
+            finally:
+                conn.close()
+        except (OSError, ValueError, http.client.HTTPException):
+            raise Failure("Could not reach the configured HFL instance over HTTPS.") from None
+        try:
+            envelope = json.loads(raw.decode("utf-8")) if len(raw) <= limit else None
+            if not isinstance(envelope, dict) or type(envelope.get("code")) is not int or envelope["code"] != 0:
+                raise ValueError
+            if not isinstance(envelope.get("data"), dict):
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise Failure("Invalid response from HFL.") from None
+        return envelope["data"]
+
+    def redeem(self, key_id, code):
+        if not matches(UUID, key_id) or not matches(CODE, code):
+            raise Failure("Invalid HFL connection code or public key ID.")
+        data = self.request("enrollment/redeem/", payload={"key_id": key_id, "connection_code": code})
+        if data.get("key_id") != key_id or not matches(KEY, data.get("secret")):
+            raise Failure("Invalid connection response from HFL.")
+        return data["secret"]
+
+    def context(self, key):
+        data = self.request("context/", key)
+        user, org = data.get("user"), data.get("organization")
+        if (
+            not matches(UUID, data.get("key_id")) or data.get("scope") not in ("backup_tasks.read", "user.permissions")
+            or not isinstance(user, dict) or type(user.get("id")) is not int or user["id"] < 1
+            or not isinstance(user.get("name"), str) or not isinstance(org, dict)
+            or not isinstance(org.get("key"), str) or not org["key"] or not isinstance(org.get("name"), str)
+        ):
+            raise Failure("HFL did not return an authorized integration identity.")
+        result = {"key_id": data["key_id"], "scope": data["scope"], "instance": self.origin,
+                  "user": {"id": user["id"], "name": user["name"]},
+                  "organization": {"key": org["key"], "name": org["name"]}}
+        authorization = data.get("authorization")
+        if authorization is not None:
+            if (not isinstance(authorization, dict) or authorization.get("mode") != "user_permissions"
+                    or authorization.get("business_changes") != "checklist_confirmation"):
+                raise Failure("HFL returned an unsupported authorization contract.")
+            result["scope"] = "user.permissions"
+            result["authorization"] = {"mode": "user_permissions", "business_changes": "checklist_confirmation"}
+        return result
+
+    def task_page(self, key, page, page_size):
+        if not 1 <= page <= 1000 or not 1 <= page_size <= 50:
+            raise Failure("Page must be 1–1000 and page size 1–50.")
+        data = self.request("backup-tasks/", key, {"page": page, "page_size": page_size})
+        tasks = data.get("tasks")
+        if (
+            type(data.get("page")) is not int or data["page"] != page
+            or type(data.get("page_size")) is not int or data["page_size"] != page_size
+            or type(data.get("has_next")) is not bool or not isinstance(tasks, list) or len(tasks) > page_size
+        ):
+            raise Failure("Invalid task page returned by HFL.")
+        fields = ("task_uuid", "status", "created_at", "started_at", "finished_at", "detail_path")
+        result = []
+        for task in tasks:
+            if (
+                not isinstance(task, dict) or not matches(UUID, task.get("task_uuid"))
+                or not all(isinstance(task.get(field), str) for field in ("status", "created_at", "detail_path"))
+                or any(task.get(field) is not None and not isinstance(task[field], str) for field in ("started_at", "finished_at"))
+            ):
+                raise Failure("Invalid task summary returned by HFL.")
+            result.append({field: task.get(field) for field in fields})
+        return {"tasks": result, "page": page, "page_size": page_size, "has_next": data["has_next"]}
+
+
+    def report(self, key, kind, query):
+        if kind not in REPORT_KINDS:
+            raise Failure("Unsupported HFL operations report.")
+        if kind != "protection-gaps" and any(not matches(REPORT_DATETIME, query.get(field)) for field in ("start", "end")):
+            raise Failure("Use RFC 3339 timestamps with explicit UTC offsets for the report window.")
+        data = self.request("reports/" + kind + "/", key, query)
+        if (
+            data.get("schema") != REPORT_SCHEMA or data.get("kind") != REPORT_KINDS[kind]
+            or not isinstance(data.get("organization"), str) or not data["organization"]
+            or not isinstance(data.get("generated_at"), str) or not isinstance(data.get("scope"), dict)
+            or not isinstance(data.get("summary"), dict) or not isinstance(data.get("examples"), list)
+            or type(data.get("example_limit")) is not int or not 1 <= data["example_limit"] <= 20
+            or len(data["examples"]) > data["example_limit"]
+            or any(not isinstance(example, dict) for example in data["examples"])
+        ):
+            raise Failure("Invalid operations report returned by HFL.")
+        return {field: data[field] for field in (
+            "schema", "kind", "organization", "generated_at", "scope", "summary", "examples", "example_limit",
+        )}
+
+
+    def operations(self, key, args):
+        if self.standalone:
+            raise Failure("Operation reads require a verified HTTPS connection; reconnect without standalone mode.")
+        if args.operations_action == "tasks" and args.kind in ("backup", "restore"):
+            return self.request("operations/tasks/", key, {"kind": args.kind})
+        if args.operations_action == "task" and matches(UUID, args.task_id):
+            return self.request("operations/tasks/" + args.task_id + "/", key)
+        if args.operations_action == "health" and args.kind in ("source", "repository", "alerts"):
+            return self.request("operations/health/", key, {"kind": args.kind})
+        if args.operations_action == "audit" and all(matches(REPORT_DATETIME, value) for value in (args.start, args.end)):
+            return self.request("operations/audit/", key, {"start": args.start, "end": args.end})
+        raise Failure("Provide a valid task UUID, health kind, or audit window with explicit UTC offsets.")
+
+    def wizard(self, key, args, stdin=None):
+        if self.standalone:
+            raise Failure("Wizard preparation requires a verified HTTPS connection; reconnect without standalone mode.")
+        operation = args.wizard_action
+        if operation == "help":
+            return self.request("wizard/help/", key)
+        if operation == "windows-install-command":
+            if not args.show_sensitive_command:
+                raise Failure("Use --show-sensitive-command only to deliver the requested Windows command privately to its user.")
+            if not matches(UUID, args.request_id):
+                raise Failure("Use a UUID request ID and reuse it for the same Windows enrollment request.")
+            payload = {"request_id": args.request_id, "command_format": "console_powershell"}
+            if args.host_name is not None:
+                payload["host_name"] = args.host_name
+            result = self.request("wizard/windows-install-command/", key, payload=payload)
+            if (result.get("command_format") != "console_powershell" or result.get("platform") != "windows"
+                    or result.get("deployment") != {"method": "manual"}
+                    or result.get("installation_executed") is not False or result.get("starts_backup") is not False
+                    or result.get("state") != "enrollment_prepared" or result.get("sensitive") is not True
+                    or not matches(UUID, result.get("draft_id")) or not isinstance(result.get("command"), str)
+                    or not result["command"].strip()):
+                raise Failure("HFL did not return a usable Windows installation command. Reuse the same request ID to inspect the outcome.")
+            return result
+        if operation in ("backup-source", "restore-source", "configuration-source"):
+            if not 0 < args.source_id < 2**63:
+                raise Failure("Select a positive backup source ID.")
+            resource = {"restore-source": "restore-sources", "backup-source": "backup-sources",
+                        "configuration-source": "configuration-sources"}[operation]
+            return self.request("wizard/{}/{}/".format(resource, args.source_id), key)
+        if operation == "paths":
+            identifiers = args.source_id
+            paths = args.path if args.path is not None else [""]
+            if (not 1 <= len(identifiers) * len(paths) <= 6 or not 1 <= args.limit <= 100
+                    or any(not 0 < identifier < 2**63 for identifier in identifiers)):
+                raise Failure("Choose at most six source/path queries and 1-100 entries per query.")
+            if args.cursor and len(identifiers) * len(paths) != 1:
+                raise Failure("Use a returned cursor only with its single source/path query.")
+            queries = [{"source_id": identifier, "path": path, "limit": args.limit, "cursor": args.cursor}
+                       for identifier in identifiers for path in paths]
+            if any(SECRET.search(query["path"]) or SECRET.search(query["cursor"]) for query in queries):
+                raise Failure("Do not put credentials in directory requests.")
+            return self.request("wizard/path-inventory/", key, payload={"queries": queries}, timeout=60)
+        if operation == "candidates":
+            query = {"kind": args.kind}
+            if args.name is not None:
+                query["name"] = args.name
+            if args.source_id is not None:
+                query["source_id"] = args.source_id
+            if args.source_path is not None:
+                query["source_path"] = args.source_path
+            if args.start is not None or args.end is not None:
+                if not all(matches(REPORT_DATETIME, value) for value in (args.start, args.end)):
+                    raise Failure("Supply both snapshot time bounds with explicit UTC offsets.")
+                query.update(start=args.start, end=args.end)
+            return self.request("wizard/candidates/", key, query)
+        if operation == "create":
+            if len(getattr(args, "mappings", None) or []) > 20:
+                raise Failure("Review at most 20 mappings in one source recovery plan.")
+            if args.kind in ("backup_paths", "backup_settings") and (len(args.add_paths or []) > 12 or len(args.remove_paths or []) > 50):
+                raise Failure("Review at most 12 added and 50 removed paths in one change.")
+            if not matches(UUID, args.request_id):
+                raise Failure("Use a UUID request ID and reuse it for the same create request.")
+            return self.request("wizard/drafts/", key, payload={
+                "request_id": args.request_id, "kind": args.kind, "selection": wizard_selection(args),
+            })
+        if operation not in ("show", "revise", "cancel", "checklist", "submit", "export-host", "install-command", "install-host") or not matches(UUID, args.draft_id):
+            raise Failure("Use a valid wizard draft UUID.")
+        endpoint = "wizard/drafts/" + args.draft_id + "/"
+        if operation == "export-host":
+            return export_host_installer(self, key, endpoint, args.output)
+        if operation == "install-command":
+            if not args.show_sensitive_command:
+                raise Failure("Use --show-sensitive-command only to deliver the confirmed enrollment command privately to its user.")
+            return self.request(endpoint + "host-install-command/", key)
+        if operation == "install-host":
+            if not args.confirmed_installation:
+                raise Failure("Explicit approval of the exact installation target and effects is required.")
+            return install_host(self, key, endpoint, args.draft_id)
+        if operation == "show":
+            return self.request(endpoint, key)
+        if operation == "checklist":
+            return self.request(endpoint + "checklist/", key, timeout=120)
+        if operation == "submit":
+            credential_file = getattr(args, "nas_credentials_file", None)
+            if credential_file and args.confirmed != "create_source_nas":
+                raise Failure("A NAS credentials file is only accepted for confirmed NAS source creation.")
+            stream = sys.stdin if stdin is None else stdin
+            if stream.isatty():
+                raise Failure("Pass the checklist confirmation token through private noninteractive stdin.")
+            token = stream.read(1026).strip()
+            if not token or len(token) > 1024:
+                raise Failure("Missing or invalid checklist confirmation token.")
+            payload = {"version": args.version, "confirmation_token": token, "confirmed": args.confirmed}
+            if credential_file:
+                payload["nas_credentials"] = read_private_nas_credentials(credential_file)
+            if args.confirmed in ("update_backup_directories", "update_backup_configuration", "create_restore_plan", "run_restore_plan"):
+                return self.request(endpoint + "submit/", key, payload=payload, timeout=120)
+            return self.request(endpoint + "submit/", key, payload=payload)
+        if operation == "cancel":
+            return self.request(endpoint, key, method="DELETE")
+        return self.request(endpoint, key, payload={"version": args.version, "selection": wizard_selection(args)}, method="PATCH")
+
+
+def restore_mapping(value):
+    try:
+        mapping = json.loads(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError("Use a non-secret JSON recovery mapping.") from None
+    allowed = {"mapping_id", "scope", "source_path", "target_source_id", "target_path"}
+    if not isinstance(mapping, dict) or set(mapping) - allowed or SECRET.search(value):
+        raise argparse.ArgumentTypeError("Use only non-secret recovery mapping fields.")
+    return mapping
+
+
+def wizard_selection(args):
+    fields = ("clear_policy", "clear_filter", "continue_backup", "scope", "snapshot_policy", "plan_enabled", "create_missing_target_directories", "mappings", "source_id", "repository_id", "policy_id", "filter_id", "snapshot_id", "source_path", "target_path", "run_now", "configuration_name",
+              "rule_name", "daily_time", "schedule_timezone", "retention_days", "recent_points", "ignore_patterns",
+              "ignore_cache_directories", "current_filesystem_only", "large_file_bytes_max",
+              "target_source_id", "plan_id", "rule_id", "is_active", "host_name", "platform", "add_paths", "remove_paths",
+              "return_draft_id", "proxy_draft_id", "proxy_choice", "proxy_id", "source_name", "nas_protocol", "nas_server", "nas_path",
+              "deployment_method", "remote_host", "remote_user", "remote_port")
+    selection = {field: getattr(args, field) for field in fields if getattr(args, field, None) is not None}
+    for field in ("run_now", "ignore_cache_directories", "current_filesystem_only", "is_active", "continue_backup", "plan_enabled", "create_missing_target_directories"):
+        if field in selection:
+            selection[field] = selection[field] == "yes"
+    return selection
+
+
+def read_private_nas_credentials(filename):
+    """Only the client reads this private input; it is never part of a draft or stdout."""
+    if os.name == "nt":
+        raise Failure("Private NAS credentials-file input on native Windows requires the HFL console; no file was read.")
+    path = Path(filename)
+    if not path.is_absolute() or path.suffix != ".json" or path.resolve() != path or not path.parent.is_dir():
+        raise Failure("Choose an absolute, non-symlink private NAS credentials JSON file.")
+    parent = path.parent.stat()
+    if parent.st_uid != os.getuid() or parent.st_mode & 0o022:
+        raise Failure("The credentials directory must belong to the current user and not be writable by others.")
+    fd = None
+    try:
+        fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 8192):
+            raise Failure("The credentials file must be a private, single-link 0600/0400 file of at most 8 KiB.")
+        with os.fdopen(fd, "rb") as stream:
+            fd = None
+            raw = stream.read(8193)
+        if len(raw) > 8192:
+            raise Failure("The credentials file exceeds the private input limit.")
+        values = json.loads(raw.decode("utf-8"))
+        if (not isinstance(values, dict) or set(values) - {"username", "password", "domain"}
+                or not all(isinstance(value, str) for value in values.values())
+                or not values.get("username") or not values.get("password")
+                or len(values["username"]) > 256 or len(values["password"]) > 4096 or len(values.get("domain", "")) > 256):
+            raise Failure("Use only username, password and optional domain in the private NAS credentials file.")
+        return values
+    except (OSError, ValueError, UnicodeError):
+        raise Failure("The private NAS credentials file could not be safely read; no content was printed.") from None
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def export_host_installer(client, key, endpoint, output):
+    """Export a secret-bearing bootstrap without putting it on stdout or argv."""
+    path = Path(output)
+    if (not path.is_absolute() or path.name in ("", ".", "..") or path.parent.resolve() != path.parent
+            or not path.parent.is_dir()):
+        raise Failure("Choose a new absolute file path inside an existing non-symlink directory.")
+    info = path.parent.stat()
+    if os.name != "nt" and (info.st_mode & 0o022 or info.st_uid != os.getuid()):
+        raise Failure("The installer directory must belong to the current user and not be writable by others.")
+    if path.exists() or path.is_symlink():
+        raise Failure("The installer output already exists; choose a new private file path.")
+    data = client.request(endpoint + "host-installer/", key)
+    if (not isinstance(data, dict) or data.get("sensitive") is not True
+            or data.get("platform") not in ("linux", "macos", "windows")
+            or not isinstance(data.get("script"), str) or not 0 < len(data["script"]) <= 262144):
+        raise Failure("Unexpected host installer response.")
+    raw = data["script"].encode("utf-8")
+    # Windows uses the existing DPAPI store implementation's private ACL helper.
+    if os.name == "nt":
+        raise Failure("Private installer export on Windows requires the HFL console; no secret was saved.")
+    fd = None
+    created = False
+    try:
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        created = True
+        with os.fdopen(fd, "wb") as stream:
+            fd = None
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except OSError:
+        if fd is not None:
+            os.close(fd)
+        if created:
+            path.unlink()
+        raise Failure("Could not save the host installer securely; no script was printed.") from None
+    return {"exported": str(path), "platform": data["platform"], "mode": "0600",
+            "executed": False, "next_step": "Review and run only on the intended host; do not paste the file contents into chat."}
+
+
+def _installation_binary(name):
+    # Do not run binaries from the project or a relative PATH entry.
+    for directory in os.get_exec_path():
+        path = Path(directory)
+        if path.is_absolute() and path.resolve() != Path.cwd().resolve():
+            binary = path / (name + ".exe" if os.name == "nt" else name)
+            if binary.is_file() and os.access(str(binary), os.X_OK):
+                return str(binary)
+    return None
+
+
+def local_host_environment():
+    """Read only the caller's OS/session; never probe a target or read credentials."""
+    platform = {"darwin": "macos", "win32": "windows", "linux": "linux"}.get(sys.platform)
+    remote_session = any(os.environ.get(name) for name in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"))
+    wsl = bool(os.environ.get("WSL_INTEROP") or os.environ.get("WSL_DISTRO_NAME"))
+    if platform == "linux":
+        wsl = wsl or "microsoft" in host_platform.release().lower()
+    return platform, bool(platform and not remote_session and not wsl)
+
+
+def host_route(args):
+    """Choose an onboarding default, not an installation or authorization."""
+    local_platform, local_supported = local_host_environment()
+    result = {"local_platform": local_platform, "local_execution_supported": local_supported,
+              "requires_checklist_confirmation": True, "starts_installation": False,
+              "starts_backup": False}
+    target, platform = args.target, args.platform
+    if target == "local":
+        if not local_supported:
+            return dict(result, state="unavailable", reason="unsupported_local_environment")
+        if platform and platform != local_platform:
+            return dict(result, state="target_platform_mismatch", required_fields=["target_or_platform"])
+        platform = local_platform
+    elif not platform:
+        return dict(result, state="needs_platform", required_fields=["platform"])
+    elif target is None:
+        if local_platform is not None and platform != local_platform:
+            target = "remote"
+        elif not args.manual:
+            return dict(result, state="needs_target", required_fields=["target"])
+    method = "manual" if args.manual else "local" if target == "local" else "ssh" if platform == "linux" else "manual"
+    result.update(state="routed", target=target, selection={"platform": platform, "deployment_method": method})
+    if method == "ssh":
+        result.update(next_step="collect_missing_connection_details_then_checklist",
+                      connection_fields=["remote_host", "remote_user", "remote_port"], default_remote_port=22,
+                      remote_authentication="existing_keys_only", host_key_verification="strict")
+    elif method == "manual" and platform == "windows" and target == "remote":
+        result.update(next_step="issue_windows_manual_command", requires_checklist_confirmation=False,
+                      connection_fields=[])
+    else:
+        result.update(next_step="review_checklist", connection_fields=[])
+    return result
+
+
+def _installation_process(platform, remote=False):
+    if platform != "windows":
+        return ["/bin/bash", "-s"]
+    binary = "powershell" if remote else _installation_binary("powershell")
+    if not binary:
+        return None
+    # EncodedCommand contains only this fixed wrapper, never an enrollment token.
+    # The sensitive bootstrap enters through stdin, not argv or the environment.
+    wrapper = ("$ErrorActionPreference='Stop'; "
+               "$d=Join-Path ([IO.Path]::GetTempPath()) ('hfl-'+[guid]::NewGuid().ToString()); "
+               "$acl=New-Object Security.AccessControl.DirectorySecurity; "
+               "$acl.SetAccessRuleProtection($true,$false); "
+               "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User; $acl.SetOwner($sid); "
+               "$acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))); "
+               "[IO.Directory]::CreateDirectory($d,$acl)|Out-Null; $p=Join-Path $d 'install.ps1'; "
+               "try {[IO.File]::WriteAllText($p,[Console]::In.ReadToEnd()); & $p; if(-not $?){exit 1}} "
+               "finally {Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue}")
+    return [binary, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
+            base64.b64encode(wrapper.encode("utf-16-le")).decode("ascii")]
+
+
+def _ssh_connection(deployment):
+    host, user, port = (deployment.get("remote_host"), deployment.get("remote_user"), deployment.get("remote_port"))
+    if (not matches(re.compile(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,252}"), host)
+            or not matches(re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}"), user)
+            or type(port) is not int or not 1 <= port <= 65535):
+        raise Failure("The approved SSH target is invalid; review a new installation checklist.")
+    binary = _installation_binary("ssh")
+    if not binary:
+        return None
+    return [binary, "-F", "NUL" if os.name == "nt" else "/dev/null", "-T", "-x", "-a",
+            "-o", "BatchMode=yes", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
+            "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=10",
+            "-o", "ForwardAgent=no", "-o", "ControlMaster=no", "-o", "PermitLocalCommand=no",
+            "-p", str(port), "-l", user, host]
+
+
+def _reserve_installation(draft_id):
+    # Non-secret, exclusive marker prevents concurrent/repeated execution after
+    # an ambiguous timeout. It never stores script content or capabilities.
+    path = Path.home() / ".config" / "hyperfilelens" / ("installation-" + draft_id + ".attempt")
+    EnvStore(path)._directory(create=True)
+    try:
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w") as stream:
+        stream.write("Installation attempted. Inspect the HFL receipt before any retry.\n")
+    return True
+
+
+def install_host(client, key, endpoint, draft_id):
+    """One explicitly approved installation. Never guess targets or retry a write."""
+    current = client.request(endpoint, key)
+    execution = current.get("execution", {})
+    if current.get("kind") != "host" or execution.get("state") != "enrollment_prepared":
+        raise Failure("Confirm a Source Agent installation checklist first.")
+    if execution.get("operation") == "issue_windows_manual_command":
+        raise Failure("This Windows enrollment is for manual execution only; it does not authorize automated installation.")
+    if execution.get("enrollment_status") == "registered":
+        return {"state": "registered", "installation_executed": False, "execution": execution}
+    if execution.get("enrollment_status") != "awaiting_installation":
+        raise Failure("This enrollment is not awaiting installation; inspect its receipt.")
+    data = client.request(endpoint + "host-install-command/", key)
+    platform, deployment = data.get("platform"), data.get("deployment", {})
+    if platform not in ("linux", "macos", "windows") or deployment != execution.get("deployment"):
+        raise Failure("The installation target changed; review a new checklist.")
+    method = deployment.get("method")
+    # All failure results are fixed diagnostics, never captured script output.
+    def manual(reason, attempted=False):
+        return {"state": "manual_installation_required", "reason": reason,
+                "installation_executed": attempted, "manual_installation": data,
+                "next_step": "Check wizard show before running the command on the intended host; do not automatically retry an installation."}
+    if method == "manual":
+        return manual("manual_selected")
+    if method not in ("local", "ssh"):
+        raise Failure("The checklist does not authorize an executable deployment method.")
+    command = _installation_process(platform) if method == "local" else None
+    if method == "local":
+        local_platform, local_supported = local_host_environment()
+        if local_platform != platform or not local_supported:
+            return manual("local_target_platform_or_environment_mismatch")
+        if not command:
+            return manual("local_interpreter_unavailable")
+    else:
+        connection = _ssh_connection(deployment)
+        if not connection:
+            return manual("ssh_client_unavailable")
+        probe = ('powershell -NoProfile -NonInteractive -Command "[Console]::Write(\'Win32NT\')"'
+                 if platform == "windows" else "uname -s")
+        try:
+            check = subprocess.run(connection + [probe], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            return manual("ssh_connection_unavailable")
+        expected = {"windows": b"Win32NT", "linux": b"Linux", "macos": b"Darwin"}[platform]
+        if check.returncode != 0:
+            return manual("ssh_authentication_host_key_or_connection_failed")
+        if check.stdout.strip() != expected:
+            return manual("remote_platform_mismatch")
+        if platform == "windows":
+            # A Windows target does not require PowerShell on the caller's Mac.
+            command = connection + [" ".join(_installation_process(platform, remote=True))]
+        else:
+            command = connection + ["/bin/bash -s"]
+    installer = client.request(endpoint + "host-installer/", key)
+    if (installer.get("platform") != platform or installer.get("sensitive") is not True
+            or not isinstance(installer.get("script"), str) or not 0 < len(installer["script"]) <= 262144):
+        raise Failure("Unexpected host installer response; no installation was executed.")
+    if not _reserve_installation(draft_id):
+        return {"state": "installation_outcome_unknown", "installation_executed": False,
+                "next_step": "An installation was already attempted. Inspect wizard show; do not repeat the installer."}
+    try:
+        process = subprocess.run(command, input=installer["script"].encode("utf-8"),
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+    except (OSError, subprocess.TimeoutExpired):
+        # The installer may have completed remotely even when this caller timed out.
+        result = client.request(endpoint, key)
+        receipt = result.get("execution", {})
+        if receipt.get("enrollment_status") == "registered":
+            return {"state": "registered", "installation_executed": True, "execution": receipt}
+        return manual("installation_failed_or_timed_out", attempted=True)
+    # Always inspect the durable receipt after execution; an exit code is not registration.
+    result = client.request(endpoint, key)
+    receipt = result.get("execution", {})
+    if receipt.get("enrollment_status") == "registered":
+        return {"state": "registered", "installation_executed": True, "execution": receipt}
+    if process.returncode != 0:
+        return manual("installer_exit_failure", attempted=True)
+    return {"state": "installation_finished_registration_unverified", "installation_executed": True,
+            "execution": receipt, "next_step": "Use wizard show to verify registration and recorded availability; do not reinstall."}
+
+
+class WindowsBlob(C.Structure):
+    _fields_ = [("size", C.c_uint32), ("data", C.c_void_p)]
+
+
+def windows_protect(value, decrypt=False):
+    """Protect a file value with current-user DPAPI, without prompting."""
+    try:
+        kernel = C.WinDLL("kernel32", use_last_error=True)
+        kernel.GetSystemDirectoryW.argtypes = (C.c_wchar_p, C.c_uint32)
+        kernel.GetSystemDirectoryW.restype = C.c_uint32
+        directory = C.create_unicode_buffer(32768)
+        if not 0 < kernel.GetSystemDirectoryW(directory, len(directory)) < len(directory):
+            raise OSError
+        library = C.WinDLL(os.path.join(directory.value, "crypt32.dll"), use_last_error=True)
+        operation = library.CryptUnprotectData if decrypt else library.CryptProtectData
+        operation.argtypes = (
+            C.POINTER(WindowsBlob), C.c_void_p, C.c_void_p, C.c_void_p, C.c_void_p,
+            C.c_uint32, C.POINTER(WindowsBlob),
+        )
+        operation.restype = C.c_int
+        no_ui = 0x1  # CRYPTPROTECT_UI_FORBIDDEN; do not use machine-wide protection.
+        kernel.LocalFree.argtypes = (C.c_void_p,)
+        kernel.LocalFree.restype = C.c_void_p
+        buffer = C.create_string_buffer(value)
+        source = WindowsBlob(len(value), C.addressof(buffer))
+        output = WindowsBlob()
+        try:
+            if not operation(C.byref(source), None, None, None, None, no_ui, C.byref(output)):
+                raise OSError
+            if not output.data or not 0 < output.size <= 8192:
+                raise OSError
+            return C.string_at(output.data, output.size)
+        finally:
+            C.memset(C.addressof(buffer), 0, len(buffer))
+            if output.data:
+                C.memset(output.data, 0, output.size)
+                kernel.LocalFree(output.data)
+    except (OSError, AttributeError):
+        raise Failure("Could not protect or read this Windows user's HFL connection file. Reconnect in the same local user session.") from None
+
+
+class EnvStore:
+    """Read a fixed set of connection fields; never source the file in a shell."""
+
+    LIMIT = 8192
+
+    def __init__(self, path=None):
+        self.path = Path(path) if path is not None else Path.home() / ".config" / "hyperfilelens" / ".env"
+        self.windows = sys.platform == "win32"
+
+    @staticmethod
+    def _is_link(info):
+        return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+    def _directory(self, create=False):
+        directory = self.path.parent
+        for path in (directory.parent, directory):
+            if create:
+                try:
+                    path.mkdir(mode=0o700)
+                except FileExistsError:
+                    pass
+            info = path.lstat()
+            if self._is_link(info) or not stat.S_ISDIR(info.st_mode):
+                raise Failure("The HFL connection directory must not be a link.")
+            if not self.windows:
+                unsafe = 0o077 if path == directory else 0o022
+                if info.st_uid != os.getuid() or info.st_mode & unsafe:
+                    raise Failure("The HFL connection directory must be owned by you and private (0700).")
+
+    def _check_file(self, info):
+        if self._is_link(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise Failure("The HFL .env must be a regular file, not a link.")
+        if not self.windows and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+            raise Failure("The HFL .env must be owned by you with private permissions (0600).")
+
+    def _check_destination(self):
+        try:
+            info = self.path.lstat()
+        except FileNotFoundError:
+            return
+        self._check_file(info)
+
+    def _encode(self, connection):
+        origin, _, _, _ = address(connection.get("origin"), connection.get("standalone"))
+        key = connection.get("key")
+        standalone = connection.get("standalone")
+        allow_unverified_tls = connection.get("allow_unverified_tls", False)
+        if (not matches(KEY, key) or type(standalone) is not bool or type(allow_unverified_tls) is not bool
+                or (standalone and allow_unverified_tls)):
+            raise Failure("Invalid HFL connection configuration.")
+        mode_line = "HFL_ALLOW_UNVERIFIED_TLS=1\n" if allow_unverified_tls else ""
+        if self.windows:
+            mode = "unverified" if allow_unverified_tls else str(int(standalone))
+            payload = "{}\n{}\n{}".format(origin, mode, key).encode("ascii")
+            name, value = "HFL_API_KEY_DPAPI", base64.b64encode(windows_protect(payload)).decode("ascii")
+        else:
+            name, value = "HFL_API_KEY", key
+        return ("HFL_URL={}\nHFL_CREDENTIAL_ORIGIN={}\nHFL_STANDALONE={}\n{}{}={}\n".format(
+            origin, origin, int(standalone), mode_line, name, value,
+        )).encode("ascii")
+
+    def _decode(self, raw):
+        key_field = "HFL_API_KEY_DPAPI" if self.windows else "HFL_API_KEY"
+        expected = {"HFL_URL", "HFL_CREDENTIAL_ORIGIN", "HFL_STANDALONE", key_field}
+        fields = {}
+        for line in raw.decode("ascii").splitlines():
+            if not line or line.startswith("#"):
+                continue
+            name, separator, value = line.partition("=")
+            if not separator or name not in expected | {"HFL_ALLOW_UNVERIFIED_TLS"} or name in fields:
+                raise ValueError
+            fields[name] = value
+        exception = fields.pop("HFL_ALLOW_UNVERIFIED_TLS", "0")
+        if fields.keys() != expected or fields["HFL_STANDALONE"] not in ("0", "1") or exception not in ("0", "1"):
+            raise ValueError
+        standalone = fields["HFL_STANDALONE"] == "1"
+        allow_unverified_tls = exception == "1"
+        if standalone and allow_unverified_tls:
+            raise ValueError
+        origin, _, _, _ = address(fields["HFL_URL"], standalone)
+        if origin != fields["HFL_CREDENTIAL_ORIGIN"]:
+            raise Failure("The HFL address does not match the saved credential. Reconnect to the intended instance.")
+        key = fields[key_field]
+        if self.windows:
+            protected = base64.b64decode(key, validate=True)
+            saved_origin, saved_mode, key = windows_protect(protected, decrypt=True).decode("ascii").split("\n")
+            if (saved_origin, saved_mode) != (origin, "unverified" if allow_unverified_tls else fields["HFL_STANDALONE"]):
+                raise Failure("The HFL address or mode does not match the saved credential. Reconnect to the intended instance.")
+        if not matches(KEY, key):
+            raise ValueError
+        profile = {"origin": origin, "key": key, "standalone": standalone}
+        if allow_unverified_tls:
+            profile["allow_unverified_tls"] = True
+        return profile
+
+    def load(self):
+        try:
+            self._directory()
+            before = self.path.lstat()
+            self._check_file(before)
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(str(self.path), flags), "rb") as stream:
+                opened = os.fstat(stream.fileno())
+                self._check_file(opened)
+                if not os.path.samestat(before, opened):
+                    raise OSError
+                raw = stream.read(self.LIMIT + 1)
+            if len(raw) > self.LIMIT:
+                raise ValueError
+            return self._decode(raw)
+        except FileNotFoundError:
+            raise Failure("No connection in ~/.config/hyperfilelens/.env. Generate a new HFL installation prompt and reconnect; legacy credentials were not migrated.") from None
+        except (OSError, ValueError):
+            raise Failure("Could not read a valid HFL .env. Check its permissions or reconnect.") from None
+
+    def _temporary(self, raw):
+        fd, name = tempfile.mkstemp(prefix=".hfl-connection-", dir=str(self.path.parent))
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                self._check_file(os.fstat(stream.fileno()))
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except BaseException:
+            os.unlink(name)
+            raise
+        return name
+
+    def save(self, connection):
+        raw = self._encode(connection)
+        try:
+            self._directory(create=True)
+            self._check_destination()
+            name = self._temporary(raw)
+            try:
+                os.replace(name, str(self.path))
+            except BaseException:
+                os.unlink(name)
+                raise
+        except OSError:
+            raise Failure("Could not write the HFL .env. Check that the private configuration directory is writable.") from None
+
+    def check(self):
+        try:
+            self._directory(create=True)
+            self._check_destination()
+            if self.windows:
+                probe = b"non-secret HFL configuration check"
+                if windows_protect(windows_protect(probe), decrypt=True) != probe:
+                    raise OSError
+            os.unlink(self._temporary(b"non-secret HFL configuration check\n"))
+        except OSError:
+            raise Failure("The private HFL configuration directory is not writable.") from None
+
+
+def system_store():
+    return EnvStore()
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, _message):
+        raise Failure("Invalid command or options. Run hflctl --help; never put credentials in command arguments.")
+
+
+def arguments(argv):
+    parser = Parser(prog="hflctl", description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("self-test", help="Check the installed CLI and Python version.")
+    commands.add_parser("check-store", help="Verify the private HFL connection file location.")
+    connect = commands.add_parser("connect", help="Connect using a full HFL installation prompt.", allow_abbrev=False)
+    connect.add_argument("--url", required=True)
+    tls_mode = connect.add_mutually_exclusive_group()
+    tls_mode.add_argument("--standalone", action="store_true", help="Skip certificate verification only for local loopback.")
+    tls_mode.add_argument("--allow-unverified-tls", action="store_true", help="Use the opt-in HTTPS exception for this HFL origin.")
+    connect.add_argument("--enrollment-stdin", action="store_true", help="Accept the installation token from the verified installer on stdin only.")
+    connect.add_argument("--key-id", help="Public HFL key ID for a one-time connection code.")
+    commands.add_parser("context", allow_abbrev=False).add_argument("--json", action="store_true")
+    backup = commands.add_parser("backup", allow_abbrev=False)
+    tasks = backup.add_subparsers(dest="resource").add_parser("tasks", allow_abbrev=False)
+    listing = tasks.add_subparsers(dest="operation").add_parser("list", allow_abbrev=False)
+    listing.add_argument("--page", type=int, default=1)
+    listing.add_argument("--page-size", type=int, default=20)
+    listing.add_argument("--json", action="store_true")
+    reports = commands.add_parser("reports", allow_abbrev=False)
+    report_types = reports.add_subparsers(dest="report_type")
+    for kind in REPORT_KINDS:
+        report = report_types.add_parser(kind, allow_abbrev=False)
+        report.add_argument("--json", action="store_true")
+        if kind in ("backup-operations", "backup-failures"):
+            report.add_argument("--start", required=True, help="Inclusive RFC 3339 time with offset.")
+            report.add_argument("--end", required=True, help="Exclusive RFC 3339 time with offset.")
+        if kind == "backup-operations":
+            report.add_argument("--overdue-minutes", type=int, default=120)
+        if kind == "protection-gaps":
+            report.add_argument("--max-snapshot-age-hours", type=int, default=24)
+    ops = commands.add_parser("operations", allow_abbrev=False).add_subparsers(dest="operations_action")
+    ops.add_parser("tasks", allow_abbrev=False).add_argument("kind", choices=("backup", "restore"))
+    ops.add_parser("task", allow_abbrev=False).add_argument("task_id")
+    ops.add_parser("health", allow_abbrev=False).add_argument("kind", choices=("source", "repository", "alerts"))
+    audit = ops.add_parser("audit", allow_abbrev=False)
+    audit.add_argument("--start", required=True)
+    audit.add_argument("--end", required=True)
+    wizard = commands.add_parser("wizard", allow_abbrev=False)
+    actions = wizard.add_subparsers(dest="wizard_action")
+    actions.add_parser("help", allow_abbrev=False)
+    route = actions.add_parser("host-route", allow_abbrev=False,
+                               help="Read-only source-host onboarding defaults; no connection or draft is created.")
+    route.add_argument("--platform", choices=("linux", "macos", "windows"))
+    route.add_argument("--target", choices=("local", "remote"))
+    route.add_argument("--manual", action="store_true", help="Honor an explicit request for manual installation.")
+    restore_source = actions.add_parser("restore-source", allow_abbrev=False)
+    restore_source.add_argument("source_id", type=int)
+    source = actions.add_parser("backup-source", allow_abbrev=False)
+    source.add_argument("source_id", type=int)
+    configuration_source = actions.add_parser("configuration-source", allow_abbrev=False)
+    configuration_source.add_argument("source_id", type=int)
+    paths = actions.add_parser("paths", allow_abbrev=False)
+    paths.add_argument("--source-id", type=int, action="append", required=True)
+    paths.add_argument("--path", action="append", help="Exact parent path; repeat for a bounded batch. Omit to list roots.")
+    paths.add_argument("--limit", type=int, default=100)
+    paths.add_argument("--cursor", default="")
+    candidates = actions.add_parser("candidates", allow_abbrev=False)
+    candidates.add_argument("kind", choices=("source", "configured_source", "proxy", "nas", "repository", "policy", "filter", "snapshot", "restore_plan"))
+    candidates.add_argument("--name", help="Exact visible resource name; do not supply credentials.")
+    candidates.add_argument("--source-id", type=int)
+    candidates.add_argument("--source-path")
+    candidates.add_argument("--start")
+    candidates.add_argument("--end")
+    windows_command = actions.add_parser("windows-install-command", allow_abbrev=False,
+                                         help="Issue a private command for an explicitly selected remote Windows source; never execute it.")
+    windows_command.add_argument("--request-id", required=True)
+    windows_command.add_argument("--host-name", help="Optional non-secret label selected by the user.")
+    windows_command.add_argument("--show-sensitive-command", action="store_true")
+    for operation in ("create", "show", "revise", "cancel", "checklist", "submit", "export-host", "install-command", "install-host"):
+        draft = actions.add_parser(operation, allow_abbrev=False)
+        if operation == "create":
+            draft.add_argument("kind", choices=("backup", "backup_paths", "backup_settings", "restore", "restore_plan", "restore_plan_run", "host", "proxy_host", "source_nas", "backup_policy", "file_filter_rule"))
+            draft.add_argument("--request-id", required=True)
+        else:
+            draft.add_argument("draft_id")
+        if operation == "install-command":
+            draft.add_argument("--show-sensitive-command", action="store_true")
+        if operation == "install-host":
+            draft.add_argument("--confirmed-installation", action="store_true")
+        if operation == "export-host":
+            draft.add_argument("--output", required=True, help="New absolute path for the private host installer; never stdout.")
+        if operation in ("revise", "submit"):
+            draft.add_argument("--version", type=int, required=True)
+        if operation == "submit":
+            draft.add_argument("--confirmed", choices=("run_existing_backup", "save_backup_configuration", "create_and_run_backup",
+                                                   "create_backup_policy", "create_file_filter_rule", "update_backup_policy", "update_file_filter_rule",
+                                                   "restore_once", "create_restore_plan", "run_restore_plan", "prepare_host_enrollment", "prepare_proxy_enrollment", "create_source_nas", "update_backup_directories", "update_backup_configuration"), required=True)
+            draft.add_argument("--nas-credentials-file", help="Private SMB credentials JSON file; never put its contents in chat or arguments.")
+        if operation in ("create", "revise"):
+            draft.add_argument("--scope", choices=("snapshot", "paths"))
+            draft.add_argument("--snapshot-policy", choices=("latest",))
+            draft.add_argument("--plan-enabled", choices=("yes", "no"))
+            draft.add_argument("--create-missing-target-directories", choices=("yes", "no"))
+            draft.add_argument("--mapping", dest="mappings", action="append", type=restore_mapping,
+                               help="Non-secret JSON mapping; repeat for multiple paths in ONE source plan.")
+            draft.add_argument("--clear-policy", action="store_true", default=None)
+            draft.add_argument("--clear-filter", action="store_true", default=None)
+            draft.add_argument("--continue-backup", choices=("yes", "no"))
+            draft.add_argument("--add-path", dest="add_paths", action="append")
+            draft.add_argument("--remove-path", dest="remove_paths", action="append")
+            for field in ("source-id", "repository-id", "policy-id", "filter-id", "snapshot-id",
+                          "retention-days", "recent-points", "large-file-bytes-max", "target-source-id", "plan-id", "rule-id", "proxy-id", "remote-port"):
+                draft.add_argument("--" + field, type=int)
+            for field in ("source-path", "target-path", "configuration-name", "rule-name", "daily-time", "schedule-timezone", "ignore-patterns", "host-name",
+                          "source-name", "nas-server", "nas-path", "return-draft-id", "proxy-draft-id", "remote-host", "remote-user"):
+                draft.add_argument("--" + field)
+            draft.add_argument("--platform", choices=("linux", "macos", "windows"))
+            draft.add_argument("--deployment-method", choices=("manual", "local", "ssh"))
+            draft.add_argument("--nas-protocol", choices=("nfs", "smb"))
+            draft.add_argument("--proxy-choice", choices=("existing", "new"))
+            for field in ("run-now", "ignore-cache-directories", "current-filesystem-only", "is-active"):
+                draft.add_argument("--" + field, choices=("yes", "no"))
+    return parser.parse_args(argv)
+
+
+def run(args, store_factory=system_store, client_factory=Client, stdin=None):
+    if args.command == "wizard" and args.wizard_action == "host-route":
+        return host_route(args)
+    if args.command == "self-test":
+        return {"format": FORMAT, "python": list(sys.version_info[:3])}
+    if args.command == "check-store":
+        store = store_factory()
+        if hasattr(store, "check"):
+            store.check()
+        return {"ready": True}
+    if args.command not in ("connect", "context", "backup", "reports", "wizard", "operations") or (
+        args.command == "backup" and getattr(args, "operation", None) != "list"
+    ) or (args.command == "reports" and args.report_type not in REPORT_KINDS) or (
+        args.command == "wizard" and not args.wizard_action
+    ) or (args.command == "operations" and not args.operations_action):
+        raise Failure("Choose connect, context, backup tasks list, reports, operations, or wizard. See hflctl --help.")
+    if args.command == "connect":
+        if not args.enrollment_stdin or not matches(UUID, args.key_id):
+            raise Failure("Connect using the complete HFL installation prompt; manual API key or code entry is not supported. " + RECONNECT)
+        stream = sys.stdin if stdin is None else stdin
+        if stream is None or stream.isatty():
+            raise Failure("The verified installer must supply the one-time code on noninteractive stdin. " + RECONNECT)
+        raw = stream.read(128)
+        code = raw.strip()
+        if len(raw) >= 128 or not matches(CODE, code):
+            raise Failure("Invalid or missing HFL installation token. " + RECONNECT)
+        allow_unverified_tls = getattr(args, "allow_unverified_tls", False)
+        if allow_unverified_tls and not args.enrollment_stdin:
+            raise Failure("Use the HFL installation prompt for HTTPS compatibility; it must supply a one-time code on stdin.")
+        tls_options = {"allow_unverified_tls": True} if allow_unverified_tls else {}
+        client = client_factory(args.url, args.standalone, **tls_options)
+        store = store_factory()
+        if isinstance(store, EnvStore):
+            store.check()
+        key = client.redeem(args.key_id, code)
+        identity = client.context(key)
+        if identity["key_id"] != args.key_id:
+            raise Failure("HFL returned a different API key identity; nothing was saved.")
+        store.save({"origin": client.origin, "key": key, "standalone": args.standalone, **tls_options})
+        return identity
+    profile = store_factory().load()
+    if not isinstance(profile, dict) or not matches(KEY, profile.get("key")) or type(profile.get("standalone")) is not bool:
+        raise Failure("Invalid HFL connection in the local .env. " + RECONNECT)
+    allow_unverified_tls = profile.get("allow_unverified_tls", False)
+    if type(allow_unverified_tls) is not bool:
+        raise Failure("Invalid saved HFL certificate mode. Reconnect from a new HFL prompt.")
+    tls_options = {"allow_unverified_tls": True} if allow_unverified_tls else {}
+    client = client_factory(profile.get("origin"), profile["standalone"], **tls_options)
+    if args.command == "context":
+        return client.context(profile["key"])
+    if args.command == "operations":
+        return client.operations(profile["key"], args)
+    if args.command == "wizard":
+        return client.wizard(profile["key"], args, stdin=stdin)
+    if args.command == "reports":
+        kind = args.report_type
+        query = {} if kind == "protection-gaps" else {"start": args.start, "end": args.end}
+        if kind == "backup-operations":
+            query["overdue_minutes"] = args.overdue_minutes
+        if kind == "protection-gaps":
+            query["max_snapshot_age_hours"] = args.max_snapshot_age_hours
+        return client.report(profile["key"], kind, query)
+    return client.task_page(profile["key"], args.page, args.page_size)
+
+
+def main(argv=None):
+    try:
+        result = run(arguments(argv))
+        print(SECRET.sub("[redacted]", json.dumps(result, ensure_ascii=True)))
+        return 0
+    except Failure as error:
+        print("hflctl: " + str(error), file=sys.stderr)
+    except (OSError, ValueError, EOFError, KeyboardInterrupt, RecursionError):
+        print("hflctl: Could not complete the local HFL command safely.", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

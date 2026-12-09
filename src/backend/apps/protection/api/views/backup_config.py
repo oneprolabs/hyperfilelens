@@ -15,7 +15,6 @@ from apps.iam.backup_repository_selection import (
 from apps.iam.org_context import require_org
 from apps.iam.permissions_org import IsOrgOperator, IsOrgReader
 from apps.iam.resource_access import assert_resource_access, filter_resource_queryset
-from apps.iam.resource_access import record_resource_owner
 from apps.protection.api.pagination import ProtectionPagination
 from apps.protection.api.execution_access import (
     assert_source_cleanup, assert_scheduled_config_write,
@@ -33,16 +32,11 @@ from apps.protection.selectors.backup_config import (
     get_backup_config,
 )
 from apps.protection import services as protection_services
-from apps.protection.services.directory_size_estimate import (
-    backup_config_needs_directory_estimate_refresh,
-)
 from apps.protection.services.backup_config_idempotency import (
     BackupConfigCreateIdempotencyConflict,
     execute_idempotent_backup_config_create,
 )
-from apps.protection.tasks.directory_size_estimate import (
-    refresh_backup_config_directory_estimates_task,
-)
+from apps.protection.services.user_backup_config import create_user_backup_config, queue_directory_estimate_precache
 from apps.protection.tasks.repository_policy import sync_backup_config_repository_policy_task
 
 
@@ -50,16 +44,6 @@ def _validation_error(exc: DjangoValidationError) -> ValidationError:
     if hasattr(exc, "message_dict"):
         return ValidationError(exc.message_dict)
     return ValidationError({"detail": exc.messages})
-
-
-def _queue_directory_estimate_precache(config: BackupConfig) -> None:
-    if not backup_config_needs_directory_estimate_refresh(config):
-        return
-    transaction.on_commit(
-        lambda config_id=config.id: refresh_backup_config_directory_estimates_task.delay(
-            config_id=config_id
-        )
-    )
 
 
 def _update_touches_directory_estimate_inputs(data: dict) -> bool:
@@ -153,26 +137,14 @@ class _BackupConfigViewSetBase(viewsets.ModelViewSet):
         def create_result() -> tuple[BackupConfig, dict, int]:
             owner_id = validate_backup_repository_choice(request, serializer.validated_data)
             try:
-                config = protection_services.backup_config.create_backup_config(
+                config = create_user_backup_config(
                     organization_id=org.id,
+                    user_id=request.user.pk,
+                    owner_id=owner_id,
                     data=serializer.validated_data,
                 )
             except DjangoValidationError as exc:
                 raise _validation_error(exc) from exc
-            record_resource_owner(
-                organization_id=org.id,
-                resource_type="backup_config",
-                resource_id=config.id,
-                owner_id=owner_id if owner_id is not None else request.user.id,
-                **({"created_by_id": request.user.id} if owner_id is not None else {}),
-            )
-            if config.status == BackupConfig.Status.ACTIVE:
-                transaction.on_commit(
-                    lambda config_id=config.id: sync_backup_config_repository_policy_task.delay(
-                        config_id=config_id
-                    )
-                )
-                _queue_directory_estimate_precache(config)
             response_status = (
                 status.HTTP_202_ACCEPTED
                 if config.status == BackupConfig.Status.PROVISIONING
@@ -229,7 +201,7 @@ class _BackupConfigViewSetBase(viewsets.ModelViewSet):
         # Name/remark-only edits must not re-hammer path.size for leftover pending
         # estimates; create and directory/source changes still enqueue.
         if _update_touches_directory_estimate_inputs(serializer.validated_data):
-            _queue_directory_estimate_precache(config)
+            queue_directory_estimate_precache(config)
         return Response(BackupConfigDetailSerializer(config).data)
 
     def partial_update(self, request, *args, **kwargs):

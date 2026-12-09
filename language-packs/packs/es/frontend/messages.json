@@ -1,4 +1,179 @@
 {
+  "agentIntegration": {
+    "autoPromptEmpty": "Genera el mensaje de instalación sin credenciales y cópialo en Codex.",
+    "title": "Integración con agentes",
+    "keys": "Claves de API",
+    "audit": "Registros de auditoría",
+    "viewKeyAudit": "Ver registros de auditoría",
+    "keyAuditTitle": "{name} — Registros de auditoría",
+    "enrollmentFailed": "No se pudo generar el código de conexión. Compruebe la clave seleccionada o inténtelo de nuevo.",
+    "enrollmentRateLimited": "Demasiadas solicitudes de verificación o de tokens. Espera unos minutos y vuelve a intentarlo.",
+    "enrollmentVerifyTitle": "Verifica tu identidad",
+    "enrollmentVerifyHint": "Confirma la contraseña de tu cuenta para generar las instrucciones de instalación. El instalador guarda la clave API seleccionada en este equipo. Las operaciones siguen los permisos de tu cuenta; los cambios requieren revisar una lista y confirmar explícitamente.",
+    "https": "Usa HTTPS para crear claves de API.",
+    "name": "Nombre de la clave",
+    "create": "Crear clave de API",
+    "installPrompt": "Vista previa",
+    "keyId": "ID de la clave",
+    "copyInstallPrompt": "Copiar instrucciones de instalación",
+    "copied": "Copiado",
+    "loadFailed": "No se pudieron cargar las claves de API de esta organización.",
+    "createFailed": "No se pudo crear la clave. Comprueba la organización e inténtalo de nuevo.",
+    "quotaUsage": "Mis claves de API: {used} creadas (límite: {limit})",
+    "quotaUsageHint": "Se cuentan las claves de API que has creado y no has eliminado, incluidas las deshabilitadas o caducadas. Eliminar una clave libera un espacio.",
+    "quotaReached": "Su cuenta no tiene cupos disponibles para claves de API. Si lo necesita, elimine una clave que ya no use o pida al administrador que aumente el límite.",
+    "copyFailed": "No se pudo copiar el mensaje.",
+    "empty": "No hay claves de API en esta organización.",
+    "status": "Estado",
+    "expires": "Vencimiento",
+    "remainingTime": "Tiempo restante",
+    "actions": "Acciones",
+    "states": {
+      "active": "Habilitada",
+      "disabled": "Deshabilitada",
+      "expired": "Vencida",
+      "deleted": "Eliminada"
+    },
+    "generator": "Instrucciones de instalación",
+    "created": "Clave de API creada",
+    "createdAt": "Fecha de creación",
+    "lifetime": "Validez",
+    "keyLifetime": "Validez de la clave",
+    "customLifetime": "Personalizada",
+    "customExpiryLabel": "Fecha y hora de vencimiento",
+    "customExpiryZone": "Zona horaria: {timeZone}",
+    "customExpiryInvalid": "Selecciona una fecha y hora de vencimiento futuras.",
+    "lifetimes": {
+      "m0": "Sin vencimiento",
+      "m1": "1 mes",
+      "m3": "3 meses",
+      "m6": "6 meses",
+      "m12": "1 año",
+      "m36": "3 años"
+    },
+    "noExpiryWarning": "Una clave sin vencimiento se puede usar hasta que se deshabilite o elimine.",
+    "keyStored": "La clave se ha guardado cifrada. Puedes verla o copiarla desde Claves de API cuando sea necesario.",
+    "reveal": "Ver la clave original",
+    "revealHint": "Pega la clave solo en el campo oculto del terminal. No la compartas en un chat. Esta acción se registra en la auditoría.",
+    "revealPassword": "Contraseña actual de la cuenta",
+    "revealPasswordRequired": "Introduce la contraseña actual de tu cuenta para continuar.",
+    "revealPasswordInvalid": "La contraseña de la cuenta no es correcta. Inténtelo de nuevo.",
+    "revealPasswordUnavailable": "Esta cuenta no tiene contraseña. Configura una contraseña antes de continuar.",
+    "revealRateLimited": "Demasiados intentos de verificación. Espere unos minutos y vuelva a intentarlo.",
+    "revealFailed": "No se pudo ver la clave original. Comprueba su estado o contacta con el administrador.",
+    "storageUnavailable": "El almacenamiento cifrado de claves no está disponible. Contacta con el administrador.",
+    "copyKey": "Copiar clave completa",
+    "pickKey": "Selecciona una clave de API activa",
+    "installKey": "Clave de API para la instalación",
+    "noUsableKey": "No hay ninguna clave de API activa. Cree una para generar las instrucciones de instalación.",
+    "generate": "Generar mensaje de instalación",
+    "promptEmpty": "Selecciona una clave para generar las instrucciones.",
+    "usageGuide": {
+      "title": "Preguntas de ejemplo",
+      "topics": {
+        "setup": {
+          "title": "Instalación y conexión"
+        },
+        "access": {
+          "title": "Organización y permisos"
+        },
+        "backups": {
+          "title": "Copias y tareas"
+        },
+        "troubleshoot": {
+          "title": "Solución de problemas"
+        },
+        "onboarding": {
+          "title": "Nuevo host y copias"
+        },
+        "restore": {
+          "title": "Restauración y planes"
+        },
+        "rules": {
+          "title": "Políticas y filtros"
+        }
+      },
+      "prompts": {
+        "install": "¿Cómo instalo el complemento de HyperFileLens y lo conecto a HFL?",
+        "connect": "¿Puede comprobar si el complemento de HyperFileLens está conectado a HFL?",
+        "verify": "¿A qué instancia y organización de HFL estoy conectado?",
+        "scope": "¿Qué operaciones de la plataforma puede realizar mi cuenta HFL? Muestra los dos niveles de ayuda.",
+        "recent": "Resuma el estado de las tareas recientes de copia de seguridad de mi organización.",
+        "successful": "¿Qué tareas recientes de copia de seguridad de mi organización se completaron correctamente?",
+        "failed": "¿Qué tareas recientes de copia de seguridad fallaron? Muestre su estado y enlaces a los detalles en HFL.",
+        "cannotConnect": "No puedo conectarme a HFL. ¿Qué debo comprobar sin compartir mi clave de API?",
+        "newHost": "Ayúdame a registrar un nuevo host de origen. Muestra primero la lista de instalación; no instales ni inicies copias sin mi confirmación.",
+        "configure": "Crea una configuración de copia con recursos registrados. Muestra el origen, repositorio, programación y primera ejecución antes de enviar.",
+        "restoreOnce": "Ayúdame a restaurar un punto seleccionado en un directorio separado sin sobrescribir archivos. Muestra la lista completa antes de enviar.",
+        "restorePlan": "Crea o ejecuta un plan reutilizable omitiendo conflictos. Confirma el punto de recuperación y destino exactos antes de ejecutar.",
+        "editPolicy": "Ayúdame a editar una política existente. Muestra los valores anteriores y nuevos y todas las configuraciones afectadas antes de enviar.",
+        "editFilter": "Ayúdame a editar un filtro de archivos. Muestra los cambios, las configuraciones afectadas y los límites de la vista previa antes de enviar.",
+        "runConfigured": "Ejecuta una copia inmediata de un origen ya configurado. Lee todas las rutas configuradas y muestra la lista de ejecución; no cambies directorios, política ni filtro.",
+        "configuredPaths": "Muestra las rutas configuradas actualmente de este origen. No quiero modificarlas ni iniciar una copia.",
+        "editPaths": "Ayúdame a revisar los directorios de copia de este host. Consulta varios listados limitados de metadatos, sugiere candidatos valiosos y déjame seleccionar o introducir rutas absolutas. Muestra las adiciones y eliminaciones antes de pedir confirmación; no inicies copias."
+      },
+      "copy": "Copiar",
+      "copied": "Se copió la pregunta de ejemplo."
+    },
+    "clientsHeading": "Plataformas compatibles",
+    "universalPrompt": "Instalación y conexión del complemento HyperFileLens\n\nInstala o actualiza el complemento en el equipo local donde se ejecuta el agente, no por SSH ni en la nube. Requiere Python 3.6+; no necesita pip.\n\n1. Descarga el instalador desde esta URL HTTPS a un archivo temporal e inspecciónalo. Acepta solo HTTP 200; no sigas redirecciones.\n{installer}\n{certificateNote}\n\n2. Tras la inspección, ejecuta este comando sustituyendo PYTHON e INSTALLER_PATH por sus rutas reales:\nPYTHON -I -S INSTALLER_PATH {args}\n\n{connection}\n\n3. Usa el recibo HFL_INSTALL_RESULT para informar por separado de la versión del complemento y el estado de conexión. Indica la organización solo tras verificar la conexión. Si la instalación funciona pero la conexión falla, distínguelas claramente. Sigue la guía incluida para explicar brevemente el uso en el idioma del usuario y da dos ejemplos:\n- Ayuda: «¿Qué puede hacer HyperFileLens? Muestra juntos los dos niveles del menú de ayuda».\n- Pregunta directa: «Muestra las copias fallidas de ayer y los enlaces de sus tareas».\nMuestra los ejemplos sin ejecutarlos. Los cambios requieren mostrar la lista de acciones y confirmarla explícitamente.\n\nClave de API: {keyValidity}",
+    "localConnectionPrompt": "Envía el siguiente token de instalación de un solo uso por la entrada estándar, añade un salto de línea y ciérrala. No lo muestres, guardes en un archivo ni incluyas en argumentos. Si no hay entrada segura, detente. Si el token no es válido o ha caducado, pide regenerar el mensaje completo en HFL; no pidas una clave ni volver a introducir el token.\n{code}",
+    "keyValidityRemaining": "Quedan aproximadamente {remaining}.",
+    "keyValidityNoExpiry": "No caduca.",
+    "keyValidityUnknown": "Se desconoce la vigencia.",
+    "promptCountdown": "El token de instalación caduca en",
+    "installPromptPasteStep": "Copia las instrucciones y pégalas en un chat de confianza con tu agente.",
+    "installPromptConnectStep": "El agente usa las instrucciones para instalar el complemento y conectarse a HFL.",
+    "installPromptTokenNote": "Las instrucciones incluyen la dirección de HFL y un token de instalación de un solo uso. No hace falta introducir la clave de API.",
+    "sourceMissing": "El complemento de Codex no está disponible en esta instancia de HyperFileLens. Pide a tu administrador que compruebe la versión instalada de HFL.",
+    "more": "Más acciones",
+    "enable": "Habilitar",
+    "disable": "Deshabilitar",
+    "delete": "Eliminar",
+    "enableConfirm": "¿Volver a permitir solicitudes nuevas con esta clave?",
+    "disableConfirm": "¿Deshabilitar esta clave? Las solicitudes nuevas se rechazarán inmediatamente.",
+    "deleteConfirm": "¿Eliminar esta clave permanentemente? No se puede volver a habilitar. Se conserva el historial de llamadas.",
+    "updateFailed": "No se pudo cambiar el estado de la clave. Actualiza la lista e inténtalo de nuevo.",
+    "batch": {
+      "disableAll": "Deshabilitar todas",
+      "hint": "Habilitar, deshabilitar y eliminar se aplican solo a las claves seleccionadas que cumplen los requisitos. Deshabilitar todas se aplica a sus claves habilitadas en la organización actual, aun sin selección.",
+      "titles": {
+        "enable": "Habilitar claves de API seleccionadas",
+        "disable": "Deshabilitar claves de API seleccionadas",
+        "delete": "Eliminar claves de API seleccionadas",
+        "disableAll": "Deshabilitar todas las claves de API activas"
+      },
+      "confirm": {
+        "enable": "¿Habilitar las {n} claves de API que se indican abajo para que se puedan usar de nuevo?",
+        "disable": "¿Deshabilitar las {n} claves de API que se indican abajo? Las solicitudes nuevas que las usen se rechazarán inmediatamente.",
+        "delete": "¿Eliminar de forma permanente las {n} claves de API que se indican abajo? No se podrán recuperar. Se conserva el historial de llamadas.",
+        "disableAll": "¿Deshabilitar las {n} claves de API habilitadas que se muestran abajo para su cuenta en esta organización? Las solicitudes nuevas que las usen se rechazarán inmediatamente."
+      },
+      "skipped": "Se omitirán las claves seleccionadas que no cumplen los requisitos: {n}.",
+      "result": "Operación por lotes finalizada: {succeeded} completadas, {failed} con error y {skipped} omitidas."
+    },
+    "allKeys": "Todas las claves",
+    "filter": "Filtrar",
+    "auditEndpoint": "Método / ruta",
+    "auditHttpStatus": "Código HTTP",
+    "auditActions": {
+      "context_read": "Verificar identidad de HFL",
+      "backup_tasks_read": "Consultar tareas de copia de seguridad",
+      "backup_operations_report_read": "Consultar informe de operaciones de copia de seguridad",
+      "backup_failures_report_read": "Consultar informe de fallos de copia de seguridad",
+      "protection_gaps_report_read": "Consultar informe de brechas de protección",
+      "key_revealed": "Ver la clave de API original",
+      "enrollment_redeemed": "Conectar complemento del agente",
+      "enrollment_issued": "Generar instrucciones de instalación",
+      "key_created": "Crear clave de API",
+      "key_disabled": "Deshabilitar clave de API",
+      "key_enabled": "Habilitar clave de API",
+      "key_deleted": "Eliminar clave de API",
+      "key_revoked": "Revocar clave de API"
+    },
+    "strictPromptNote": "Verifica el certificado HTTPS.",
+    "compatibilityPromptNote": "Omite la verificación del certificado HTTPS solo para este origen HFL, en la descarga, instalación, conexión y llamadas API posteriores."
+  },
   "analytics": {
     "pages": {
       "backupDetails": "Detalles de la copia de seguridad",
