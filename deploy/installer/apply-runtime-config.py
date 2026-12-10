@@ -11,7 +11,17 @@ from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 
+PERSONAL_BILLING_FLAGS = {
+    "HFL_PERSONAL_BILLING_ENABLED",
+    "HFL_PERSONAL_BILLING_SCHEDULE_YEARLY",
+    "HFL_PERSONAL_BILLING_DOWNGRADE",
+    "HFL_PERSONAL_BILLING_LIVE_RENEWAL",
+}
+PERSONAL_BILLING_ORIGIN = "HFL_PERSONAL_BILLING_ORIGIN"
+
 RUNTIME_KEYS = {
+    *PERSONAL_BILLING_FLAGS,
+    PERSONAL_BILLING_ORIGIN,
     "HFL_EMAIL_SIGNUP_ENABLED",
     "HFL_EMAIL_CODE_LOGIN_ENABLED",
     "HFL_GOOGLE_OAUTH_ENABLED",
@@ -120,6 +130,23 @@ def read_runtime_values(path: Optional[pathlib.Path]) -> Dict[str, str]:
             continue
         values[key] = value
     return values
+
+
+def personal_billing_runtime_updates(values: Dict[str, str]) -> Dict[str, str]:
+    updates = {}
+    for name in sorted(PERSONAL_BILLING_FLAGS):
+        value = values.get(name, "")
+        if value in {"0", "1"}:
+            updates[name] = value
+        elif value:
+            raise SystemExit(f"{name} must be 0 or 1")
+    value = values.get(PERSONAL_BILLING_ORIGIN, "")
+    if value:
+        origin = parse_public_origin(value)
+        if not origin or origin.scheme != "https" or not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]+", origin.netloc):
+            raise SystemExit(f"{PERSONAL_BILLING_ORIGIN} must be a plain HTTPS origin")
+        updates[PERSONAL_BILLING_ORIGIN] = urlunsplit((origin.scheme, origin.netloc, "", "", ""))
+    return updates
 
 
 def smtp_runtime_updates(values: Dict[str, str]) -> Dict[str, str]:
@@ -405,6 +432,7 @@ def apply_configuration(
                 raise SystemExit("HFL_INSECURE_TLS must be 0 or 1")
             updates["HFL_INSECURE_TLS"] = insecure_tls
         updates.update(smtp_runtime_updates(runtime_values))
+        updates.update(personal_billing_runtime_updates(runtime_values))
         updates.update(google_runtime_updates(runtime_values))
         sentry_updates, sentry_removals = sentry_runtime_updates(runtime_values)
         updates.update(sentry_updates)
