@@ -84,6 +84,8 @@ const enCopy = {
   hflActionFailed: 'Could not complete this action',
   hflStorageUnavailable: 'Storage usage is temporarily unavailable.',
   hflInventoryUnavailable: 'Other usage is temporarily unavailable. Refresh to try again.',
+  hflGatewayUsagePartial: 'Only confirmed usage is shown. Total usage and remaining capacity are not yet known.',
+  hflGatewayUsageUnknown: 'Gateway usage is temporarily unavailable.',
   hflQuotaFull: 'You have reached this limit.',
   hflQuotaNear: 'You are nearing this limit.',
   hflOrderCopied: 'Order number copied',

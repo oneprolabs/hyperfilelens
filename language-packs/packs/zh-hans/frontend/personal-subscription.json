@@ -82,6 +82,8 @@
   "hflActionFailed": "未能完成此操作",
   "hflStorageUnavailable": "暂时无法获取存储用量。",
   "hflInventoryUnavailable": "暂时无法获取其他用量，请刷新重试。",
+  "hflGatewayUsagePartial": "仅显示已确认的用量，暂时无法确定总用量和剩余容量。",
+  "hflGatewayUsageUnknown": "暂时无法获取网关用量。",
   "hflQuotaFull": "已达到此项额度上限。",
   "hflQuotaNear": "即将达到此项额度上限。",
   "hflOrderCopied": "已复制订单号",
