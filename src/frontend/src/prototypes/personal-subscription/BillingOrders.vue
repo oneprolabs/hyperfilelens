@@ -76,12 +76,13 @@ function handleSearchEnter(event: Event | KeyboardEvent) {
         <ElSelect v-model="planFilter" clearable value-on-clear="" style="width: 194px" :placeholder="t('allOrderPlanCycles')" :aria-label="t('planAndCycle')">
           <ElOption v-for="choice in planChoices" :key="choice.value" :value="choice.value" :label="`${t(choice.plan)} · ${t(choice.cycle)}`" />
         </ElSelect>
-        <ElInput v-model="orderQuery" class="hfl-list-search" size="small" clearable maxlength="100" :placeholder="t('orderNumberSearch')" :aria-label="t('orderNumberSearch')" @keydown.enter="handleSearchEnter" @clear="emit('clearSearch')">
+        <ElInput v-model="orderQuery" class="hfl-list-search" clearable maxlength="100" :placeholder="t('orderNumberSearch')" :aria-label="t('orderNumberSearch')" @keydown.enter="handleSearchEnter" @clear="emit('clearSearch')">
           <template #prefix><Search :size="16" class="hfl-list-search__icon" aria-hidden="true" /></template>
         </ElInput>
         <slot name="filters" />
       </template>
       <template v-if="productTable" #toolbar-utility>
+        <slot name="utility" />
         <ElButton class="hfl-refresh-button" :disabled="loading" :title="t('refreshBilling')" :aria-label="t('refreshBilling')" @click="emit('refresh')">
           <RefreshCw :size="16" :class="{ 'is-spinning': loading }" aria-hidden="true" />
         </ElButton>

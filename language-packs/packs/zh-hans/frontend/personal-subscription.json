@@ -1,4 +1,9 @@
 {
+  "billingExport": "导出",
+  "billingExportCurrency": "币种",
+  "billingExportFailed": "无法导出记录，请重试。",
+  "billingExportTooLarge": "符合条件的记录超过 10,000 条，请缩小筛选范围后重试。",
+  "billingExportEmpty": "没有符合当前筛选条件的记录。",
   "hflStripePaused": "此环境未启用 Stripe 付款，不会扣款。",
   "monthlyUpgradeNote": "请先查看预计升级差价，再前往 Stripe 确认。",
   "upgradePreviewIntro": "请核对升级前后的权益和预计应付差价。查看本页不会生成订单或扣款。",
