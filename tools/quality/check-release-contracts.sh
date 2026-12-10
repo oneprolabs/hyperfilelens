@@ -365,10 +365,11 @@ upgrade = text[text.index("cmd_upgrade() {") : text.index("\nmain() {")]
 if not (
     upgrade.index("apply_upgrade_files")
     < upgrade.index("configure_lens_bridge_env")
-    < upgrade.index('compose_color "${target_color}" up')
+    < upgrade.index("run_upgrade_database_migration")
+    < upgrade.index('start_upgrade_candidate_api_web "${UPGRADE_PREVIOUS_COLOR}" "${target_color}"')
 ):
     raise SystemExit(
-        "SourceLens bridge environment must be finalized before candidate startup"
+        "Upgrade files, SourceLens bridge configuration, and migration must precede candidate startup in order"
     )
 PY
 
@@ -1062,8 +1063,11 @@ if grep -F 'run --rm --no-deps --pull never migration' \
 	printf 'ERROR: migration must not use the Docker Compose v2.27-incompatible run --pull flag\n' >&2
 	exit 1
 fi
-grep -F 'compose_color "${target_color}" up -d --no-deps' \
-	"${ROOT}/deploy/installer/install.sh" >/dev/null || {
+candidate_api_web_body="$(
+	sed -n '/^start_upgrade_candidate_api_web()/,/^}/p' "${ROOT}/deploy/installer/install.sh"
+)"
+grep -F 'compose_color "${target}" up -d --no-deps' <<<"${candidate_api_web_body}" \
+	| grep -F '"api-${target}" "web-${target}"' >/dev/null || {
 	printf 'ERROR: blue/green candidate startup must not converge shared dependencies\n' >&2
 	exit 1
 }
