@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 import { defineComponent, nextTick, h, ref, Suspense } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { createMemoryHistory, createRouter, RouterView, type RouteLocationNormalizedLoaded } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useRouteResourceDetail } from './useRouteResourceDetail'
+import { shellViewKey } from '../app/layout/shellViewKey'
 
 vi.mock('../lib/notify', () => ({ notifyError: vi.fn() }))
 import { notifyError } from '../lib/notify'
@@ -48,12 +47,6 @@ describe('useRouteResourceDetail', () => {
     ['/protection/backup-sources', 'openSource'],
     ['/node/repositories', 'focus'],
   ])('preserves the %s drawer when consuming its deep-link query', async (path, queryKey) => {
-    const shell = readFileSync(resolve(process.cwd(), 'src/app/layout/AppShell.vue'), 'utf8')
-    const keyExpression = shell.match(/<Suspense\s+:key="([\s\S]*?)"/)?.[1]
-    expect(keyExpression).toBeDefined()
-    // Use the real application-shell key policy, rather than a router-only harness.
-    const getKey = new Function('matchedRoute', `return (${keyExpression})`) as
-      (route: { path: string; fullPath: string }) => string
     const pending = deferred<{ id: number }>()
     let mountCount = 0
     const page = defineComponent({
@@ -73,8 +66,8 @@ describe('useRouteResourceDetail', () => {
     await router.push(`${path}?tab=nas&${queryKey}=42`)
     const wrapper = mount(defineComponent({
       render: () => h(RouterView, {}, {
-        default: ({ Component, route }: { Component: object; route: { path: string; fullPath: string } }) =>
-          h(Suspense, { key: getKey(route) }, { default: () => h(Component) }),
+        default: ({ Component, route }: { Component: object; route: RouteLocationNormalizedLoaded }) =>
+          h(Suspense, { key: shellViewKey(route, router) }, { default: () => h(Component) }),
       }),
     }), { global: { plugins: [router] } })
     pending.resolve({ id: 42 })

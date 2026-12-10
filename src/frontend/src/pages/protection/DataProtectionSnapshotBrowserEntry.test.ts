@@ -22,7 +22,7 @@ const snapshotPanel = readFileSync(
   'utf8',
 )
 const router = readFileSync(resolve(process.cwd(), 'src/router/index.ts'), 'utf8')
-const appShell = readFileSync(resolve(process.cwd(), 'src/app/layout/AppShell.vue'), 'utf8')
+const shellViewKey = readFileSync(resolve(process.cwd(), 'src/app/layout/shellViewKey.ts'), 'utf8')
 
 function sourceBetween(source: string, startMarker: string, endMarker: string) {
   const start = source.indexOf(startMarker)
@@ -102,8 +102,8 @@ describe('Standalone backup data browser', () => {
   })
 
   it('keeps the browser page mounted while snapshot, directory, and path queries change', () => {
-    expect(appShell).toContain("matchedRoute.name === 'protection-backup-data-browser'")
-    expect(appShell).toContain('? matchedRoute.path')
+    expect(shellViewKey).toContain("matchedRoute.name === 'protection-backup-data-browser'")
+    expect(shellViewKey).toContain('return matchedRoute.path')
     expect(browserPage).toContain('syncSnapshotRoute(row.id)')
     expect(browserPage).toContain('syncDirectoryRoute(directory.id, state.path)')
   })
@@ -125,7 +125,7 @@ describe('Standalone backup data browser', () => {
   })
 
   it('keeps Managed Storage mounted while its list tab query changes', () => {
-    expect(appShell).toContain("matchedRoute.path === '/node/managed-storage'")
+    expect(shellViewKey).toContain("matchedRoute.path === '/node/managed-storage'")
   })
 
   it('shows a loading indicator for Creating and Running snapshot states', () => {

@@ -3,11 +3,12 @@ import { computed, onMounted, ref, watch, nextTick } from 'vue'
 import TopNav from './TopNav.vue'
 import ImpersonationBanner from '../../components/ImpersonationBanner.vue'
 import { isImpersonating } from '../../lib/impersonation'
-import { RouterView, useRoute, useRouter, type RouteLocationNormalizedLoaded } from 'vue-router'
+import { RouterView, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { LANG_STORAGE_KEY } from '../../i18n'
 import { useTheme } from '../../composables/useTheme'
 import { applyConsoleThemeVars } from './applyConsoleThemeVars'
+import { personalOverviewSection, shellViewKey } from './shellViewKey'
 import { platformOpsEntryUrl, fetchDeployProfile } from '../../composables/useDeployProfile'
 import { canAccessPersonalBilling, currentUser } from '../../composables/useAuth'
 import { personalRecoveryBanner } from '@ext/platform/personal-billing/contribution'
@@ -17,7 +18,7 @@ import { useInsightSideNav } from '../../composables/useInsightSideNav'
 import { useNodeSideNav } from '../../composables/useNodeSideNav'
 import { useOpsMenus } from '../../composables/useOpsMenus'
 import { useAgentIntegrationMenus } from '../../composables/useAgentIntegrationMenus'
-import { agentIntegrationPath, integrationAuditPath } from '../../lib/agentIntegrationNavigation'
+import { agentIntegrationPath } from '../../lib/agentIntegrationNavigation'
 import { useProtectionSideNav } from '../../composables/useProtectionSideNav'
 import MobileNavigationDrawer from '../../components/MobileNavigationDrawer.vue'
 import { useAppPrimaryNav } from '../../composables/useAppPrimaryNav'
@@ -28,11 +29,6 @@ const { locale, t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 
-function checkoutViewKey(matchedRoute: RouteLocationNormalizedLoaded) {
-  const query = { ...matchedRoute.query }
-  delete query.cycle
-  return router.resolve({ path: matchedRoute.path, query, hash: matchedRoute.hash }).fullPath
-}
 const { theme } = useTheme()
 const impersonationBannerHeight = ref(isImpersonating() ? 40 : 0)
 const recoveryBannerHeight = ref(0)
@@ -113,13 +109,6 @@ const fallbackIsHostMonitor = computed(() => route.path === '/ops/host-monitor')
 const fallbackIsCopilot = computed(() => route.path === '/insight/copilot')
 const fallbackIsAccountProfile = computed(() => route.path === '/account/profile')
 const fallbackIsNodeSubscription = computed(() => route.path === '/node/subscription')
-function personalOverviewSection(matchedRoute: RouteLocationNormalizedLoaded) {
-  if (matchedRoute.meta.personalBilling !== true) return undefined
-  const section = matchedRoute.params.section
-  if (!section) return 'current'
-  if (section === 'usage' || section === 'plans') return section
-  return undefined
-}
 const fallbackPersonalSection = computed(() => personalOverviewSection(route))
 const fallbackIsFullscreen = computed(() => route.meta.layout === 'fullscreen')
 const fallbackHasSidebar = computed(() => !fallbackIsFullscreen.value && fallbackMenuItems.value.length > 0)
@@ -257,20 +246,7 @@ watch(
     >
       <RouterView v-slot="{ Component, route: matchedRoute }">
         <Suspense
-          :key="
-            personalOverviewSection(matchedRoute) ? '/account/subscription/overview' : matchedRoute.path === '/protection/backups'
-              || matchedRoute.path === '/protection/backup-sources'
-              || matchedRoute.path === '/node/repositories'
-              || matchedRoute.path === '/node/managed-storage'
-              || matchedRoute.path === '/ops/tasks'
-              || matchedRoute.path === integrationAuditPath
-              || matchedRoute.name === 'protection-backup-data-browser'
-              || (matchedRoute.meta.personalBilling === true && (matchedRoute.params.section === 'billing' || matchedRoute.params.section === 'history'))
-              ? matchedRoute.path
-              : matchedRoute.meta.personalBilling === true && matchedRoute.params.section === 'checkout'
-                ? checkoutViewKey(matchedRoute)
-                : matchedRoute.fullPath
-          "
+          :key="shellViewKey(matchedRoute, router)"
           timeout="0"
         >
           <component :is="Component" />
