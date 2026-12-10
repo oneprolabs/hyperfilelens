@@ -61,6 +61,7 @@ export default defineConfig(({ mode }) => ({
     alias: [
       { find: '/brand', replacement: fileURLToPath(new URL('./public/brand', import.meta.url)) },
       { find: '@host', replacement: hostSrc },
+      { find: '@ext/platform/personal-billing/contribution', replacement: resolve(hostSrc, 'account/ext-empty/contribution.ts') },
       ...['platform-ops', 'ops', 'governance'].map(name => ({
         find: `@ext/platform/${name}`,
         replacement: name === 'governance' && extensionSrc ? resolve(extensionSrc, name) : resolve(hostSrc, name, 'ext-empty'),
