@@ -1,5 +1,27 @@
 import type { Account, Choice, Order, SubscriptionEvent } from './model'
 
+export function formatBillingRecordDate(value: string, locale: string) {
+  const dateOnly = value.length === 10
+  return new Intl.DateTimeFormat(locale, {
+    dateStyle: 'medium', timeStyle: dateOnly ? undefined : 'medium', hour12: false, timeZone: dateOnly ? 'UTC' : undefined,
+  }).format(new Date(dateOnly ? `${value}T00:00Z` : value))
+}
+
+const changeStatus = {
+  scheduled: { label: 'subscriptionChangeScheduled', tone: 'info' },
+  applied: { label: 'subscriptionChangeApplied', tone: 'success' },
+  cancelled: { label: 'cancelled', tone: 'neutral' },
+  replaced: { label: 'subscriptionChangeReplaced', tone: 'neutral' },
+  blocked: { label: 'subscriptionChangeBlocked', tone: 'warning' },
+  awaitingManualRenewal: { label: 'subscriptionChangeAwaitingManual', tone: 'info' },
+} as const
+
+export function billingChangeStatus(change: SubscriptionChange) {
+  return subscriptionChangeAction(change) === 'subscriptionScheduleCancelled'
+    ? { label: 'subscriptionCancellationCompleted', tone: 'success' } as const
+    : changeStatus[change.status]
+}
+
 export type PaymentOrder = Pick<Order, 'id' | 'plan' | 'cycle' | 'status' | 'paidAt' | 'settledOn' | 'charge' | 'paymentMethod' | 'paymentCardLast4'> & { amount?: number; currency?: string; paymentConfirmed?: boolean }
 
 export const paymentTimestampLabel = (order: PaymentOrder) => order.charge?.source === 'stripe' || order.currency ? 'paymentConfirmedAt' : 'paymentTime'

@@ -1,6 +1,11 @@
 import zhCopy from '../../../../../language-packs/packs/zh-hans/frontend/personal-subscription.json'
 
 const enCopy = {
+  billingExport: 'Export',
+  billingExportCurrency: 'Currency',
+  billingExportFailed: 'Couldn’t export records. Try again.',
+  billingExportTooLarge: 'More than 10,000 records match. Narrow the filters and export again.',
+  billingExportEmpty: 'No records match the current filters.',
   hflStripePaused: 'Stripe payments are off in this environment. No charge will be made.',
   monthlyUpgradeNote: 'Review the estimated prorated charge before continuing to Stripe.',
   upgradePreviewIntro: 'Review the plan changes and estimated charge. This preview does not create an order or charge you.',

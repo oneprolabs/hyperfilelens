@@ -8,7 +8,7 @@ import { useResponsiveDrawerWidth } from '../../composables/useResponsiveDrawerW
 import type { Account, Choice } from './model'
 import BillingTable from './BillingTable.vue'
 import BillingStatus from './BillingStatus.vue'
-import { confirmedPayments, paymentTimestampLabel, subscriptionChangeAction, subscriptionChanges, subscriptionEffectiveStatus, subscriptionPlanSummary, type PaymentOrder, type SubscriptionChange } from './subscriptionRecords'
+import { billingChangeStatus as recordStatus, confirmedPayments, formatBillingRecordDate, paymentTimestampLabel, subscriptionChangeAction, subscriptionChanges, subscriptionEffectiveStatus, subscriptionPlanSummary, type PaymentOrder, type SubscriptionChange } from './subscriptionRecords'
 
 const props = defineProps<{ kind: 'subscription-history' | 'payments'; account?: Account; orders?: readonly PaymentOrder[]; records?: readonly SubscriptionChange[]; composer?: Composer; paymentOrderHref?: (id: string) => string; recordId?: string; orderHref?: (id: string, recordId: string) => string; productTable?: boolean; loading?: boolean; failed?: boolean; filtersApplied?: boolean; filterKey?: string; pagination?: { page: number; pageSize: number; total?: number }; detailRecord?: SubscriptionChange; detailLoading?: boolean; detailFailure?: 'missing' | 'failed' }>()
 const emit = defineEmits<{ selectRecord: [id: string]; openOrder: [id: string, recordId: string]; openPaymentOrder: [id: string]; copy: [id: string]; refresh: []; refreshDetail: []; page: [value: number]; pageSize: [value: number]; clearFilters: [] }>()
@@ -44,19 +44,6 @@ const detailOrders = computed(() => {
     ...(earlierOrder && earlierOrder !== change.orderId ? [{ id: earlierOrder, label: 'subscriptionInterruptedOrder' }] : []),
   ]
 })
-const changeStatus = {
-  scheduled: { label: 'subscriptionChangeScheduled', tone: 'info' },
-  applied: { label: 'subscriptionChangeApplied', tone: 'success' },
-  cancelled: { label: 'cancelled', tone: 'neutral' },
-  replaced: { label: 'subscriptionChangeReplaced', tone: 'neutral' },
-  blocked: { label: 'subscriptionChangeBlocked', tone: 'warning' },
-  awaitingManualRenewal: { label: 'subscriptionChangeAwaitingManual', tone: 'info' },
-} as const
-function recordStatus(change: SubscriptionChange) {
-  return subscriptionChangeAction(change) === 'subscriptionScheduleCancelled'
-    ? { label: 'subscriptionCancellationCompleted', tone: 'success' } as const
-    : changeStatus[change.status]
-}
 const interruptionLabels = {
   manualRenewal: 'subscriptionWaitedForManualRenewal',
   storage: 'subscriptionBlockedByStorage',
@@ -77,10 +64,7 @@ function choiceLabel(choice?: Choice) {
 }
 
 function formatDate(value: string) {
-  const dateOnly = value.length === 10
-  return new Intl.DateTimeFormat(locale.value, {
-    dateStyle: 'medium', timeStyle: dateOnly ? undefined : 'medium', hour12: false, timeZone: dateOnly ? 'UTC' : undefined,
-  }).format(new Date(dateOnly ? `${value}T00:00Z` : value))
+  return formatBillingRecordDate(value, locale.value)
 }
 
 function formatAmount(order: PaymentOrder) {
@@ -108,6 +92,7 @@ function formatPaymentMethod(order: PaymentOrder) {
       <template v-if="productTable && $slots.toolbar" #toolbar><slot name="toolbar" /></template>
       <template v-if="productTable && $slots.filters" #toolbar-actions><slot name="filters" /></template>
       <template v-if="productTable" #toolbar-utility>
+        <slot name="utility" />
         <ElButton class="hfl-refresh-button" :disabled="loading" :title="t('refreshBilling')" :aria-label="t('refreshBilling')" @click="emit('refresh')">
           <RefreshCw :size="16" :class="{ 'is-spinning': loading }" aria-hidden="true" />
         </ElButton>
@@ -148,6 +133,7 @@ function formatPaymentMethod(order: PaymentOrder) {
     >
       <template v-if="productTable && $slots.filters" #toolbar-actions><slot name="filters" /></template>
       <template v-if="productTable" #toolbar-utility>
+        <slot name="utility" />
         <ElButton class="hfl-refresh-button" :disabled="loading" :title="t('refreshBilling')" :aria-label="t('refreshBilling')" @click="emit('refresh')">
           <RefreshCw :size="16" :class="{ 'is-spinning': loading }" aria-hidden="true" />
         </ElButton>
