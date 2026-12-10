@@ -83,6 +83,7 @@ import { backupSourceLifecycleDisplay } from '../../lib/backupSourceLifecycleDis
 import { useResponsiveDrawerWidth } from '../../composables/useResponsiveDrawerWidth'
 import { useDrawerTableMaxHeight } from '../../composables/useDrawerTableMaxHeight'
 import { usePageRequestScope } from '../../composables/usePageRequestScope'
+import { useBackupWizardListLoad, type WizardListStep } from '../../composables/useBackupWizardListLoad'
 import { useProtectionLoadState } from '../../composables/useProtectionLoadState'
 import { useTenantPermissions } from '../../composables/useTenantPermissions'
 import { canViewProtectionSources } from '../../lib/protectionAccess'
@@ -1123,10 +1124,11 @@ const step1GlobalCount = ref(0)
 const flowCountState = reactive<Record<number, 'loading' | 'ready' | 'unavailable'>>({
   0: 'loading', 1: 'loading', 2: 'loading',
 })
-const flowCountLabel = (step: number, key: string, count: number) => t(
-  flowCountState[step] === 'ready' ? key : flowCountState[step] === 'loading' ? 'common.loading' : 'common.empty',
-  { n: count },
-)
+function flowCountLabel(step: WizardListStep, key: string, count: number) {
+  if (!canLoadFlowCounter(step)) return t('common.empty')
+  const state = flowCountState[step]
+  return t(state === 'ready' ? key : state === 'loading' ? 'common.loading' : 'common.empty', { n: count })
+}
 const backupSelectableLoading = ref(initialFlowMainStep === 0)
 const step2SelectableRows = ref<FlowSourceRow[]>([])
 const step2SelectableCount = ref(0)
@@ -1136,9 +1138,29 @@ const step3InitialLoadPending = ref(initialFlowMainStep === 2)
 const flowRefreshing = ref(false)
 const flowBootstrapping = ref(false)
 const flowLoad = useProtectionLoadState()
+const wizardListLoad = useBackupWizardListLoad()
+const activeWizardList = computed(() => wizardListLoad.states[flowMainStep.value])
+const wizardListActionsBlocked = computed(() => activeWizardList.value.pending || Boolean(activeWizardList.value.error))
+const wizardListErrorKey = computed(() => {
+  if (activeWizardList.value.stale) return 'flowListStale'
+  return activeWizardList.value.error === 'timeout' ? 'flowListTimeout' : 'flowListFailed'
+})
+
+function readWizardPage(
+  step: WizardListStep,
+  params: NonNullable<Parameters<typeof fetchBackupSelectableSources>[0]>,
+  signal: AbortSignal | undefined,
+  foreground: boolean,
+) {
+  return foreground && !isFixedSnapshotRestore.value
+    ? wizardListLoad.read(step, JSON.stringify(params), signal, (requestSignal) =>
+        fetchBackupSelectableSources(params, { signal: requestSignal }))
+    : listBackupSelectableSources(params, { signal })
+}
 const flowLoadError = flowLoad.error
 const flowAccessDenied = flowLoad.denied
 let flowDisposed = false
+let wizardStepRevision = 0
 const flowStepDataLoading = reactive({
   1: initialFlowMainStep === 1,
   2: initialFlowMainStep === 2,
@@ -1463,11 +1485,7 @@ async function ensureBindingDetailsForConfigs(
   fileFilterById.value = filters
 }
 
-function syncExpandedStep3Rows(rows: FlowSourceRow[]) {
-  const configs = expandedBackupConfigs(rows)
-  backupConfigRows.value = configs
-  backupConfigSourceIds.value = new Set(configs.map((config) => `${config.source_type}:${config.source_ref_id}`))
-  backupConfigDetailById.value = new Map(configs.map((config) => [config.id, config]))
+function mergeExpandedRepositoryPreviews(rows: FlowSourceRow[]) {
   const repositories = new Map(repositoryById.value)
   for (const repo of expandedRepositories(rows)) {
     const existing = repositories.get(repo.id)
@@ -1487,6 +1505,14 @@ function syncExpandedStep3Rows(rows: FlowSourceRow[]) {
     }
   }
   repositoryById.value = repositories
+}
+
+function syncExpandedStep3Rows(rows: FlowSourceRow[]) {
+  const configs = expandedBackupConfigs(rows)
+  backupConfigRows.value = configs
+  backupConfigSourceIds.value = new Set(configs.map((config) => `${config.source_type}:${config.source_ref_id}`))
+  backupConfigDetailById.value = new Map(configs.map((config) => [config.id, config]))
+  mergeExpandedRepositoryPreviews(rows)
   mergeExpandedBindings(rows)
   backupSnapshotRows.value = expandedSnapshots(rows)
   backupTaskRows.value = expandedTasks(rows, 'backup')
@@ -1518,11 +1544,30 @@ async function ensureRepositoryDetailsForConfigs(
     }
   }))
 
+  if (signal?.aborted) return
   const next = new Map(repositoryById.value)
   for (const repo of repos) {
     if (repo) next.set(repo.id, repo)
   }
   repositoryById.value = next
+}
+
+function loadStep3RowDetails(sourceId: string, kind: 'repository' | 'binding') {
+  if (wizardListActionsBlocked.value || flowLoadError.value || flowMainStep.value !== 2) return
+  const configs = sourceBackupConfigs(sourceId)
+  void pageRequests.runLatest(`flow-detail-${kind}`, (signal) => kind === 'repository'
+    ? ensureRepositoryDetailsForConfigs(configs, signal)
+    : ensureBindingDetailsForConfigs(configs, signal)).catch(() => {
+      // The table and popover can still display the authorized summary.
+    })
+}
+
+async function prepareRecoveryRepositoryDetails(backupIds: string[]) {
+  const configs = backupIds.flatMap((id) => {
+    const config = backupConfigDetailById.value.get(realConfigIdFromBackupId(id))
+    return config ? [config] : []
+  })
+  await pageRequests.runLatest('flow-restore-repository', (signal) => ensureRepositoryDetailsForConfigs(configs, signal))
 }
 
 function backupSelectableRequestParams() {
@@ -1589,32 +1634,6 @@ function step3ServerFiltersActive() {
 const backupSelectableRequests = new Map<string, { promise: Promise<void>; signal: AbortSignal }>()
 let latestBackupSelectableRequestKey = ''
 const flowStepDataLoadingCounts = { 1: 0, 2: 0 }
-const FLOW_STEP_LOAD_RETRY_MS = 2000
-const flowStepLoadRetryTimers: Partial<Record<0 | 1, ReturnType<typeof setTimeout>>> = {}
-const flowStepLoadRetryAttempted: Record<0 | 1, boolean> = { 0: false, 1: false }
-
-function clearFlowStepLoadRetry(step: 0 | 1) {
-  const timer = flowStepLoadRetryTimers[step]
-  if (timer) clearTimeout(timer)
-  delete flowStepLoadRetryTimers[step]
-}
-
-function scheduleFlowStepLoadRetry(step: 0 | 1) {
-  if (flowDisposed || flowLoadError.value || flowMainStep.value !== step || flowStepLoadRetryTimers[step] || flowStepLoadRetryAttempted[step]) return
-  flowStepLoadRetryAttempted[step] = true
-  flowStepLoadRetryTimers[step] = setTimeout(() => {
-    delete flowStepLoadRetryTimers[step]
-    if (flowMainStep.value === step) {
-      void refreshFlowStepData(step, { showLoading: false, showError: false })
-    }
-  }, FLOW_STEP_LOAD_RETRY_MS)
-}
-
-function clearFlowStepLoadRetries() {
-  clearFlowStepLoadRetry(0)
-  clearFlowStepLoadRetry(1)
-}
-
 function flowStepScope(step: 0 | 1 | 2) {
   return `flow-step-${step}`
 }
@@ -1634,14 +1653,16 @@ function setFlowStepDataLoading(step: 1 | 2, loading: boolean) {
   flowStepDataLoading[step] = flowStepDataLoadingCounts[step] > 0
 }
 
-async function loadBackupSelectable(options: { silent?: boolean; showError?: boolean } = {}) {
+async function loadBackupSelectable(options: { silent?: boolean } = {}) {
   if (flowDisposed || flowLoadError.value) return
-  clearFlowStepLoadRetry(0)
   const params = backupSelectableRequestParams()
   const key = backupSelectableRequestKey(params)
+  if (options.silent && (wizardListLoad.states[0].pending || wizardListLoad.states[0].error)) return
   latestBackupSelectableRequestKey = key
   const running = backupSelectableRequests.get(key)
-  if (running && !running.signal.aborted) return running.promise
+  if (running && !running.signal.aborted && (options.silent || wizardListLoad.states[0].pending)) {
+    return running.promise
+  }
   if (running) backupSelectableRequests.delete(key)
 
   const scope = flowStepScope(0)
@@ -1650,7 +1671,7 @@ async function loadBackupSelectable(options: { silent?: boolean; showError?: boo
   if (!silent) backupSelectableLoading.value = true
   const request = (async () => {
     try {
-      const list = await listBackupSelectableSources({
+      const list = await readWizardPage(0, {
         page: params.page,
         page_size: params.pageSize,
         search: params.search || undefined,
@@ -1664,7 +1685,7 @@ async function loadBackupSelectable(options: { silent?: boolean; showError?: boo
         tag_ids: params.tagIds.length ? params.tagIds : undefined,
         untagged: params.untagged || undefined,
         step: 1,
-      }, { signal })
+      }, signal, !silent)
       if (signal.aborted || latestBackupSelectableRequestKey !== key || !wizardCanViewSources.value) return
       backupSelectableRows.value = list.results.map(mapBackupSelectableToFlowRow)
       backupSelectableCount.value = list.count
@@ -1675,21 +1696,14 @@ async function loadBackupSelectable(options: { silent?: boolean; showError?: boo
       }
       rememberSelectableRows(backupSelectableRows.value)
       reconcileWizardPendingOps()
-      clearFlowStepLoadRetry(0)
-      flowStepLoadRetryAttempted[0] = false
     } catch (e) {
-      if (latestBackupSelectableRequestKey !== key) return
-      if (pageRequests.isAbortError(e)) return
+      if (signal.aborted || latestBackupSelectableRequestKey !== key || pageRequests.isAbortError(e)) return
       handleFlowLoadError(e)
-      backupSelectableRows.value = []
-      backupSelectableCount.value = 0
-      if (options.showError !== false) showApiError(e)
-      scheduleFlowStepLoadRetry(0)
     } finally {
       pageRequests.releaseSignal(scope, signal)
       const current = backupSelectableRequests.get(key)
       if (current?.promise === request) backupSelectableRequests.delete(key)
-      if (latestBackupSelectableRequestKey === key && !silent) {
+      if (latestBackupSelectableRequestKey === key && current?.promise === request && !silent) {
         backupSelectableLoading.value = false
       }
     }
@@ -1698,9 +1712,9 @@ async function loadBackupSelectable(options: { silent?: boolean; showError?: boo
   return request
 }
 
-async function loadStep2Selectable(options: { signal?: AbortSignal } = {}) {
+async function loadStep2Selectable(options: { signal?: AbortSignal; foreground?: boolean } = {}) {
   const signal = options.signal
-  const list = await listBackupSelectableSources({
+  const list = await readWizardPage(1, {
     page: flowStep1Pager.page,
     page_size: flowStep1Pager.pageSize,
     search: debouncedTaskSearchQuery.value.trim() || undefined,
@@ -1714,7 +1728,7 @@ async function loadStep2Selectable(options: { signal?: AbortSignal } = {}) {
     tag_ids: step3TagIds.value.length ? step3TagIds.value : undefined,
     untagged: step3Untagged.value || undefined,
     step: 2,
-  }, signal ? { signal } : undefined)
+  }, signal, options.foreground === true)
   if (signal?.aborted || !wizardCanViewSources.value) return
   const rows = list.results.map(mapBackupSelectableToFlowRow)
   step2SelectableRows.value = rows
@@ -1725,13 +1739,11 @@ async function loadStep2Selectable(options: { signal?: AbortSignal } = {}) {
     flowCountState[1] = 'ready'
   }
   rememberSelectableRows(rows)
-  clearFlowStepLoadRetry(1)
-  flowStepLoadRetryAttempted[1] = false
 }
 
-async function loadStep3Selectable(options: { signal?: AbortSignal; syncExpanded?: boolean } = {}) {
+async function loadStep3Selectable(options: { signal?: AbortSignal; syncExpanded?: boolean; foreground?: boolean } = {}) {
   const signal = options.signal
-  const list = await listBackupSelectableSources({
+  const list = await readWizardPage(2, {
     page: flowStep2Pager.page,
     page_size: flowStep2Pager.pageSize,
     search: debouncedTaskSearchQuery.value.trim() || undefined,
@@ -1752,7 +1764,7 @@ async function loadStep3Selectable(options: { signal?: AbortSignal; syncExpanded
     step: 3,
     scope: 'backup_configurations',
     expand: STEP3_EXPAND,
-  }, signal ? { signal } : undefined)
+  }, signal, options.foreground === true)
   if (signal?.aborted) return
   const rows = list.results.map(mapBackupSelectableToFlowRow)
   step3SelectableRows.value = rows
@@ -1767,14 +1779,10 @@ async function loadStep3Selectable(options: { signal?: AbortSignal; syncExpanded
   reconcileBackupStartAwaitingRuntime(rows.map((row) => row.id))
   // Keep optimistic configs after creation, but never discard the policy and
   // filter metadata returned by the expanded Step 3 response.
-  const configs = options.syncExpanded === false
-    ? [...expandedBackupConfigs(rows), ...backupConfigRows.value]
-    : syncExpandedStep3Rows(rows)
-  if (options.syncExpanded === false) mergeExpandedBindings(rows)
-  await Promise.all([
-    options.syncExpanded === false ? Promise.resolve() : ensureRepositoryDetailsForConfigs(configs, signal),
-    ensureBindingDetailsForConfigs(configs, signal),
-  ])
+  if (options.syncExpanded === false) {
+    mergeExpandedRepositoryPreviews(rows)
+    mergeExpandedBindings(rows)
+  } else syncExpandedStep3Rows(rows)
 }
 
 async function refreshStep3State(sourceIds: string[]) {
@@ -1804,6 +1812,7 @@ async function refreshBackupSourcePoolCount(signal?: AbortSignal) {
 
 async function refreshFlowCounter(step: 0 | 1 | 2) {
   const scope = `flow-counter-${step}`
+  if (flowDisposed || flowLoadError.value || !canLoadFlowCounter(step)) return
   const signal = pageRequests.nextSignal(scope)
   flowCountState[step] = 'loading'
   try {
@@ -1820,13 +1829,23 @@ async function refreshFlowCounter(step: 0 | 1 | 2) {
 
 const failedFlowCounters = computed(() => ([0, 1, 2] as const).filter(step => flowCountState[step] === 'unavailable'))
 
-function retryFlowCounters() {
-  for (const step of failedFlowCounters.value) void refreshFlowCounter(step)
+function canLoadFlowCounter(step: WizardListStep) {
+  return step === 2 || wizardCanViewSources.value
 }
 
-function syncWizardCountsFromPipeline() {
-  step2SelectableCount.value = pipelineStep2Count.value
-  step3SelectableCount.value = pipelineStep3Count.value
+function refreshWizardSummaries(active: WizardListStep, refreshAll = false) {
+  if (flowDisposed || flowLoadError.value || flowMainStep.value !== active || isFixedSnapshotRestore.value
+    || wizardListLoad.states[active].pending || wizardListLoad.states[active].error) return
+  const filtered = [step1ServerFiltersActive(), step2ServerFiltersActive(), step3ServerFiltersActive()]
+  for (const step of [0, 1, 2] as const) {
+    if (step !== active || filtered[step]) {
+      if (refreshAll || flowCountState[step] !== 'ready') void refreshFlowCounter(step)
+    }
+  }
+}
+
+function retryFlowCounters() {
+  for (const step of failedFlowCounters.value) void refreshFlowCounter(step)
 }
 
 function syncStep2WizardCountFromPipeline() {
@@ -1834,48 +1853,28 @@ function syncStep2WizardCountFromPipeline() {
 }
 
 async function refreshFlowStepData(
-  step: 0 | 1 | 2 = flowMainStep.value,
-  options: { showLoading?: boolean; showError?: boolean } = {},
+  step: WizardListStep = flowMainStep.value,
+  options: { showLoading?: boolean } = {},
 ) {
   if (flowDisposed || flowLoadError.value) return
   if (step !== 2 && !wizardCanViewSources.value && !isFixedSnapshotRestore.value) return
   const showLoading = options.showLoading ?? true
   if (step === 0) {
-    try {
-      if (step1ServerFiltersActive() && flowCountState[0] === 'unavailable') void refreshFlowCounter(0)
-      await loadBackupSelectable({ silent: !showLoading, showError: options.showError })
-    } catch (error) {
-      if (pageRequests.isAbortError(error)) return
-      handleFlowLoadError(error)
-      backupSelectableLoading.value = false
-      if (options.showError !== false) showApiError(error)
-      scheduleFlowStepLoadRetry(0)
-    }
+    await loadBackupSelectable({ silent: !showLoading })
     return
   }
+  if (!showLoading && (wizardListLoad.states[step].pending || wizardListLoad.states[step].error)) return
 
   const scope = flowStepScope(step)
-  if (step === 1) clearFlowStepLoadRetry(1)
   const signal = pageRequests.nextSignal(scope)
   const consumePrimedStep3Loading = step === 2 && step3EntryLoadingPrimed
   if (consumePrimedStep3Loading) step3EntryLoadingPrimed = false
   if (showLoading && !consumePrimedStep3Loading) setFlowStepDataLoading(step, true)
   try {
-    if (step === 1) {
-      if (step2ServerFiltersActive() && flowCountState[1] === 'unavailable') void refreshFlowCounter(1)
-      await loadStep2Selectable({ signal })
-      return
-    }
-
-    if (step3ServerFiltersActive() && flowCountState[2] === 'unavailable') void refreshFlowCounter(2)
-    await loadStep3Selectable({ signal })
-  } catch (e) {
-    if (!pageRequests.isAbortError(e)) {
-      handleFlowLoadError(e)
-      if (options.showError !== false) showApiError(e)
-      if (step === 1) scheduleFlowStepLoadRetry(1)
-    }
-    if (step === 2) syncStep3AutoRefresh()
+    if (step === 1) await loadStep2Selectable({ signal, foreground: showLoading })
+    else await loadStep3Selectable({ signal, foreground: showLoading })
+  } catch (error) {
+    if (!signal.aborted && !pageRequests.isAbortError(error)) handleFlowLoadError(error)
   } finally {
     pageRequests.releaseSignal(scope, signal)
     if (showLoading || consumePrimedStep3Loading) setFlowStepDataLoading(step, false)
@@ -1884,9 +1883,15 @@ async function refreshFlowStepData(
 
 function handleFlowLoadError(error: unknown) {
   const status = toApiError(error).status
-  if (flowBootstrapping.value || status === 401 || status === 403) {
+  if (status === 401 || status === 403) {
     flowLoad.fail(error)
-    clearFlowStepLoadRetries()
+    for (const step of [0, 1, 2] as const) {
+      cancelFlowStepRequests(step)
+      pageRequests.abortScope(`flow-counter-${step}`)
+    }
+    pageRequests.abortScope('flow-detail-repository')
+    pageRequests.abortScope('flow-detail-binding')
+    pageRequests.abortScope('flow-restore-repository')
     stopStep3AutoRefresh()
   }
 }
@@ -2014,6 +2019,7 @@ const resourcePermissions = useBackupSourceCapabilities(
   // Step 2 preserves some selections across pages. Current-page selections are
   // already prefetched and deduplicated, so checking a row needs no new query.
   computed(() => flowMainStep.value === 1 ? selectedFlowRows(step1Selection.value) : []),
+  { checkCreate: false },
 )
 const sourceCanAct = (row: FlowSourceRow, action: ResourceAction) => {
   const ref = sourceCapabilityReference(row)
@@ -2337,14 +2343,23 @@ function openRecoveryWithBackupIds(backupIds: string[]) {
   return true
 }
 
-function openRecoveryForSource(sourceId: string) {
+async function openRecoveryForSource(sourceId: string) {
+  if (wizardListActionsBlocked.value || recoveryOpening.value) return
   const backupIds = backupIdsForSource(sourceId)
   const row =
     activeFlowSource.value?.id === sourceId
       ? activeFlowSource.value
       : flowSourceRowById(sourceId) ?? flowRowFromSourceId(sourceId)
   if (row) step3SourceSelection.value = [row]
-  openRecoveryWithBackupIds(backupIds)
+  recoveryOpening.value = true
+  try {
+    await prepareRecoveryRepositoryDetails(backupIds)
+    if (!flowDisposed && !flowLoadError.value && flowMainStep.value === 2 && !wizardListActionsBlocked.value) openRecoveryWithBackupIds(backupIds)
+  } catch (error) {
+    if (!pageRequests.isAbortError(error)) showApiError(error)
+  } finally {
+    recoveryOpening.value = false
+  }
 }
 
 async function openSnapshotRestore(payload: { snapshotId: number }) {
@@ -2433,9 +2448,11 @@ async function syncStep2SourcesFromSelection(picked: string[]) {
     backupSelectableRows.value.filter((row) => picked.includes(row.id)),
   )
   if (picked.length) {
-    await setPipelineStep(picked, 2)
-    syncWizardCountsFromPipeline()
-    await refreshBackupSourcePoolCount()
+    await setPipelineStep(picked, 2, undefined, { refreshCounts: false })
+    for (const step of [0, 1, 2] as const) pageRequests.abortScope(`flow-counter-${step}`)
+    flowCountState[2] = 'loading'
+    flowCountState[0] = 'loading'
+    flowCountState[1] = 'loading'
   }
   selectedSourceIds.value = []
   step1Selection.value = []
@@ -2535,13 +2552,13 @@ function closeCreate() {
 
 async function loadStep3SelectableWithPageClamp(
   signal?: AbortSignal,
-  options: { syncExpanded?: boolean } = {},
+  options: { syncExpanded?: boolean; foreground?: boolean } = {},
 ) {
-  await loadStep3Selectable({ signal, syncExpanded: options.syncExpanded })
+  await loadStep3Selectable({ signal, ...options })
   const maxPage = Math.max(1, Math.ceil(step3SelectableCount.value / flowStep2Pager.pageSize) || 1)
   if (flowStep2Pager.page <= maxPage) return
   flowStep2Pager.page = maxPage
-  await loadStep3Selectable({ signal, syncExpanded: options.syncExpanded })
+  await loadStep3Selectable({ signal, ...options })
 }
 
 function latestStep3SourceRow(sourceId: string) {
@@ -2568,10 +2585,9 @@ async function refreshStep3AfterMoreAction(options: {
   step3ActionRefreshInFlight = true
   if (showLoading) setFlowStepDataLoading(2, true)
   try {
-    await refreshPipelineCounts(signal)
-    if (!pageRequests.isCurrentSignal(scope, signal)) return []
     await loadStep3SelectableWithPageClamp(signal, {
       syncExpanded: options.preserveExpandedState !== true,
+      foreground: showLoading,
     })
     if (!pageRequests.isCurrentSignal(scope, signal)) return []
     if (activeSourceId) {
@@ -2594,11 +2610,14 @@ async function refreshStep3AfterMoreAction(options: {
     await nextTick()
     syncStep3TableSelection()
     layoutFlowTables()
+    refreshWizardSummaries(2, true)
     const requestedFocusIds = normalizeSourceIdList(options.focusIds || [])
     return requestedFocusIds.filter((id) => sourceHasBackupConfig(id))
   } catch (err) {
-    if (pageRequests.isAbortError(err)) return []
-    throw err
+    if (signal.aborted || pageRequests.isAbortError(err)) return []
+    handleFlowLoadError(err)
+    if (!showLoading) throw err
+    return []
   } finally {
     pageRequests.releaseSignal(scope, signal)
     if (showLoading) setFlowStepDataLoading(2, false)
@@ -2610,19 +2629,7 @@ type BackupCreateResultPayload = {
   items: Array<{ sourceId: string; config: BackupConfigDetail }>
 }
 
-async function hydrateCreatedConfigRepositories(items: BackupCreateResultPayload['items']) {
-  try {
-    await ensureRepositoryDetailsForConfigs(items.map((item) => item.config))
-  } catch (err) {
-    if (!pageRequests.isAbortError(err)) showApiError(err)
-  }
-}
-
-async function hydrateCreatedConfigBindings(items: BackupCreateResultPayload['items']) {
-  await ensureBindingDetailsForConfigs(items.map((item) => item.config))
-}
-
-async function mergeCreatedBackupConfigs({ items }: BackupCreateResultPayload) {
+function mergeCreatedBackupConfigs({ items }: BackupCreateResultPayload) {
   if (!items.length) return []
   const sourceIds = normalizeSourceIdList(items.map((item) => item.sourceId))
   const newlyConfiguredIds = sourceIds.filter((id) => !backupConfigSourceIds.value.has(id))
@@ -2643,12 +2650,6 @@ async function mergeCreatedBackupConfigs({ items }: BackupCreateResultPayload) {
   pipelineStep2Count.value = Math.max(0, pipelineStep2Count.value - newlyConfiguredIds.length)
   pipelineStep3Count.value += newlyConfiguredIds.length
   syncRealBackupConfigsToDemoStore(items.map((item) => item.config), backupSnapshotRows.value)
-  // Hydrate bound metadata before the fast Step 3 transition so valid
-  // repository, policy, and filter names do not briefly render as IDs.
-  await Promise.all([
-    hydrateCreatedConfigRepositories(items),
-    hydrateCreatedConfigBindings(items),
-  ])
   return sourceIds
 }
 
@@ -2658,7 +2659,7 @@ async function refreshEnteredFlowStep(step: 0 | 1 | 2) {
   if (step === 2 && createdBackupRefresh) {
     await createdBackupRefresh
     // A failed or interrupted reconciliation must not suppress the initial load.
-    if (!step3InitialLoadPending.value) {
+    if (!step3InitialLoadPending.value || wizardListLoad.states[2].error) {
       // The reconciliation owns the first Step 3 request. Release the
       // synchronous loading prime that would otherwise wait for a watcher
       // request which has already been skipped.
@@ -2678,7 +2679,10 @@ async function refreshEnteredFlowStep(step: 0 | 1 | 2) {
       return
     }
   }
-  if (flowMainStep.value === step) await refreshFlowStepData(step)
+  if (flowMainStep.value === step) {
+    await refreshFlowStepData(step)
+    refreshWizardSummaries(step)
+  }
 }
 
 function reconcileCreatedBackupConfigs(sourceIds: string[]) {
@@ -2694,8 +2698,8 @@ function reconcileCreatedBackupConfigs(sourceIds: string[]) {
   createdBackupRefresh = request
 }
 
-async function finishCreateAndGoToStep3(payload: BackupCreateResultPayload) {
-  const sourceIds = await mergeCreatedBackupConfigs(payload)
+function finishCreateAndGoToStep3(payload: BackupCreateResultPayload) {
+  const sourceIds = mergeCreatedBackupConfigs(payload)
   closeCreate()
   const idSet = new Set(sourceIds)
   step1Selection.value = step1Selection.value.filter((id) => !idSet.has(id))
@@ -2704,7 +2708,7 @@ async function finishCreateAndGoToStep3(payload: BackupCreateResultPayload) {
 }
 
 function onCreateBackupPartial(payload: BackupCreateResultPayload) {
-  void mergeCreatedBackupConfigs(payload)
+  mergeCreatedBackupConfigs(payload)
   void refreshPipelineCounts().catch(showApiError)
 }
 
@@ -3108,12 +3112,17 @@ watch(step3SourceList, (list) => {
   nextTick(() => syncStep3TableSelection())
 }, { flush: 'post' })
 
+watch(wizardListActionsBlocked, (blocked) => {
+  if (blocked) closeFlowMoreActions()
+})
+
 watch(flowMainStep, (step) => {
+  wizardStepRevision += 1
   closeFlowMoreActions()
   cancelOtherFlowStepRequests(step)
-  if (step === 0 || step === 1) flowStepLoadRetryAttempted[step] = false
-  if (step !== 0) clearFlowStepLoadRetry(0)
-  if (step !== 1) clearFlowStepLoadRetry(1)
+  pageRequests.abortScope('flow-detail-repository')
+  pageRequests.abortScope('flow-detail-binding')
+  pageRequests.abortScope('flow-restore-repository')
   if (step === 1) scheduleInteractivePreload(preloadBackupCreateWizard)
   nextTick(() => {
     updateFlowTableMaxHeight()
@@ -3135,6 +3144,21 @@ watch(
   },
 )
 
+async function reconcileLegacyWizardSources() {
+  if (flowDisposed || flowLoadError.value || isFixedSnapshotRestore.value
+    || !hasTenantPermission('protection.source_hosts.manage') || !hasTenantPermission('protection.source_nas.manage')) return
+  try {
+    const migrated = await pageRequests.runLatest('flow-legacy-migration', (signal) =>
+      bootstrapPipeline({ signal, refreshCounts: false }))
+    if (!migrated || flowDisposed || flowLoadError.value || wizardListActionsBlocked.value) return
+    const step = flowMainStep.value
+    if (step !== 2) await refreshFlowStepData(step)
+    refreshWizardSummaries(step, true)
+  } catch (error) {
+    if (!pageRequests.isAbortError(error) && !flowDisposed) showApiError(error)
+  }
+}
+
 async function initializeFlow() {
   if (flowBootstrapping.value || flowDisposed) return
   flowBootstrapping.value = true
@@ -3148,13 +3172,6 @@ async function initializeFlow() {
       // depend on the Wizard's source inventory counts.
       await initializeFixedSnapshotRestore()
     } else {
-      await bootstrapPipeline({
-        signal,
-        refreshCounts: false,
-        migrateLegacy: hasTenantPermission('protection.source_hosts.manage')
-          && hasTenantPermission('protection.source_nas.manage'),
-      })
-      if (signal.aborted) return
       if (!applyRequestedFlowStep(route.query.step)) {
         const storedStep = consumeStoredFlowReturnStep()
         applyFlowStep(storedStep)
@@ -3164,22 +3181,18 @@ async function initializeFlow() {
         applyFlowStep(2)
         syncFlowStepRoute(2, 'replace')
       }
-      const active = flowMainStep.value
-      const table = refreshFlowStepData(active)
-      const filters = [step1ServerFiltersActive(), step2ServerFiltersActive(), step3ServerFiltersActive()]
-      for (const step of [0, 1, 2] as const) {
-        if (step !== active || filters[step]) void refreshFlowCounter(step)
-      }
-      await table
-      if (flowMainStep.value !== active && !signal.aborted) await refreshFlowStepData(flowMainStep.value)
+      let revision: number
+      do {
+        const active = flowMainStep.value
+        revision = wizardStepRevision
+        await refreshFlowStepData(active)
+      } while (revision !== wizardStepRevision && !signal.aborted && !flowLoadError.value)
       if (flowMainStep.value === 1) scheduleInteractivePreload(preloadBackupCreateWizard)
     }
   }, (failed) => {
-    // Promise.all can fail while a sibling count is still in flight. Keep the
-    // controller registered until we have cancelled this failed round.
+    // Settle initial loading even when standalone restore bootstrap fails.
     if (failed && pageRequests.isCurrentSignal(scope, signal)) pageRequests.abortScope(scope)
-    // These flags are primed before bootstrap. A rejected count request can
-    // otherwise leave a table loading even though its loader was never called.
+
     backupSelectableLoading.value = false
     flowStepDataLoadingCounts[1] = 0
     flowStepDataLoadingCounts[2] = 0
@@ -3191,12 +3204,15 @@ async function initializeFlow() {
     pageRequests.releaseSignal(scope, signal)
   })
   if (signal.aborted || flowDisposed || flowLoadError.value) {
-    clearFlowStepLoadRetries()
     stopStep3AutoRefresh()
     return
   }
   syncStep3AutoRefresh()
   resumePendingUnregisterMonitors()
+  void nextTick(() => {
+    refreshWizardSummaries(flowMainStep.value)
+    void reconcileLegacyWizardSources()
+  })
   nextTick(() => {
     updateFlowTableMaxHeight()
     const toolbar = flowToolbarRef.value
@@ -3226,7 +3242,6 @@ onMounted(async () => {
 onUnmounted(() => {
   flowDisposed = true
   stopStep3AutoRefresh()
-  clearFlowStepLoadRetries()
   stopRestoreTaskReconcileTimers()
   stopUnregisterTaskPolls()
   cancelFlowStepRequests(0)
@@ -4822,7 +4837,7 @@ function ensureStep3AutoRefreshInterval() {
 
 async function refreshStep3SourceList() {
   if (flowDisposed || flowLoadError.value || flowMainStep.value !== 2 || document.hidden
-    || flowStepDataLoading[2] || step3RefreshInFlight || step3ActionRefreshInFlight) return
+    || wizardListActionsBlocked.value || flowStepDataLoading[2] || step3RefreshInFlight || step3ActionRefreshInFlight) return
   const scope = flowStepScope(2)
   const scopeSignal = pageRequests.nextSignal(scope)
   const resetTrackedIds = collectResetTrackedIds()
@@ -4833,7 +4848,7 @@ async function refreshStep3SourceList() {
       // load was cancelled or failed. Reload the paged Step 3 catalog directly
       // instead of returning early and waiting for a manual page refresh.
       const provisionTracked = step3SourceList.value.some((row) => sourceProvisionState(row.id) === 'provisioning')
-      if (step3SelectableRows.value.length === 0 || resetTrackedIds.length || provisionTracked) {
+      if (step3InitialLoadPending.value || resetTrackedIds.length || provisionTracked) {
         await loadStep3Selectable({ signal })
       } else {
         await refreshStep3RuntimeRows(signal)
@@ -4933,19 +4948,17 @@ function openRestoreTaskDetail(row: DemoFlowTask) {
 }
 
 async function refreshTaskLists() {
-  if (flowMainStep.value === 2 && step3ActionRefreshInFlight) return
-  if (flowMainStep.value === 0 || flowMainStep.value === 1) {
-    flowStepLoadRetryAttempted[flowMainStep.value] = false
-  }
+  if (flowRefreshing.value || activeWizardList.value.pending || (flowMainStep.value === 2 && step3ActionRefreshInFlight)) return
+  const step = flowMainStep.value
   flowRefreshing.value = true
   try {
-    await refreshFlowStepData()
-    await resourcePermissions.refresh()
-  } catch (err) {
-    showApiError(err)
+    await refreshFlowStepData(step)
   } finally {
     flowRefreshing.value = false
   }
+  if (flowDisposed || flowLoadError.value || flowMainStep.value !== step || activeWizardList.value.error) return
+  void resourcePermissions.refresh()
+  refreshWizardSummaries(step, true)
 }
 
 function syncStep3TableSelection() {
@@ -5651,6 +5664,7 @@ function flowSourceDeleteDisplayRow(row: FlowSourceRow, options: { includeSnapsh
 }
 
 function flowSourceRowSelectable(row: FlowSourceRow) {
+  if (wizardListActionsBlocked.value) return false
   if (!sourcePendingOps.isRowSelectable(row.id)) return false
   const hostNode = flowRowToApiNode(row)
   if (hostNode && lifecycleOps.isNodeBusy(hostNode)) return false
@@ -6980,7 +6994,8 @@ grouping: true,
       return
     }
     const backupIds = uniqueBackupIds(recoverableBackupIds)
-    openRecoveryWithBackupIds(backupIds)
+    await prepareRecoveryRepositoryDetails(backupIds)
+    if (!flowDisposed && !flowLoadError.value && flowMainStep.value === 2 && !wizardListActionsBlocked.value) openRecoveryWithBackupIds(backupIds)
   } catch (e) {
     showApiError(e)
   } finally {
@@ -10688,7 +10703,7 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
                   </ElButton>
                   <ElButton
                     type="primary"
-                    :disabled="selectedSourceIds.length === 0 || flowAdvancingToBackupConfig"
+                    :disabled="wizardListActionsBlocked || selectedSourceIds.length === 0 || flowAdvancingToBackupConfig"
                     :loading="flowAdvancingToBackupConfig"
                     @click="onGoToStep2"
                   >
@@ -10700,6 +10715,7 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
                   </ElButton>
                   <ElDropdown
                     ref="flowMoreActionsDropdownRef"
+                    :disabled="wizardListActionsBlocked"
                     trigger="click"
                     popper-class="hfl-actions-dropdown"
                     @visible-change="moreActionsOpen = $event"
@@ -10761,7 +10777,7 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
                   <ElButton
                     type="primary"
                     class="hfl-btn-with-icon"
-                    :disabled="!step2ToolbarActionsEnabled || setupDrOpening"
+                    :disabled="wizardListActionsBlocked || !step2ToolbarActionsEnabled || setupDrOpening"
                     :loading="setupDrOpening"
                     @click="onGoToCreateBackup"
                   >
@@ -10773,6 +10789,7 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
                   </ElButton>
                   <ElDropdown
                     ref="flowMoreActionsDropdownRef"
+                    :disabled="wizardListActionsBlocked"
                     trigger="click"
                     popper-class="hfl-actions-dropdown"
                     @visible-change="moreActionsOpen = $event"
@@ -10842,7 +10859,7 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
                         type="primary"
                         plain
                         class="hfl-btn-with-icon dp-flow-step3-action-btn shrink-0"
-                        :disabled="!step3StartBackupEnabled || startBackupSubmitting || step3StopActionBusy"
+                        :disabled="wizardListActionsBlocked || !step3StartBackupEnabled || startBackupSubmitting || step3StopActionBusy"
                         :loading="startBackupSubmitting"
                         @click="startSelectedBackupTasks"
                       >
@@ -10864,7 +10881,7 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
                       <ElButton
                         type="primary"
                         class="hfl-btn-with-icon dp-flow-step3-action-btn shrink-0"
-                        :disabled="!recoveryToolbarEnabled || recoveryOpening || step3StopActionBusy"
+                        :disabled="wizardListActionsBlocked || !recoveryToolbarEnabled || recoveryOpening || step3StopActionBusy"
                         :loading="recoveryOpening"
                         @click="openRecovery"
                       >
@@ -10886,7 +10903,7 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
                     <span class="dp-flow-step3-action-tooltip">
                       <ElButton
                         class="hfl-btn-with-icon dp-flow-step3-action-btn dp-flow-step3-action-btn--browse shrink-0"
-                        :disabled="!step3SnapshotBrowserEnabled"
+                        :disabled="wizardListActionsBlocked || !step3SnapshotBrowserEnabled"
                         @click="openSelectedSnapshotFiles"
                       >
                         <FolderOpen
@@ -10899,6 +10916,7 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
                   </ElTooltip>
                   <ElDropdown
                     ref="flowMoreActionsDropdownRef"
+                    :disabled="wizardListActionsBlocked"
                     trigger="click"
                     popper-class="hfl-actions-dropdown"
                     @visible-change="moreActionsOpen = $event"
@@ -11285,7 +11303,7 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
                     class="hfl-refresh-button"
                     :title="t('protection.backupsPage.flowActionRefreshList')"
                     :aria-label="t('protection.backupsPage.flowActionRefreshList')"
-                    :disabled="flowRefreshing"
+                    :disabled="flowRefreshing || activeWizardList.pending"
                     @click="refreshTaskLists"
                   >
                     <RefreshCw
@@ -11298,6 +11316,23 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
             </div>
 
             <div
+              v-if="activeWizardList.slow || activeWizardList.error"
+              class="flex flex-wrap items-center gap-2 px-4 py-2 text-sm"
+              :role="activeWizardList.error ? 'alert' : 'status'"
+            >
+              <span>{{ t(`protection.backupsPage.${activeWizardList.slow ? 'flowListSlow' : wizardListErrorKey}`) }}</span>
+              <ElButton
+                v-if="activeWizardList.error"
+                text
+                type="primary"
+                size="small"
+                @click="refreshTaskLists"
+              >
+                {{ t('protection.backupsPage.flowListRetry') }}
+              </ElButton>
+            </div>
+            <div
+              v-show="!activeWizardList.error || activeWizardList.stale"
               ref="flowTableZoneRef"
               class="protection-flow-table-zone"
             >
@@ -11932,6 +11967,7 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
                             :width="420"
                             :show-after="300"
                             append-to-body
+                            @show="loadStep3RowDetails(row.id, 'repository')"
                           >
                             <template #reference>
                               <div
@@ -12169,6 +12205,7 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
                               :width="420"
                               append-to-body
                               popper-class="create-policy-option-popper flow-binding-detail-popper"
+                              @show="loadStep3RowDetails(row.id, 'binding')"
                             >
                               <template #reference>
                                 <span class="flow-binding-list hfl-table-no-tooltip">
@@ -12296,6 +12333,7 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
                               :width="380"
                               append-to-body
                               popper-class="create-policy-option-popper flow-binding-detail-popper"
+                              @show="loadStep3RowDetails(row.id, 'binding')"
                             >
                               <template #reference>
                                 <span class="flow-binding-list hfl-table-no-tooltip">

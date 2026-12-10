@@ -36,6 +36,12 @@ describe('Unified Backup Wizard access', () => {
     expect(enter).not.toHaveBeenCalled()
   })
 
+  it('does not fetch or indefinitely load inaccessible inventory counters', () => {
+    expect(page).toContain("if (!canLoadFlowCounter(step)) return t('common.empty')")
+    expect(page).toContain('if (flowDisposed || flowLoadError.value || !canLoadFlowCounter(step)) return')
+    expect(page).toContain('return step === 2 || wizardCanViewSources.value')
+  })
+
   it('uses configuration Manage for editing without enabling source-wide cleanup', () => {
     const selection = ref<Array<{ id: string }>>([])
     let manageable = true

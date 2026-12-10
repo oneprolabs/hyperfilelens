@@ -124,6 +124,15 @@ describe('useBackupSourcePipeline', () => {
     expect(clearLegacyStep2Sources).not.toHaveBeenCalled()
   })
 
+  it('returns an accepted source move without waiting for optional counts', async () => {
+    vi.mocked(setBackupSourcePipelineStep).mockResolvedValue({ updated: ['agent:7'], step: 2 })
+    vi.mocked(listBackupSelectableSources).mockReturnValue(pendingPage().promise)
+    const pipeline = useBackupSourcePipeline()
+    await expect(pipeline.setPipelineStep(['agent:7'], 2, undefined, { refreshCounts: false }))
+      .resolves.toEqual(['agent:7'])
+    expect(listBackupSelectableSources).not.toHaveBeenCalled()
+  })
+
   it('runs legacy migration once before requesting counts', async () => {
     vi.mocked(readLegacyRealStep2Sources).mockReturnValue(['agent:7'])
     vi.mocked(setBackupSourcePipelineStep).mockResolvedValue({ updated: ['agent:7'], step: 2 })

@@ -26,15 +26,15 @@ describe('backup configuration fast transition', () => {
     const initialLoad = { value: true }
     const entryLoadingPrimed = true
     const setLoading = vi.fn()
-    const source = sourceBetween(page, 'let createdBackupRefresh:', 'async function finishCreateAndGoToStep3')
+    const source = sourceBetween(page, 'let createdBackupRefresh:', 'function finishCreateAndGoToStep3')
     const createHarness = new Function(
       'refreshStep3AfterMoreAction', 'refreshFlowStepData', 'flowMainStep',
       'step3InitialLoadPending', 'step3EntryLoadingPrimed', 'setFlowStepDataLoading',
-      'pageRequests', 'showApiError',
+      'pageRequests', 'showApiError', 'refreshWizardSummaries', 'wizardListLoad',
       transpile(source) + '\nreturn { reconcileCreatedBackupConfigs, refreshEnteredFlowStep };',
     )
     const harness = createHarness(refresh, normalLoad, activeStep, initialLoad,
-      entryLoadingPrimed, setLoading, { isAbortError: () => false }, vi.fn())
+      entryLoadingPrimed, setLoading, { isAbortError: () => false }, vi.fn(), vi.fn(), { states: [{}, {}, {}] })
     harness.reconcileCreatedBackupConfigs(['agent:1'])
     const entry = harness.refreshEnteredFlowStep(2)
     expect(refresh).toHaveBeenCalledOnce()
@@ -78,22 +78,23 @@ describe('backup configuration fast transition', () => {
     expect(page).toContain('void refreshEnteredFlowStep(step)')
   })
 
-  it('shows Step 3 loading for the full post-create refresh chain', () => {
+  it('shows Step 3 loading for post-create list reconciliation without awaiting counts', () => {
     const complete = sourceBetween(page, 'function finishCreateAndGoToStep3', 'function onCreateBackupPartial')
     const reconcile = sourceBetween(page, 'function reconcileCreatedBackupConfigs', 'function finishCreateAndGoToStep3')
     const refresh = sourceBetween(page, 'async function refreshStep3AfterMoreAction', 'type BackupCreateResultPayload')
     const enter = complete.indexOf('enterStartBackupStep')
     const reconcileCall = complete.indexOf('reconcileCreatedBackupConfigs')
     const loadingOn = refresh.indexOf('if (showLoading) setFlowStepDataLoading(2, true)')
-    const firstRequest = refresh.indexOf('await refreshPipelineCounts(signal)')
+    const summaries = refresh.indexOf('refreshWizardSummaries(2, true)')
     const listRequest = refresh.indexOf('await loadStep3SelectableWithPageClamp(signal')
     const loadingOff = refresh.indexOf('if (showLoading) setFlowStepDataLoading(2, false)')
 
     expect(complete.slice(enter, reconcileCall)).not.toContain('await ')
     expect(reconcile).toContain('showLoading: true')
     expect(loadingOn).toBeGreaterThan(-1)
-    expect(loadingOn).toBeLessThan(firstRequest)
-    expect(firstRequest).toBeLessThan(listRequest)
+    expect(loadingOn).toBeLessThan(listRequest)
+    expect(summaries).toBeGreaterThan(listRequest)
+    expect(refresh).not.toContain('await refreshPipelineCounts')
     expect(listRequest).toBeLessThan(loadingOff)
     expect(page).toContain('v-loading="flowStepDataLoading[2]"')
   })
@@ -101,7 +102,7 @@ describe('backup configuration fast transition', () => {
   it('releases the synchronous Step 3 loading prime after reconciliation', () => {
     const refreshEntered = sourceBetween(page, 'async function refreshEnteredFlowStep', 'function reconcileCreatedBackupConfigs')
 
-    expect(refreshEntered).toContain('if (!step3InitialLoadPending.value)')
+    expect(refreshEntered).toContain('if (!step3InitialLoadPending.value || wizardListLoad.states[2].error)')
     expect(refreshEntered).toContain('if (step3EntryLoadingPrimed)')
     expect(refreshEntered).toContain('step3EntryLoadingPrimed = false')
     expect(refreshEntered).toContain('setFlowStepDataLoading(2, false)')
@@ -126,13 +127,13 @@ describe('backup configuration fast transition', () => {
     expect(reconcile).toContain('preserveExpandedState: true')
   })
 
-  it('hydrates repository names independently from Step 3 reconciliation', () => {
-    const hydrate = sourceBetween(page, 'function hydrateCreatedConfigRepositories', 'function mergeCreatedBackupConfigs')
-    const merge = sourceBetween(page, 'function mergeCreatedBackupConfigs', 'function reconcileCreatedBackupConfigs')
-
-    expect(hydrate).toContain('ensureRepositoryDetailsForConfigs(items.map((item) => item.config))')
-    expect(hydrate).not.toContain('flowStepScope(2)')
-    expect(merge).toContain('hydrateCreatedConfigRepositories(items)')
+  it('uses repository previews in both Step 3 hydration paths and defers detail GETs', () => {
+    const normalLoad = sourceBetween(page, 'function syncExpandedStep3Rows', 'async function ensureRepositoryDetailsForConfigs')
+    const loader = sourceBetween(page, 'async function loadStep3Selectable', 'async function refreshStep3State')
+    expect(normalLoad).toContain('mergeExpandedRepositoryPreviews(rows)')
+    expect(loader).toContain('mergeExpandedRepositoryPreviews(rows)')
+    expect(loader).not.toContain('ensureRepositoryDetailsForConfigs')
+    expect(page).toContain(`@show="loadStep3RowDetails(row.id, 'repository')"`)
   })
 
   it('keeps partial successes and separates create from edit outcomes', () => {
@@ -153,16 +154,16 @@ describe('backup configuration fast transition', () => {
     expect(wizard).toContain('onBeforeRouteLeave(() => !createSubmissionActive.value)')
     expect(wizard).toContain("window.addEventListener('beforeunload', preventUnloadDuringCreate)")
     expect(page).toContain("String(config.status || '').toLowerCase() === 'active'")
-    expect(page).toContain(':disabled="!step3StartBackupEnabled || startBackupSubmitting || step3StopActionBusy"')
+    expect(page).toContain(':disabled="wizardListActionsBlocked || !step3StartBackupEnabled || startBackupSubmitting || step3StopActionBusy"')
     expect(page).toContain('if (runnableSources.length !== sources.length)')
   })
 
-  it('self-heals an empty Step 3 after a cancelled or failed first load', () => {
+  it('does not poll over a foreground list failure or treat an empty successful page as a failure', () => {
     expect(page).toContain('const step3InitialLoadPending = ref(initialFlowMainStep === 2)')
     expect(page).toContain('if (step3InitialLoadPending.value) return true')
-    expect(page).toContain('if (step3SelectableRows.value.length === 0 || resetTrackedIds.length || provisionTracked)')
+    expect(page).toContain('if (step3InitialLoadPending.value || resetTrackedIds.length || provisionTracked)')
     expect(page).toContain('await loadStep3Selectable({ signal })')
-    expect(page).toContain('syncStep3AutoRefresh()')
+    expect(page).toContain('|| wizardListActionsBlocked.value || flowStepDataLoading[2]')
   })
 
   it('does not erase repository metadata when an auxiliary refresh fails', () => {
@@ -172,14 +173,11 @@ describe('backup configuration fast transition', () => {
     expect(refresh).toContain('if (repo) next.set(repo.id, repo)')
   })
 
-  it('waits for created repository and binding details before entering Step 3', () => {
-    const merge = sourceBetween(page, 'async function mergeCreatedBackupConfigs', 'let createdBackupRefresh')
-    const finish = sourceBetween(page, 'async function finishCreateAndGoToStep3', 'function onCreateBackupPartial')
-
-    expect(merge).toContain('await Promise.all([')
-    expect(merge).toContain('hydrateCreatedConfigRepositories(items)')
-    expect(merge).toContain('hydrateCreatedConfigBindings(items)')
-    expect(finish).toContain('const sourceIds = await mergeCreatedBackupConfigs(payload)')
-    expect(finish.indexOf('enterStartBackupStep')).toBeGreaterThan(finish.indexOf('await mergeCreatedBackupConfigs'))
+  it('does not wait for repository or binding details before entering Step 3', () => {
+    const merge = sourceBetween(page, 'function mergeCreatedBackupConfigs', 'let createdBackupRefresh')
+    const finish = sourceBetween(page, 'function finishCreateAndGoToStep3', 'function onCreateBackupPartial')
+    expect(merge).not.toContain('await ')
+    expect(finish).toContain('const sourceIds = mergeCreatedBackupConfigs(payload)')
+    expect(finish.indexOf('enterStartBackupStep')).toBeGreaterThan(finish.indexOf('mergeCreatedBackupConfigs'))
   })
 })

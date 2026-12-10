@@ -9,6 +9,7 @@ export function useBackupSourceCapabilities(
   sources: Ref<Source[]>,
   configs: Ref<BackupConfig[]>,
   retainedSources?: Ref<Source[]>,
+  options?: { checkCreate?: boolean },
 ) {
   return useResourceCapabilities(computed(() => {
     const scopedSources = [...sources.value, ...(retainedSources?.value || [])]
@@ -26,5 +27,5 @@ export function useBackupSourceCapabilities(
       references.push({ resource_type: 'repository', resource_id: config.repository_id })
     }
     return references
-  }))
+  }), options)
 }

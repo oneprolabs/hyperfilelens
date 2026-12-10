@@ -81,12 +81,14 @@ export function useBackupSourcePipeline(options: {
     ])
   }
 
-  async function setPipelineStep(ids: string[], step: BackupPipelineStep, signal?: AbortSignal): Promise<string[]> {
+  async function setPipelineStep(
+    ids: string[], step: BackupPipelineStep, signal?: AbortSignal, options: { refreshCounts?: boolean } = {},
+  ): Promise<string[]> {
     if (signal?.aborted) return []
     const realIds = normalizeSourceIdList(ids.filter(isBackupSelectableId))
     if (!realIds.length) return []
     const result = await setBackupSourcePipelineStep({ ids: realIds, step }, signal ? { signal } : undefined)
-    if (!signal?.aborted) await refreshPipelineCounts(signal)
+    if (!signal?.aborted && options.refreshCounts !== false) await refreshPipelineCounts(signal)
     return result.updated
   }
 
@@ -122,6 +124,7 @@ export function useBackupSourcePipeline(options: {
     }
     if (options.signal?.aborted) return
     if (options.refreshCounts !== false) await refreshPipelineCounts(options.signal)
+    return migrated && legacyReal.length > 0
   }
 
   return {
