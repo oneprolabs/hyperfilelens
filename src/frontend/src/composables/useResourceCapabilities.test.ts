@@ -49,11 +49,11 @@ function response(resources: ResourceReference[] = [config], allowed = true, org
   }
 }
 
-function render(references: Ref<ResourceReference[]> = ref([config])) {
+function render(references: Ref<ResourceReference[]> = ref([config]), options?: { checkCreate?: boolean }) {
   let permissions!: ReturnType<typeof useResourceCapabilities>
   const wrapper = mount(defineComponent({
     setup() {
-      permissions = useResourceCapabilities(references)
+      permissions = useResourceCapabilities(references, options)
       return { permitted: permissions.permitted }
     },
     template: '<button :disabled="!permitted(\'backup_config\', 85, \'run_restore\')">Restore</button>',
@@ -79,6 +79,19 @@ describe('useResourceCapabilities', () => {
   afterEach(() => {
     wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
     vi.restoreAllMocks()
+  })
+
+  it('waits for visible resource references when the page does not use creation hints', async () => {
+    const references = ref<ResourceReference[]>([])
+    const { wrapper, permissions } = render(references, { checkCreate: false })
+    await flushPromises()
+    expect(mocks.api).not.toHaveBeenCalled()
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+    expect(permissions.loading.value).toBe(false)
+    references.value = [config]
+    await flushPromises()
+    expect(requestedResources(0)).toEqual([config])
+    expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
   })
 
   it('fails closed until the first capability response succeeds', async () => {

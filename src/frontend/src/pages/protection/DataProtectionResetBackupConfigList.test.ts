@@ -41,13 +41,9 @@ describe('backup wizard reset → Backup Configuration list (#362)', () => {
       'async function refreshFlowStepData(',
       'function flowRowFromSourceId(id: string)',
     )
-    const step2Branch = refreshFlow.slice(
-      refreshFlow.indexOf('if (step === 1) {'),
-      refreshFlow.indexOf('if (step3ServerFiltersActive())'),
-    )
-    expect(step2Branch).toContain('await loadStep2Selectable({ signal })')
-    expect(step2Branch).not.toContain('refreshPipelineCounts(signal)')
-    expect(step2Branch).not.toContain('refreshPipelineStep3Count(signal)')
+    expect(refreshFlow).toContain('if (step === 1) await loadStep2Selectable({ signal, foreground: showLoading })')
+    expect(refreshFlow).not.toContain('refreshPipelineCounts(signal)')
+    expect(refreshFlow).not.toContain('refreshPipelineStep3Count(signal)')
     expect(refreshFlow).not.toContain('syncWizardCountsFromPipeline()')
     expect(refreshFlow).not.toContain('syncStep2WizardCountFromPipeline()')
   })

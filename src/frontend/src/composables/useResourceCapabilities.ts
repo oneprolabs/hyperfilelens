@@ -15,7 +15,8 @@ const key = (kind: GovernedResourceType, id: number | string) => `${kind}:${id}`
  * Advisory UI hints; the backend rechecks authorization when an action executes.
  * Unknown/failed rows fail closed; same-scope background checks retain confirmed hints.
  */
-export function useResourceCapabilities(references: Ref<ResourceReference[]>) {
+export function useResourceCapabilities(references: Ref<ResourceReference[]>, options: { checkCreate?: boolean } = {}) {
+  const checkCreate = options.checkCreate !== false
   const capabilities = ref(new Map<string, ResourceCapability>())
   const create = ref<CapabilityResponse['create']>({})
   const loading = ref(true)
@@ -85,7 +86,10 @@ export function useResourceCapabilities(references: Ref<ResourceReference[]>) {
   }
 
   function load(resources: ResourceReference[]): Promise<void> {
-    if (disposed || !currentUser.value || !getEffectiveOrgKey()) return Promise.resolve()
+    if (disposed || !currentUser.value || !getEffectiveOrgKey() || (!checkCreate && !resources.length)) {
+      loading.value = false
+      return Promise.resolve()
+    }
     const queriedKeys = new Set(resources.map((row) => key(row.resource_type, row.resource_id)))
     // Incremental requests only cover their missing rows, not the entire page.
     const running = pending
@@ -174,7 +178,7 @@ export function useResourceCapabilities(references: Ref<ResourceReference[]>) {
     const resources = uniqueReferences.value.filter((row) =>
       interruptedCheck || !capabilities.value.has(key(row.resource_type, row.resource_id)),
     )
-    if (interruptedCheck || resources.length || !createResolved) void load(resources)
+    if (interruptedCheck || resources.length || (checkCreate && !createResolved)) void load(resources)
   }, { immediate: true })
   // A successful list reload can return the same ids after a transient failure.
   // Retry only on new list data, never on the failed flag itself (no retry loop).

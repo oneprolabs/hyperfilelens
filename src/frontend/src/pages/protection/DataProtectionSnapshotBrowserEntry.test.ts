@@ -47,7 +47,7 @@ describe('Data Protection snapshot browser shortcut', () => {
     expect(backupAction).toBeGreaterThan(-1)
     expect(restoreAction).toBeGreaterThan(backupAction)
     expect(browseAction).toBeGreaterThan(restoreAction)
-    expect(toolbar).toContain(':disabled="!step3SnapshotBrowserEnabled"')
+    expect(toolbar).toContain(':disabled="wizardListActionsBlocked || !step3SnapshotBrowserEnabled"')
     expect(toolbar).toContain('@click="openSelectedSnapshotFiles"')
     expect(toolbar).toContain('dp-flow-step3-action-btn--browse')
     expect(toolbar).toContain('dp-flow-step3-action-btn__icon')

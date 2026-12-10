@@ -225,14 +225,14 @@ describe('backup wizard step 3 More Actions refresh', () => {
 
   it('hydrates Step 3 from the paged aggregate without a global history refresh', () => {
     const refresh = sourceBetween('async function refreshFlowStepData', 'function flowRowFromSourceId')
-    const loadStep3Index = refresh.indexOf('await loadStep3Selectable({ signal })')
+    const loadStep3Index = refresh.indexOf('await loadStep3Selectable({ signal, foreground: showLoading })')
     const toolbarRefresh = functionSource('refreshTaskLists', 'syncStep3TableSelection')
 
     expect(loadStep3Index).toBeGreaterThan(-1)
     expect(refresh).not.toContain('await refreshBackupConfigs(signal)')
     expect(page).toContain('restoreRecordRows.value = expandedRestoreRecords(rows)')
     expect(page).toContain('const raw = recordValue(recordValue(row.runtime).restore).latest_record')
-    expect(toolbarRefresh).toContain('await refreshFlowStepData()')
+    expect(toolbarRefresh).toContain('await refreshFlowStepData(step)')
     expect(toolbarRefresh).not.toContain('loadStep3Selectable({ signal: signal ?? undefined })')
   })
 
@@ -262,18 +262,18 @@ describe('backup wizard step 3 More Actions refresh', () => {
     expect(editCompletion).not.toContain('preserveExpandedState: true')
   })
 
-  it('hydrates bound policy and filter details like the target repository before Step 3', () => {
+  it('uses Step 3 binding previews and loads missing details on demand', () => {
     const merge = functionSource('mergeCreatedBackupConfigs', 'refreshEnteredFlowStep')
     const loader = functionSource('loadStep3Selectable', 'refreshStep3State')
     const bindingRows = functionSource('sourceConfigPolicyRows', 'fileFilterFormView')
     const filterRows = functionSource('sourceConfigFilterRows', 'sourceBoundPolicyRows')
 
-    expect(merge).toContain('hydrateCreatedConfigRepositories(items)')
-    expect(merge).toContain('hydrateCreatedConfigBindings(items)')
+    expect(merge).not.toContain('await ')
+    expect(page).toContain(`@show="loadStep3RowDetails(row.id, 'binding')"`)
     expect(page).toContain('getBackupPolicy(id, signal ? { signal } : undefined)')
     expect(page).toContain('getFileFilterRule(id, signal ? { signal } : undefined)')
-    expect(loader).toContain('if (options.syncExpanded === false) mergeExpandedBindings(rows)')
-    expect(loader).toContain('ensureBindingDetailsForConfigs(configs, signal)')
+    expect(loader).toContain('mergeExpandedBindings(rows)')
+    expect(loader).not.toContain('ensureBindingDetailsForConfigs')
     expect(bindingRows).toContain('name: policy?.name')
     expect(bindingRows).toContain('detailRows: flowPolicyDetailRows(policy)')
     expect(filterRows).toContain('name: rule?.name')
@@ -366,8 +366,9 @@ describe('backup wizard step 3 More Actions refresh', () => {
     const refresh = functionSource('refreshStep3AfterMoreAction', 'finishCreateAndGoToStep3')
 
     expect(refresh).toContain('pageRequests.nextSignal(scope)')
-    expect(refresh).toContain('refreshPipelineCounts(signal)')
+    expect(refresh).not.toContain('await refreshPipelineCounts(signal)')
     expect(refresh).toContain('await loadStep3SelectableWithPageClamp(signal, {')
+    expect(refresh.indexOf('refreshWizardSummaries(2, true)')).toBeGreaterThan(refresh.indexOf('await loadStep3SelectableWithPageClamp'))
     expect(refresh).not.toContain('refreshBackupConfigs(')
     expect(refresh).toContain('pageRequests.isCurrentSignal(scope, signal)')
     expect(refresh).toContain('syncStep3TableSelection()')
