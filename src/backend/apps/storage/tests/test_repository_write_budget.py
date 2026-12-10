@@ -86,6 +86,64 @@ class RepositoryWriteBudgetTests(TransactionTestCase):
         with self.assertRaises(AppError):
             budgets.reserve(execution.pk, sequence=1, minimum=MiB, control_write=True)
 
+    def test_paused_pool_blocks_new_executions_and_grants_but_allows_settlement(self):
+        execution = self.execution()
+        grant = budgets.reserve(execution.pk, sequence=1, minimum=MiB)
+        with mock.patch.object(budgets, "personal_pool", return_value={"writes_paused": True}):
+            with self.assertRaises(AppError):
+                budgets.open_prepared_execution(self.repository)
+            self.assertEqual(budgets.reserve(execution.pk, sequence=1, minimum=MiB), grant)
+            with self.assertRaises(AppError):
+                budgets.reserve(execution.pk, sequence=2, minimum=MiB, control_write=True)
+            budgets.settle(execution.pk, consumed=MiB, uncertain=False)
+        execution.refresh_from_db()
+        self.assertEqual(execution.state, "closed")
+
+    def test_recovery_allows_only_bounded_finalization_and_cleanup(self):
+        execution = self.execution()
+        execution.node_task_id = uuid4()
+        execution.save(update_fields=["node_task_id"])
+        pool = {"limit_bytes": MiB, "repository_ids": [self.repository.pk], "writes_paused": True,
+                "recovery_paid_end": timezone.now(), "recovery_limit_bytes": 100 * MiB}
+        with mock.patch.object(budgets, "personal_pool", return_value=pool):
+            with self.assertRaises(AppError):
+                budgets.reserve(execution.pk, sequence=1, minimum=MiB)
+            budgets.reserve(execution.pk, sequence=1, minimum=budgets.FINALIZATION_BYTES, control_write=True)
+            with self.assertRaises(AppError):
+                budgets.reserve(execution.pk, sequence=2, minimum=1, control_write=True)
+            with mock.patch.object(budgets, "_preparing_controller_operation_id", return_value=1):
+                maintenance, _ = budgets.open_prepared_execution(self.repository)
+                budgets.reserve(maintenance.pk, sequence=1, minimum=MiB)
+                pool["checkout_hold"] = True
+                with self.assertRaises(AppError):
+                    budgets.open_prepared_execution(self.repository)
+                with self.assertRaises(AppError):
+                    budgets.reserve(maintenance.pk, sequence=2, minimum=1, control_write=True)
+
+    def test_controller_snapshot_cleanup_recovery_is_scoped_and_blocked_during_checkout(self):
+        self.execution(baseline=100 * MiB)
+        sibling = Repository.objects.create(organization_id=self.organization.pk, name="Sibling", repo_type="s3")
+        RepositoryWriteBudget.objects.create(repository=sibling, ready=True, epoch=1)
+        pool = {"limit_bytes": 100 * MiB, "repository_ids": [self.repository.pk, sibling.pk], "writes_paused": True,
+                "recovery_paid_end": timezone.now(), "recovery_limit_bytes": 100 * MiB}
+        with mock.patch.object(budgets, "personal_pool", return_value=pool):
+            with budgets.controller_snapshot_cleanup_budget(self.repository):
+                with self.assertRaises(AppError):
+                    budgets.open_prepared_execution(sibling)
+                cleanup, _ = budgets.open_prepared_execution(self.repository)
+                self.assertTrue(cleanup.recovery_maintenance)
+                with self.assertRaises(AppError):
+                    budgets.reserve(cleanup.pk, sequence=1, minimum=budgets.BATCH_BYTES + 1, control_write=True)
+                budgets.reserve(cleanup.pk, sequence=1, minimum=MiB, control_write=True)
+                pool["checkout_hold"] = True
+                with self.assertRaises(AppError):
+                    budgets.open_prepared_execution(self.repository)
+                with self.assertRaises(AppError):
+                    budgets.reserve(cleanup.pk, sequence=2, minimum=1, control_write=True)
+                pool["checkout_hold"] = False
+            with self.assertRaises(AppError):
+                budgets.open_prepared_execution(self.repository)
+
     def test_settlement_returns_only_unused_bytes_and_cannot_reopen(self):
         execution = self.execution()
         budgets.reserve(execution.pk, sequence=1, minimum=MiB)

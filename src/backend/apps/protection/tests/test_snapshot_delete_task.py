@@ -37,7 +37,9 @@ from apps.protection.services.snapshot_delete_execution import (
 )
 from apps.protection.services.snapshot_usage import acquire_snapshot_usage
 from apps.source.models import SourceResource
+from apps.storage.budget.models import RepositoryWriteBudget
 from apps.storage.repositories.models import Repository
+from apps.storage.services.internal import repository_write_budget
 from apps.storage.services.internal.repository_location import (
     mark_repository_location_owned,
     mark_repository_location_ownership_verified,
@@ -588,11 +590,22 @@ class SnapshotDeleteTaskTests(TestCase):
         self.agent.availability = Node.Availability.OFFLINE
         self.agent.save(update_fields=["availability", "updated_at"])
 
-        result = run_snapshot_delete_task(
-            organization_id=self.org.id,
-            task_uuid=str(task.task_uuid),
-            source_snapshot_id=self.snapshot.id,
-        )
+        RepositoryWriteBudget.objects.create(repository=self.repository, ready=True)
+
+        def delete_with_recovery_budget(repository, **kwargs):
+            execution, _ = repository_write_budget.open_prepared_execution(repository)
+            self.assertTrue(execution.recovery_maintenance)
+            return mock_delete_s3_snapshots.return_value
+
+        mock_delete_s3_snapshots.side_effect = delete_with_recovery_budget
+        with patch.object(repository_write_budget, "personal_pool", return_value={
+            "writes_paused": True, "recovery_limit_bytes": 100 * 1024**2,
+        }):
+            result = run_snapshot_delete_task(
+                organization_id=self.org.id,
+                task_uuid=str(task.task_uuid),
+                source_snapshot_id=self.snapshot.id,
+            )
 
         self.snapshot.refresh_from_db()
         task.refresh_from_db()

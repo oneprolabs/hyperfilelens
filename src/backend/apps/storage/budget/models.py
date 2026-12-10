@@ -52,6 +52,8 @@ class RepositoryWriteExecution(models.Model):
     last_minimum_bytes = models.PositiveBigIntegerField(default=0)
     last_control_write = models.BooleanField(default=False)
     last_granted_bytes = models.PositiveBigIntegerField(default=0)
+    recovery_finalization_bytes = models.PositiveBigIntegerField(default=0, db_default=0)
+    recovery_maintenance = models.BooleanField(default=False, db_default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     closed_at = models.DateTimeField(null=True, blank=True)
 

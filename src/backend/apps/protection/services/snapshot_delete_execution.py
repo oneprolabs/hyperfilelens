@@ -24,6 +24,7 @@ from apps.storage.services.internal.repository_execution_lock import (
     repository_execution_lock,
 )
 from apps.storage.services.internal.repository_access import repository_uses_bound_proxy
+from apps.storage.services.internal.repository_write_budget import controller_snapshot_cleanup_budget
 from apps.task.models import Task
 
 
@@ -214,11 +215,12 @@ def run_snapshot_delete(
             raise ControllerSnapshotDeleteBusy(
                 "Controller snapshot cleanup is busy; the task will continue automatically."
             )
-        result = delete_s3_snapshots(
-            repository,
-            snapshot_ids=kopia_ids,
-            timeout_seconds=3600,
-        )
+        with controller_snapshot_cleanup_budget(repository):
+            result = delete_s3_snapshots(
+                repository,
+                snapshot_ids=kopia_ids,
+                timeout_seconds=3600,
+            )
     failed_count = int(result.get("failed_count") or 0)
     last_error = ""
     if failed_count:
