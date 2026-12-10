@@ -565,6 +565,7 @@
   "history": "订阅账单",
   "noBills": "暂无订单",
   "refreshBilling": "刷新账单",
+  "refreshPaymentStatus": "刷新付款状态",
   "billingRefreshed": "账单已刷新。",
   "billingRefreshFailed": "账单刷新失败，请重试。",
   "noMatchingBills": "没有符合条件的订单",

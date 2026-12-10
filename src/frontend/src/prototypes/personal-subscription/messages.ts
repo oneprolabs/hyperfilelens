@@ -506,6 +506,7 @@ const enCopy = {
   resolve: 'Resolve Payment', renew: 'Renew Subscription',
   history: 'Subscription Billing', noBills: 'No Orders Yet',
   refreshBilling: 'Refresh Billing', billingRefreshed: 'Billing Refreshed.', billingRefreshFailed: 'Could Not Refresh Billing. Try Again.',
+  refreshPaymentStatus: 'Refresh Payment Status',
   noMatchingBills: 'No orders match these filters.', clearBillingFilters: 'Clear Filters',
   billAmountDue: '{price} Due', billAmountPaid: '{price} Paid', billPaymentUnconfirmed: 'Payment Unconfirmed', billNotCharged: 'Not Charged',
   billViewProgress: 'View Progress', billViewDetails: 'View Details', billDoNotPayAgain: 'Do Not Pay Again',
