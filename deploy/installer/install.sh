@@ -57,6 +57,7 @@ SOURCELENS_UPGRADE_STARTED=0
 SOURCELENS_GATE_ADOPTION_SOURCE=""
 UPGRADE_HFL_COMMITTED=0
 UPGRADE_HFL_CUTOVER_ATTEMPTED=0
+UPGRADE_SERIALIZE_BILLING_API=0
 UPGRADE_EXCLUSIVE_REQUIRED=0
 UPGRADE_EXCLUSIVE_MIGRATION_STARTED=0
 UPGRADE_ARTIFACT_SHA256="${HFL_UPGRADE_ARTIFACT_SHA256:-}"
@@ -452,6 +453,10 @@ recover_upgrade_services() {
 		warn "Recovery backup: ${UPGRADE_BACKUP_DIR:-$(read_exclusive_migration_state backup_dir)}"
 		return 1
 	fi
+	if [[ "${UPGRADE_SERIALIZE_BILLING_API}" == "1" && "${UPGRADE_HFL_COMMITTED}" != "1" ]]; then
+		stop_billing_api_pool "${UPGRADE_TARGET_COLOR}" \
+			|| { warn "Candidate API did not stop; refusing to restart the previous billing API."; return 1; }
+	fi
 	set +e
 	if [[ "${UPGRADE_SOURCELENS_WAS_RUNNING}" == "1" ]] && sourcelens_installed; then
 		if [[ "${SOURCELENS_UPGRADE_STARTED}" == "1" ]]; then
@@ -471,12 +476,10 @@ recover_upgrade_services() {
 	if [[ "${UPGRADE_HFL_WAS_RUNNING}" == "1" && -f "${ROOT}/.env" ]]; then
 		configure_sl_queue_monitor
 		local recovery_color
-		if [[ "${UPGRADE_EXCLUSIVE_REQUIRED}" == "1" \
+		if [[ ( "${UPGRADE_EXCLUSIVE_REQUIRED}" == "1" || "${UPGRADE_SERIALIZE_BILLING_API}" == "1" ) \
 			&& "${UPGRADE_HFL_COMMITTED}" != "1" \
 			&& "${UPGRADE_PREVIOUS_COLOR}" == legacy \
 			&& -n "${UPGRADE_LEGACY_API_CID}" ]]; then
-			# The old singleton was deliberately stopped before migration.
-			# This branch is reachable only before the irreversible fence.
 			docker start "${UPGRADE_LEGACY_API_CID}" >/dev/null || recovered=0
 		fi
 		if [[ "${UPGRADE_HFL_COMMITTED}" == "1" ]]; then
@@ -512,7 +515,7 @@ recover_upgrade_services() {
 			[[ $? -eq 0 ]] || recovered=0
 			if [[ "${UPGRADE_HFL_COMMITTED}" == "1" ]]; then
 				if wait_for_services_health "${HFL_HEALTH_TIMEOUT_SECONDS:-600}" postgres redis; then
-					compose_in_root up -d --no-deps --no-build --pull never worker scheduler
+					start_committed_upgrade_background
 					[[ $? -eq 0 ]] || recovered=0
 				else
 					recovered=0
@@ -1084,6 +1087,32 @@ if not re.fullmatch(
 PY
 }
 
+bind_upgrade_sourcelens_options() {
+	local requested="$1 $2 $3" status=$4 recorded
+	local options_file="${UPGRADE_TRANSACTION_DIR}/sourcelens-options"
+	if [[ -e "${options_file}" || -L "${options_file}" ]]; then
+		[[ -f "${options_file}" && ! -L "${options_file}" ]] || die "The SourceLens upgrade options record is invalid."
+		recorded="$(cat -- "${options_file}")" || return 1
+		[[ "${recorded}" == "${requested}" ]] \
+			|| die "SourceLens options differ from the original upgrade. Retry with the original options; use a separate operation to change SourceLens."
+	elif [[ "${status}" == "complete" ]]; then
+		[[ "${requested}" == "-1 0 0" ]] \
+			|| die "This completed upgrade did not record SourceLens options. Use a separate operation to change SourceLens."
+	elif [[ -e "${UPGRADE_TRANSACTION_DIR}/hfl-committed" ]]; then
+		die "The committed upgrade did not record SourceLens options. Verify the original SourceLens operation before continuing recovery."
+	else
+		(umask 077; printf '%s\n' "${requested}" >"${options_file}.tmp") && mv -f -- "${options_file}.tmp" "${options_file}"
+	fi
+}
+
+preflight_and_bind_upgrade_sourcelens_options() {
+	local mode=$1 remove=$2 purge=$3 status=$4
+	if [[ "${remove}" -eq 1 ]]; then
+		preflight_upgrade_sourcelens_removal "${purge}" || die "SourceLens removal preflight failed."
+	fi
+	bind_upgrade_sourcelens_options "${mode}" "${remove}" "${purge}" "${status}"
+}
+
 read_upgrade_transaction_value() {
 	local key=$1 state="${UPGRADE_TRANSACTION_DIR}/state"
 	[[ -f "${state}" ]] || return 0
@@ -1461,9 +1490,9 @@ EOF
 write_active_color() {
 	local color=$1 state_dir="$(blue_green_state_dir)" temporary
 	case "${color}" in blue | green) ;; *) die "invalid active color: ${color}" ;; esac
-	mkdir -p "${state_dir}"
+	mkdir -p "${state_dir}" || return 1
 	temporary="${state_dir}/active-color.tmp.$$"
-	printf '%s\n' "${color}" > "${temporary}"
+	printf '%s\n' "${color}" > "${temporary}" || return 1
 	mv "${temporary}" "$(active_color_file)"
 }
 
@@ -1820,6 +1849,59 @@ drain_api_color() {
 	fi
 }
 
+billing_api_pool_ids() {
+	if [[ "$1" == legacy ]]; then
+		printf '%s\n' "${UPGRADE_LEGACY_API_CID}"
+	else
+		compose_in_root ps -a -q "api-$1"
+	fi
+}
+
+billing_api_configured() {
+	[[ "$(read_env_value HFL_PERSONAL_BILLING_ENABLED)" == 1 \
+		|| "$(read_env_value HFL_PERSONAL_BILLING_ORDER_ONLY)" == 1 ]]
+}
+
+record_previous_billing_api_mode() {
+	local ids cid flags
+	if billing_api_configured; then
+		UPGRADE_SERIALIZE_BILLING_API=1
+		return 0
+	fi
+	ids="$(billing_api_pool_ids "$1")" || return 1
+	for cid in ${ids}; do
+		flags="$(docker inspect --format '{{range .Config.Env}}{{if or (eq . "HFL_PERSONAL_BILLING_ENABLED=1") (eq . "HFL_PERSONAL_BILLING_ORDER_ONLY=1")}}1{{end}}{{end}}' "${cid}")" || return 1
+		if [[ -n "${flags}" ]]; then
+			UPGRADE_SERIALIZE_BILLING_API=1
+			return 0
+		fi
+	done
+}
+
+stop_billing_api_pool() {
+	local color=$1 ids cid state
+	ids="$(billing_api_pool_ids "${color}")" || return 1
+	drain_api_color "${color}"
+	for cid in ${ids}; do
+		state="$(docker inspect --format '{{.State.Status}}' "${cid}")" || return 1
+		case "${state}" in
+		created | exited) continue ;;
+		esac
+		docker stop --time 100 "${cid}" >/dev/null || return 1
+		state="$(docker inspect --format '{{.State.Status}}' "${cid}")" || return 1
+		[[ "${state}" == exited ]] || return 1
+	done
+}
+
+start_upgrade_candidate_api_web() {
+	local previous=$1 target=$2
+	if [[ "${UPGRADE_SERIALIZE_BILLING_API}" == "1" && "${UPGRADE_EXCLUSIVE_REQUIRED}" != "1" ]]; then
+		log "Pausing API traffic to switch payment handling between releases"
+		stop_billing_api_pool "${previous}" || return 1
+	fi
+	compose_color "${target}" up -d --no-deps --no-build --pull never "api-${target}" "web-${target}"
+}
+
 remove_retired_color() {
 	local color=$1
 	if [[ "${color}" == "legacy" ]]; then
@@ -1860,18 +1942,22 @@ cutover_hfl_color() {
 	if ! reload_stable_nginx || ! wait_for_public_endpoints; then
 		if exclusive_migration_started; then
 			warn "${target} cutover health failed after exclusive migration; old API traffic cannot be restored."
+		elif [[ "${UPGRADE_SERIALIZE_BILLING_API}" == "1" ]]; then
+			warn "${target} cutover health failed; recovery must stop the candidate before restarting the previous billing API."
 		else
 			warn "${target} cutover health failed; restoring the previous API route"
 			restore_previous_hfl_color "${previous}" "${target}" || true
 		fi
 		return 1
 	fi
-	if [[ "${UPGRADE_EXCLUSIVE_REQUIRED}" != "1" ]]; then
+	if [[ "${UPGRADE_EXCLUSIVE_REQUIRED}" != "1" && "${UPGRADE_SERIALIZE_BILLING_API}" != "1" ]]; then
 		drain_api_color "${previous}"
 	fi
 	if ! wait_for_active_task_reattach "${target}"; then
 		if exclusive_migration_started; then
 			warn "Active task Agents did not reattach after exclusive migration; retained-state recovery is required."
+		elif [[ "${UPGRADE_SERIALIZE_BILLING_API}" == "1" ]]; then
+			warn "Active task Agents did not reattach; recovery must stop the candidate before restarting the previous billing API."
 		else
 			warn "Active task Agents did not reattach; rolling traffic back"
 			restore_previous_hfl_color "${previous}" "${target}" || true
@@ -1883,11 +1969,45 @@ cutover_hfl_color() {
 	local http_drain_seconds="${HFL_HTTP_DRAIN_SECONDS:-30}"
 	[[ "${http_drain_seconds}" =~ ^[0-9]+$ ]] \
 		|| die "HFL_HTTP_DRAIN_SECONDS must be a non-negative integer"
-	if [[ "${http_drain_seconds}" -gt 0 ]]; then
+	if [[ "${UPGRADE_SERIALIZE_BILLING_API}" != "1" && "${http_drain_seconds}" -gt 0 ]]; then
 		log "Draining existing HTTP/SSE connections for ${http_drain_seconds}s"
 		sleep "${http_drain_seconds}"
 	fi
-	ok "Stable entry switched to ${target}; cutover remains uncommitted through the final HFL gate"
+	ok "Stable entry switched to ${target}; previous background services are still retained"
+}
+
+commit_upgrade_hfl_cutover() {
+	local previous=$1 target=$2 version=$3
+	if [[ "${UPGRADE_TRANSACTION_INITIALIZED}" == "1" ]]; then
+		local checkpoint="${UPGRADE_TRANSACTION_DIR}/hfl-committed"
+		(umask 077; printf '%s %s\n' "${previous}" "${target}" >"${checkpoint}.tmp") || return 1
+		mv -f -- "${checkpoint}.tmp" "${checkpoint}" || return 1
+	fi
+	UPGRADE_HFL_COMMITTED=1
+	write_active_color "${target}" || return 1
+	if [[ "${UPGRADE_EXCLUSIVE_REQUIRED}" == "1" ]]; then
+		clear_exclusive_migration_state || return 1
+	fi
+	record_deployment_phase committed "${previous}" "${target}" "${version}" || return 1
+	remove_retired_color "${previous}"
+}
+
+load_committed_upgrade_cutover() {
+	local checkpoint="${UPGRADE_TRANSACTION_DIR}/hfl-committed" previous target extra
+	[[ -e "${checkpoint}" || -L "${checkpoint}" ]] || return 1
+	[[ -f "${checkpoint}" && ! -L "${checkpoint}" ]] \
+		&& read -r previous target extra <"${checkpoint}" \
+		&& [[ "${previous}" =~ ^(legacy|blue|green)$ && "${target}" =~ ^(blue|green)$ \
+			&& "${previous}" != "${target}" && -z "${extra}" ]] \
+		|| die "The committed API cutover checkpoint is invalid."
+	UPGRADE_PREVIOUS_COLOR="${previous}"
+	UPGRADE_TARGET_COLOR="${target}"
+	UPGRADE_HFL_COMMITTED=1
+}
+
+start_committed_upgrade_background() {
+	[[ "${UPGRADE_HFL_COMMITTED}" == "1" ]] || return 1
+	compose_in_root up -d --no-deps --no-build --pull never worker scheduler
 }
 
 wait_for_active_task_reattach() {
@@ -1923,7 +2043,9 @@ restore_previous_hfl_color() {
 		# Some Agents may already own long-running work through the candidate
 		# Daphne pool. Close those sessions only after the previous route is live,
 		# then prove they reattached away from every candidate instance.
-		drain_api_color "${target}"
+		if [[ "${UPGRADE_SERIALIZE_BILLING_API}" != "1" ]]; then
+			drain_api_color "${target}"
+		fi
 		wait_for_active_task_reattach "${previous}" || return 1
 	fi
 	if [[ "${previous}" == "legacy" ]]; then
@@ -4088,10 +4210,7 @@ apply_upgrade_files() {
 		safe_rm_dir "${ROOT}/src"
 		log "Removed legacy host source tree; application code now ships only in images"
 	fi
-	if [[ "${remove_sourcelens}" -eq 1 && -d "${ROOT}/sourcelens" ]]; then
-		safe_assert_path_under_dir "${ROOT}/sourcelens" "${ROOT}" "SourceLens runtime path"
-		safe_rm_dir "${ROOT}/sourcelens"
-	elif [[ "${sync_sourcelens}" -eq 1 && -d "${from_root}/sourcelens" ]]; then
+	if [[ "${remove_sourcelens}" -eq 0 && "${sync_sourcelens}" -eq 1 && -d "${from_root}/sourcelens" ]]; then
 		# SourceLens application files are replaceable, while these two root
 		# bindings point at installation-owned persistent configuration/data.
 		# Protect them from --delete so the still-running legacy proxy remains
@@ -5050,8 +5169,8 @@ uninstall_bundled_sourcelens() {
 	else
 		warn "SourceLens runtime configuration is missing; removing containers by verified installation ownership"
 	fi
-	remove_owned_installation_containers "SourceLens" hyperfilelens-sourcelens sourcelens
-	remove_empty_owned_compose_networks hyperfilelens-sourcelens sourcelens
+	remove_owned_installation_containers "SourceLens" hyperfilelens-sourcelens sourcelens || return 1
+	remove_empty_owned_compose_networks hyperfilelens-sourcelens sourcelens || return 1
 	if [[ "${purge_data}" -eq 1 ]]; then
 		purge_sourcelens_data_dir || return 1
 	fi
@@ -5406,10 +5525,27 @@ sourcelens_bundle_changed() {
 	return 0
 }
 
-should_remove_sourcelens() {
-	local flag=$1
-	[[ "${flag}" -eq 1 ]] || return 1
-	sourcelens_installed
+preflight_upgrade_sourcelens_removal() {
+	local purge_data=$1 runtime_dir="${ROOT}/sourcelens"
+	safe_assert_path_under_dir "${runtime_dir}" "${ROOT}" "SourceLens runtime path" || return 1
+	if [[ "${purge_data}" -eq 0 && -d "${runtime_dir}/data" && ! -L "${runtime_dir}/data" ]]; then
+		warn "SourceLens data is inside the runtime directory. Move it to a safe location before retrying removal: ${runtime_dir}/data"
+		return 1
+	fi
+}
+
+remove_upgrade_sourcelens_runtime() {
+	local purge_data=$1 runtime_dir="${ROOT}/sourcelens"
+	preflight_upgrade_sourcelens_removal "${purge_data}" || return 1
+	uninstall_bundled_sourcelens 0 || return 1
+	remove_sourcelens_images || return 1
+	if [[ "${purge_data}" -eq 1 ]]; then
+		purge_sourcelens_data_dir || return 1
+	fi
+	if [[ -d "${runtime_dir}" ]]; then
+		safe_rm_dir "${runtime_dir}"
+	fi
+	log "SourceLens application runtime removed from this host"
 }
 
 configure_sl_queue_monitor() {
@@ -7962,16 +8098,34 @@ cmd_upgrade() {
 	initialize_upgrade_transaction "${artifact_sha}" "${new_version}"
 	resume_exclusive_migration_state
 	transaction_status="$(read_upgrade_transaction_value status)"
+	UPGRADE_TRANSACTION_INITIALIZED=0
 	if [[ "${transaction_status}" == "complete" && "${new_version}" == "${cur_version}" ]] \
 		&& cmp -s "${src_root}/MANIFEST.json" "${ROOT}/MANIFEST.json" \
 		&& [[ ! -e "$(exclusive_migration_state_file)" ]]; then
+		bind_upgrade_sourcelens_options "${sourcelens_mode}" "${remove_sourcelens}" "${purge_sourcelens_data}" "${transaction_status}" \
+			|| die "Could not validate SourceLens upgrade options."
 		ok "Upgrade transaction ${artifact_sha:0:12} is already complete"
 		cleanup_upgrade_tmp
 		trap finish_session EXIT
 		return 0
 	fi
+	if [[ "${transaction_status}" != "complete" ]]; then
+		UPGRADE_TRANSACTION_INITIALIZED=1
+	fi
+	if load_committed_upgrade_cutover; then
+		bind_upgrade_sourcelens_options "${sourcelens_mode}" "${remove_sourcelens}" "${purge_sourcelens_data}" "${transaction_status}" \
+			|| die "Could not validate SourceLens upgrade options."
+		cmp -s "${src_root}/MANIFEST.json" "${ROOT}/MANIFEST.json" \
+			|| die "The committed API checkpoint does not match the installed package."
+		UPGRADE_BACKUP_DIR="$(reusable_upgrade_backup)" \
+			|| die "The committed upgrade backup could not be verified."
+	else
+		preflight_and_bind_upgrade_sourcelens_options "${sourcelens_mode}" "${remove_sourcelens}" "${purge_sourcelens_data}" "${transaction_status}" \
+			|| die "Could not record SourceLens upgrade options."
+	fi
+	UPGRADE_TRANSACTION_INITIALIZED=1
 
-	if [[ "${new_version}" == "${cur_version}" ]]; then
+	if [[ "${new_version}" == "${cur_version}" && "${UPGRADE_HFL_COMMITTED}" != "1" ]]; then
 		confirm_same_version_upgrade "${cur_version}"
 	elif [[ "${new_channel}" == "release" && "${cur_channel}" == "release" ]] \
 		&& version_lt "${new_version}" "${cur_version}"; then
@@ -7999,6 +8153,29 @@ cmd_upgrade() {
 	# host recoverable when an older failed upgrade already removed the links.
 	repair_sourcelens_runtime_bindings
 	preflight_redis_recovery
+	if [[ "${UPGRADE_HFL_COMMITTED}" == "1" ]]; then
+		target_color="${UPGRADE_TARGET_COLOR}"
+		UPGRADE_HFL_WAS_RUNNING=1
+		UPGRADE_RECOVERY_ARMED=1
+		if sourcelens_installed && sourcelens_compose ps -q 2>/dev/null | grep -q .; then
+			UPGRADE_SOURCELENS_WAS_RUNNING=1
+		fi
+		if [[ "${upgrade_sourcelens}" -eq 1 ]]; then
+			preflight_sourcelens_bundle "${src_root}"
+			SOURCELENS_GATE_ADOPTION_SOURCE="${src_root}/sourcelens"
+		fi
+		log "Resuming committed API pool ${target_color} without switching colors or rerunning migrations"
+		compose_in_root start postgres redis
+		wait_for_services_health "${HFL_HEALTH_TIMEOUT_SECONDS:-600}" postgres redis \
+			|| die "Shared services are not ready to resume the committed upgrade."
+		compose_color "${target_color}" start "api-${target_color}" "web-${target_color}"
+		wait_for_color_health "${target_color}" || die "The committed API pool did not become ready."
+		render_active_upstreams "${target_color}"
+		ensure_stable_nginx_container && reload_stable_nginx && wait_for_public_endpoints \
+			|| die "Could not restore the committed API route."
+		commit_upgrade_hfl_cutover "${UPGRADE_PREVIOUS_COLOR}" "${target_color}" "${new_version}" \
+			|| die "Could not restore the committed API cutover state."
+	else
 	record_upgrade_transaction_phase preflight_complete
 
 	print_section "[2/8] Backing up current configuration and data"
@@ -8078,6 +8255,8 @@ cmd_upgrade() {
 	fi
 	UPGRADE_TARGET_COLOR="${target_color}"
 	UPGRADE_TARGET_VERSION="${new_version}"
+	record_previous_billing_api_mode "${UPGRADE_PREVIOUS_COLOR}" \
+		|| die "Could not determine the previous API billing mode."
 	if [[ "${UPGRADE_EXCLUSIVE_REQUIRED}" != "1" ]] && platform_ownership_migration_pending; then
 		UPGRADE_EXCLUSIVE_REQUIRED=1
 	fi
@@ -8091,17 +8270,18 @@ cmd_upgrade() {
 	log "Blue/green plan: ${UPGRADE_PREVIOUS_COLOR} -> ${target_color}"
 	record_deployment_phase prepared "${UPGRADE_PREVIOUS_COLOR}" "${target_color}" "${new_version}"
 	UPGRADE_RECOVERY_ARMED=1
-	compose_in_root stop scheduler || true
+	compose_in_root stop scheduler \
+		|| die "old scheduler did not stop; refusing to apply task-state migrations"
 	# Let the old worker finish or return late-acknowledged work before migrations
 	# change task state contracts. This prevents old code from advancing a
 	# deferred source deregistration while the new release ends that behavior.
 	compose_in_root stop --timeout 600 worker \
 		|| die "old worker did not stop; refusing to apply task-state migrations"
-	if ! running_worker_ids="$(compose_in_root ps --status running -q worker 2>/dev/null)"; then
-		die "could not verify old worker state; refusing to apply task-state migrations"
+	if ! running_worker_ids="$(compose_in_root ps --status running -q worker scheduler 2>/dev/null)"; then
+		die "could not verify old background service state; refusing to apply task-state migrations"
 	fi
 	[[ -z "${running_worker_ids}" ]] \
-		|| die "old worker is still running; refusing to apply task-state migrations"
+		|| die "old worker or scheduler is still running; refusing to apply task-state migrations"
 	if [[ "${UPGRADE_EXCLUSIVE_REQUIRED}" == "1" ]]; then
 		stop_exclusive_application_writers \
 			|| die "Application writers did not stop; refusing the exclusive migration."
@@ -8134,6 +8314,9 @@ cmd_upgrade() {
 		configure_lens_bridge_env
 	fi
 	apply_runtime_configuration
+	if billing_api_configured; then
+		UPGRADE_SERIALIZE_BILLING_API=1
+	fi
 	validate_tls_pair "${ROOT}/deploy/nginx/certs"
 	if [[ "${remove_sourcelens}" -eq 1 ]]; then
 		configure_sl_queue_monitor --remove
@@ -8167,8 +8350,8 @@ cmd_upgrade() {
 	if online_console_enabled; then
 		online_console_line "  [....] Starting application services and switching traffic"
 	fi
-	compose_color "${target_color}" up -d --no-deps --no-build --pull never \
-		"api-${target_color}" "web-${target_color}"
+	start_upgrade_candidate_api_web "${UPGRADE_PREVIOUS_COLOR}" "${target_color}" \
+		|| die "Could not start the candidate safely; check API shutdown and candidate startup logs."
 	assert_upgrade_shared_services_unchanged "${shared_services_before_cutover}"
 	wait_for_color_health "${target_color}" \
 		|| die "inactive ${target_color} API/Web pool failed its readiness gate"
@@ -8179,34 +8362,27 @@ cmd_upgrade() {
 	assert_upgrade_shared_services_unchanged "${shared_services_before_cutover}"
 	record_deployment_phase switched "${UPGRADE_PREVIOUS_COLOR}" "${target_color}" "${new_version}"
 	record_upgrade_transaction_phase hfl_switched
-	# The active API/Web pool is now authoritative; start singleton consumers
-	# from the target release and recover any returned in-flight work.
-	compose_in_root up -d --no-deps --no-build --pull never worker scheduler
-	assert_upgrade_shared_services_unchanged "${shared_services_before_cutover}"
+	commit_upgrade_hfl_cutover "${UPGRADE_PREVIOUS_COLOR}" "${target_color}" "${new_version}" \
+		|| die "Could not finalize the API cutover; inspect the upgrade recovery log."
+	fi
+	start_committed_upgrade_background \
+		|| die "API cutover is committed, but target background startup failed; recovery will retry the target release."
+	if [[ -n "${shared_services_before_cutover:-}" ]]; then
+		assert_upgrade_shared_services_unchanged "${shared_services_before_cutover}"
+	fi
 	wait_for_services_health "${HFL_HEALTH_TIMEOUT_SECONDS:-600}" \
 		postgres redis worker scheduler "api-${target_color}" "web-${target_color}" nginx \
 		&& wait_for_public_endpoints \
-		|| die "HyperFileLens failed its post-upgrade health gate"
-	write_active_color "${target_color}"
-	UPGRADE_HFL_COMMITTED=1
-	if [[ "${UPGRADE_EXCLUSIVE_REQUIRED}" == "1" ]]; then
-		clear_exclusive_migration_state
-	fi
-	record_deployment_phase committed "${UPGRADE_PREVIOUS_COLOR}" "${target_color}" "${new_version}"
-	remove_retired_color "${UPGRADE_PREVIOUS_COLOR}"
+		|| die "HyperFileLens failed its post-upgrade health gate; recovery will keep the committed API and retry target services."
 	if online_console_enabled; then
 		online_console_line "  [ OK ] Application services are ready"
 	fi
 
 	# SourceLens is a separate lifecycle. An unchanged bundle is never touched;
 	# when it changes, upgrade it only after HFL traffic has safely switched.
-	if should_remove_sourcelens "${remove_sourcelens}"; then
-		stop_bundled_sourcelens
-		remove_sourcelens_images
-		if [[ "${purge_sourcelens_data}" -eq 1 ]]; then
-			purge_sourcelens_data_dir
-		fi
-		log "SourceLens application runtime removed from this host"
+	if [[ "${remove_sourcelens}" -eq 1 ]]; then
+		remove_upgrade_sourcelens_runtime "${purge_sourcelens_data}" \
+			|| die "Could not remove the bundled SourceLens runtime. Retry the same upgrade to finish cleanup."
 	elif [[ "${upgrade_sourcelens}" -eq 1 ]]; then
 		begin_sourcelens_maintenance_gate
 		stop_bundled_sourcelens
