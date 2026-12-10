@@ -108,6 +108,8 @@ const enCopy = {
   hflInventoryUnavailable: 'Other usage is temporarily unavailable. Refresh to try again.',
   hflGatewayUsagePartial: 'Only confirmed usage is shown. Total usage and remaining capacity are not yet known.',
   hflGatewayUsageUnknown: 'Gateway usage is temporarily unavailable.',
+  hflRenewalUpcoming: 'Your subscription is set to renew automatically on {date}.',
+  hflExpiryUpcoming: 'Your paid access ends on {date}. You can renew manually after it ends.',
   hflQuotaFull: 'You have reached this limit.',
   hflQuotaNear: 'You are nearing this limit.',
   hflOrderCopied: 'Order number copied',
