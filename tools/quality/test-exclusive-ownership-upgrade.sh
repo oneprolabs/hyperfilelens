@@ -220,8 +220,11 @@ migration_running=0
 body="$(declare -f cmd_upgrade)"
 stop_line="$(grep -nF 'stop_exclusive_application_writers' <<<"${body}" | cut -d: -f1)"
 migration_line="$(grep -nF 'run_upgrade_database_migration' <<<"${body}" | cut -d: -f1)"
-candidate_line="$(grep -nF 'wait_for_color_health' <<<"${body}" | cut -d: -f1)"
-commit_line="$(grep -nF 'UPGRADE_HFL_COMMITTED=1' <<<"${body}" | cut -d: -f1)"
-clear_line="$(grep -nF 'clear_exclusive_migration_state' <<<"${body}" | cut -d: -f1)"
-((stop_line < migration_line && migration_line < candidate_line && commit_line < clear_line))
+candidate_line="$(rg -nF 'inactive ${target_color} API/Web pool failed' <<<"${body}" | cut -d: -f1)"
+commit_call="$(rg -nF 'Could not finalize the API cutover' <<<"${body}" | cut -d: -f1)"
+background_call="$(grep -nF 'start_committed_upgrade_background' <<<"${body}" | cut -d: -f1)"
+commit_body="$(declare -f commit_upgrade_hfl_cutover)"
+commit_line="$(grep -nF 'UPGRADE_HFL_COMMITTED=1' <<<"${commit_body}" | cut -d: -f1)"
+clear_line="$(grep -nF 'clear_exclusive_migration_state' <<<"${commit_body}" | cut -d: -f1)"
+((stop_line < migration_line && migration_line < candidate_line && candidate_line < commit_call && commit_call < background_call && commit_line < clear_line))
 printf 'Exclusive platform ownership upgrade safety checks passed.\n'
