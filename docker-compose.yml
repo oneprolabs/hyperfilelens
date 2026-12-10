@@ -255,6 +255,7 @@ services:
         condition: service_healthy
     volumes:
       - ${WORKTREE_DIR:-.}/src/frontend:/opt/hyperfilelens/frontend
+      - ${WORKTREE_DIR:-.}/language-packs/packs/zh-hans/frontend/personal-subscription.json:/opt/language-packs/packs/zh-hans/frontend/personal-subscription.json:ro
       - frontend-node-modules:/opt/hyperfilelens/frontend/node_modules
       - ./build/website/public:/usr/share/nginx/website:ro
     healthcheck:
