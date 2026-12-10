@@ -3,36 +3,43 @@ import { computed, onMounted, ref, watch, nextTick } from 'vue'
 import TopNav from './TopNav.vue'
 import ImpersonationBanner from '../../components/ImpersonationBanner.vue'
 import { isImpersonating } from '../../lib/impersonation'
-import { RouterView, useRoute, useRouter, type RouteLocationNormalizedLoaded } from 'vue-router'
+import { RouterView, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { LANG_STORAGE_KEY } from '../../i18n'
 import { useTheme } from '../../composables/useTheme'
 import { applyConsoleThemeVars } from './applyConsoleThemeVars'
+import { personalOverviewSection, shellViewKey } from './shellViewKey'
 import { platformOpsEntryUrl, fetchDeployProfile } from '../../composables/useDeployProfile'
-import { currentUser } from '../../composables/useAuth'
+import { canAccessPersonalBilling, currentUser } from '../../composables/useAuth'
+import { personalRecoveryBanner } from '@ext/platform/personal-billing/contribution'
 import Sidebar from '../../components/Sidebar.vue'
 import type { MenuItem } from '../../components/ModulePage.vue'
 import { useInsightSideNav } from '../../composables/useInsightSideNav'
 import { useNodeSideNav } from '../../composables/useNodeSideNav'
 import { useOpsMenus } from '../../composables/useOpsMenus'
 import { useAgentIntegrationMenus } from '../../composables/useAgentIntegrationMenus'
-import { agentIntegrationPath, integrationAuditPath } from '../../lib/agentIntegrationNavigation'
+import { agentIntegrationPath } from '../../lib/agentIntegrationNavigation'
 import { useProtectionSideNav } from '../../composables/useProtectionSideNav'
 import MobileNavigationDrawer from '../../components/MobileNavigationDrawer.vue'
 import { useAppPrimaryNav } from '../../composables/useAppPrimaryNav'
 import { provideShellSidebar } from '../../composables/useShellSidebar'
+import BillingPageSkeleton from '../../prototypes/personal-subscription/BillingPageSkeleton.vue'
 
 const { locale, t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 
-function checkoutViewKey(matchedRoute: RouteLocationNormalizedLoaded) {
-  const query = { ...matchedRoute.query }
-  delete query.cycle
-  return router.resolve({ path: matchedRoute.path, query, hash: matchedRoute.hash }).fullPath
-}
 const { theme } = useTheme()
 const impersonationBannerHeight = ref(isImpersonating() ? 40 : 0)
+const recoveryBannerHeight = ref(0)
+const recoveryBannerScope = computed(() => {
+  const section = route.params.section
+  if (!personalRecoveryBanner || !canAccessPersonalBilling() || route.meta.layout === 'fullscreen'
+      || (route.meta.personalBilling && (section === 'checkout' || section === 'payment'))) return null
+  return JSON.stringify([currentUser.value?.id, currentUser.value?.access_profile?.org_key])
+})
+watch(recoveryBannerScope, () => { recoveryBannerHeight.value = 0 }, { flush: 'sync' })
+const shellBannerHeight = computed(() => `${impersonationBannerHeight.value + recoveryBannerHeight.value}px`)
 const fallbackSidebarElement = ref<HTMLElement | null>(null)
 const impersonationSidebarInset = provideShellSidebar(isImpersonating, fallbackSidebarElement)
 const supportOrgKey = ref<string | null>(null)
@@ -102,6 +109,7 @@ const fallbackIsHostMonitor = computed(() => route.path === '/ops/host-monitor')
 const fallbackIsCopilot = computed(() => route.path === '/insight/copilot')
 const fallbackIsAccountProfile = computed(() => route.path === '/account/profile')
 const fallbackIsNodeSubscription = computed(() => route.path === '/node/subscription')
+const fallbackPersonalSection = computed(() => personalOverviewSection(route))
 const fallbackIsFullscreen = computed(() => route.meta.layout === 'fullscreen')
 const fallbackHasSidebar = computed(() => !fallbackIsFullscreen.value && fallbackMenuItems.value.length > 0)
 
@@ -184,7 +192,7 @@ watch(
     class="min-h-screen"
     :class="{ 'hfl-shell--impersonating': isImpersonating() }"
     :data-theme-version="themeVersion"
-    :style="{ backgroundColor: 'var(--content-bg)', '--hfl-original-header-height': 'var(--app-header-height)', '--impersonation-banner-height': `${impersonationBannerHeight}px`, '--topnav-height': 'calc(var(--app-header-height) + var(--impersonation-banner-height))' }"
+    :style="{ backgroundColor: 'var(--content-bg)', '--hfl-original-header-height': 'var(--app-header-height)', '--impersonation-banner-height': `${impersonationBannerHeight}px`, '--shell-banner-height': shellBannerHeight, '--topnav-height': 'calc(var(--app-header-height) + var(--shell-banner-height))' }"
   >
     <div
       class="hfl-shell-header"
@@ -202,6 +210,12 @@ watch(
         :class="{ 'impersonation-banner--content': impersonationSidebarInset > 0 }"
         :style="{ marginLeft: `${impersonationSidebarInset}px` }"
         @height="impersonationBannerHeight = $event"
+      />
+      <component
+        :is="personalRecoveryBanner"
+        v-if="recoveryBannerScope && personalRecoveryBanner"
+        :key="recoveryBannerScope"
+        @height="recoveryBannerHeight = $event"
       />
     </div>
     <MobileNavigationDrawer
@@ -228,24 +242,11 @@ watch(
     </div>
     <main
       class="content-wrapper"
-      :style="{ '--app-header-height': 'calc(var(--hfl-original-header-height) + var(--impersonation-banner-height))' }"
+      :style="{ '--app-header-height': 'calc(var(--hfl-original-header-height) + var(--shell-banner-height))' }"
     >
       <RouterView v-slot="{ Component, route: matchedRoute }">
         <Suspense
-          :key="
-            matchedRoute.path === '/protection/backups'
-              || matchedRoute.path === '/protection/backup-sources'
-              || matchedRoute.path === '/node/repositories'
-              || matchedRoute.path === '/node/managed-storage'
-              || matchedRoute.path === '/ops/tasks'
-              || matchedRoute.path === integrationAuditPath
-              || matchedRoute.name === 'protection-backup-data-browser'
-              || (matchedRoute.meta.personalBilling === true && (matchedRoute.params.section === 'billing' || matchedRoute.params.section === 'history'))
-              ? matchedRoute.path
-              : matchedRoute.meta.personalBilling === true && matchedRoute.params.section === 'checkout'
-                ? checkoutViewKey(matchedRoute)
-                : matchedRoute.fullPath
-          "
+          :key="shellViewKey(matchedRoute, router)"
           timeout="0"
         >
           <component :is="Component" />
@@ -271,9 +272,10 @@ watch(
                   @toggle="toggleFallbackSidebar"
                 />
               </div>
-              <section class="app-main-route-fallback__content">
+              <section class="app-main-route-fallback__content" :class="{ 'app-main-route-fallback__content--personal': fallbackPersonalSection }">
+                <BillingPageSkeleton v-if="fallbackPersonalSection" :section="fallbackPersonalSection" :locale="locale" />
                 <div
-                  v-if="fallbackIsFullscreen"
+                  v-else-if="fallbackIsFullscreen"
                   class="app-route-skeleton app-route-generic-skeleton"
                   aria-hidden="true"
                 >
@@ -1687,6 +1689,18 @@ watch(
   .app-main-route-fallback__content {
     padding: 12px;
   }
+}
+
+.app-main-route-fallback__content--personal {
+  padding: var(--page-gutter);
+}
+
+@media (max-width: 1023.98px) {
+  .app-main-route-fallback__content--personal { padding: 12px; }
+}
+
+@media (max-width: 479.98px) {
+  .app-main-route-fallback__content--personal { padding: 8px; }
 }
 
 @media (min-width: 768px) and (max-width: 1023.98px) {

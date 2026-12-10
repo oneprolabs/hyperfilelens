@@ -53,9 +53,10 @@ const productIdentity = computed(() => {
   const productName = productVersion.value
     ? `HyperFileLens v${productVersion.value}`
     : 'HyperFileLens'
-  const details = productVersion.value
-    ? [editionLabel.value]
-    : [t('account.developmentBuild'), editionLabel.value]
+  const details = productVersion.value ? [] : [t('account.developmentBuild')]
+  if (props.platform || user.value?.access_profile?.organization_mode !== 'personal') {
+    details.push(editionLabel.value)
+  }
   return [productName, ...details].join(
     ` ${t('common.dotSeparator')} `,
   )

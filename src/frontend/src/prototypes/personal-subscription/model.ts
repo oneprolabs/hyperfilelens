@@ -113,6 +113,12 @@ const billingRecordDisplay = {
 } as const satisfies Record<OrderStatus, { amount: string; action: string; tone: 'warning' | 'info' | 'success' | 'danger' | 'neutral' }>
 
 export const billingRecordFor = (status: OrderStatus) => billingRecordDisplay[status]
+export function orderStatusLabelKey(status: OrderStatus) {
+  if (status === 'processing') return 'orderPaymentConfirming'
+  if (status === 'failed') return 'orderPaymentFailed'
+  if (status === 'activationIssue') return 'hflOrderActivationNeedsAttention'
+  return status
+}
 export function isFailedRenewalForSubscription(subscription: Subscription | null, order?: Order): boolean {
   if (subscription?.status !== 'pastDue' || order?.status !== 'failed' || order.action !== 'renewal') return false
   const target = subscription.scheduled ?? subscription

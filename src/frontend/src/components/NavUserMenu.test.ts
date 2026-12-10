@@ -105,6 +105,37 @@ describe('NavUserMenu product identity', () => {
     )
   })
 
+  it('updates the edition label when the active organization changes', async () => {
+    mocks.fetchDeployProfile.mockResolvedValue({ product_version: '0.2.1', edition: 'enterprise' })
+    mocks.user!.value = {
+      ...mocks.defaultUser,
+      access_profile: { role: 'operator', organization_mode: 'personal' },
+    }
+    const wrapper = mountMenu()
+    await flushPromises()
+    const identity = () => wrapper.get('.nav-user-product__name').text()
+    expect(identity()).toBe('HyperFileLens v0.2.1')
+    expect(wrapper.get('.nav-user-menu__role').text()).toBe('Operator')
+
+    mocks.user!.value = { ...mocks.defaultUser, access_profile: { role: 'owner', organization_mode: 'team' } }
+    await flushPromises()
+    expect(identity()).toBe('HyperFileLens v0.2.1 · Enterprise')
+
+    mocks.user!.value = { ...mocks.defaultUser, access_profile: { role: 'owner', organization_mode: 'personal' } }
+    await flushPromises()
+    expect(identity()).toBe('HyperFileLens v0.2.1')
+    await wrapper.setProps({ platform: true })
+    expect(identity()).toBe('HyperFileLens v0.2.1 · Enterprise')
+  })
+
+  it('retains the development build label in a personal organization', async () => {
+    mocks.fetchDeployProfile.mockResolvedValue({ product_version: null, edition: 'enterprise' })
+    mocks.user!.value = { ...mocks.defaultUser, access_profile: { organization_mode: 'personal' } }
+    const wrapper = mountMenu()
+    await flushPromises()
+    expect(wrapper.get('.nav-user-product__name').text()).toBe('HyperFileLens · Development build')
+  })
+
   it('keeps long installation-admin emails fully visible above the role badge', async () => {
     mocks.user!.value = {
       username: 'admin@hyperfilelens.com',
