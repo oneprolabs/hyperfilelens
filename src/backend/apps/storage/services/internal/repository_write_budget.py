@@ -51,6 +51,19 @@ class _ControllerPreparation:
 _controller_preparation: ContextVar[_ControllerPreparation | None] = ContextVar(
     "repository_write_budget_preparation", default=None,
 )
+_snapshot_cleanup_repository: ContextVar[int | None] = ContextVar(
+    "snapshot_cleanup_repository", default=None,
+)
+
+
+@contextmanager
+def controller_snapshot_cleanup_budget(repository: Repository) -> Iterator[None]:
+    """Scope recovery writes to an authorized fallback under its execution lock."""
+    marker = _snapshot_cleanup_repository.set(repository.pk)
+    try:
+        yield
+    finally:
+        _snapshot_cleanup_repository.reset(marker)
 
 
 @contextmanager
@@ -235,6 +248,10 @@ def _lock(organization_id: int) -> None:
             cursor.execute("SELECT pg_advisory_xact_lock(%s)", [key])
     else:
         raise RuntimeError("Repository write budgets require PostgreSQL.")
+
+
+def lock_organization_write_budgets(organization_id: int) -> None:
+    _lock(organization_id)
 
 
 def personal_pool(repository: Repository) -> dict | None:
@@ -597,6 +614,15 @@ def open_prepared_execution(repository, *, node_task=None):
                 if old.state != "open":
                     raise _error("EXECUTION_CLOSED", status=403)
                 return old, _execution_token(old.pk)
+        pool = personal_pool(repository)
+        recovery_maintenance = (node_task.kind == "snapshot.delete" if node_task is not None else (
+            _snapshot_cleanup_repository.get() == repository.pk
+            or _preparing_controller_operation_id(repository) is not None
+        ))
+        if pool is not None and pool.get("writes_paused") and not (
+            recovery_maintenance and pool.get("recovery_limit_bytes") is not None and not pool.get("checkout_hold")
+        ):
+            raise _error("EXECUTION_CLOSED", status=403)
         identifier = uuid.uuid4()
         token = _execution_token(identifier)
         execution = RepositoryWriteExecution.objects.create(
@@ -606,6 +632,7 @@ def open_prepared_execution(repository, *, node_task=None):
             node_task_id=getattr(node_task, "pk", None),
             node_id=getattr(node_task, "node_id", None),
             token_digest=hashlib.sha256(token.encode()).hexdigest(),
+            recovery_maintenance=recovery_maintenance,
         )
         return execution, token
 
@@ -656,12 +683,29 @@ def reserve(
     cap = capacity_bytes_from_config(repository.config)
     pool = personal_pool(repository)
     available = MAX_REQUEST_BYTES
+    finalizing = False
+    pool_limit = pool.get("limit_bytes") if pool is not None else None
+    if pool is not None and pool.get("writes_paused"):
+        paid_end = pool.get("recovery_paid_end")
+        recovery_limit = pool.get("recovery_limit_bytes")
+        if pool.get("checkout_hold") or paid_end is None or recovery_limit is None:
+            raise _error("EXECUTION_CLOSED", status=403)
+        pool_limit = recovery_limit
+        if execution.recovery_maintenance:
+            pool_limit += BATCH_BYTES
+            if cap:
+                cap += BATCH_BYTES
+        elif control_write and execution.node_task_id and execution.created_at < paid_end:
+            finalizing = True
+            available = FINALIZATION_BYTES - execution.recovery_finalization_bytes
+        else:
+            raise _error("EXECUTION_CLOSED", status=403)
     headroom = 0 if control_write else FINALIZATION_BYTES
     if cap:
         available = min(available, cap - _exposure(budget) - headroom)
     if pool is not None:
         available = min(
-            available, pool["limit_bytes"] - _pool_exposure(pool) - headroom
+            available, pool_limit - _pool_exposure(pool) - headroom
         )
     if available < minimum:
         scopes = pool["repository_ids"] if pool is not None else [repository.pk]
@@ -681,6 +725,8 @@ def reserve(
     amount = min(available, max(batch, minimum))
     execution.authorized_bytes += amount
     execution.accounted_bytes += amount
+    if finalizing:
+        execution.recovery_finalization_bytes += amount
     execution.request_sequence = sequence
     execution.last_minimum_bytes = minimum
     execution.last_control_write = control_write
