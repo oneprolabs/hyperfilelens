@@ -35,6 +35,7 @@ ENTRYPOINT ["/usr/local/bin/hfl-frontend-dev"]
 FROM frontend-dependencies AS frontend-build
 
 COPY src/frontend/ ./
+COPY language-packs/packs/zh-hans/frontend/personal-subscription.json /opt/language-packs/packs/zh-hans/frontend/personal-subscription.json
 # Optional Open Core extensions for Vite discovery at build time (may be empty).
 COPY build/release/extensions/ /opt/hyperfilelens/extensions/
 ARG HFL_EXTENSIONS=

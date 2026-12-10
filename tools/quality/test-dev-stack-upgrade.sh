@@ -204,6 +204,8 @@ grep -F '${WORKTREE_DIR:-.}/src/backend:/opt/hyperfilelens/backend' \
 	"${ROOT_REPO}/docker-compose.yml" >/dev/null
 grep -F '${WORKTREE_DIR:-.}/src/frontend:/opt/hyperfilelens/frontend' \
 	"${ROOT_REPO}/docker-compose.yml" >/dev/null
+grep -F '${WORKTREE_DIR:-.}/language-packs/packs/zh-hans/frontend/personal-subscription.json:/opt/language-packs/packs/zh-hans/frontend/personal-subscription.json:ro' \
+	"${ROOT_REPO}/docker-compose.yml" >/dev/null
 grep -F -- '--worktree-dir PATH' "${ROOT_REPO}/dev/stack.sh" >/dev/null
 grep -F 'worktree_recreate_args+=(--force-recreate)' "${ROOT_REPO}/dev/stack.sh" >/dev/null
 
