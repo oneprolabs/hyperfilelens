@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { Composer } from 'vue-i18n'
-import { copyTextToClipboard } from '../../lib/clipboard'
+import { copyTextToClipboard } from '../lib/clipboard'
 
 const props = defineProps<{
   composer: Composer

@@ -14,9 +14,9 @@ import '../../styles/detail-page-ui.css'
 import { en } from '../../locales/en'
 import zhHans from '../../../../../language-packs/packs/zh-hans/frontend/messages.json'
 import App from './App.vue'
-import { messages } from './messages'
+import { messages } from '../../personal-billing/messages'
 import { router } from './previewRouter'
-import './preview.css'
+import '../../personal-billing/billing.css'
 
 const previewMessages: Record<string, Record<string, string | object>> = {
   en: { ...messages.en, dashboard: en.dashboard, common: en.common, nav: en.nav },

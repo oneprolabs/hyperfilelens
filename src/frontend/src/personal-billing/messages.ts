@@ -1,4 +1,4 @@
-import zhCopy from '../../../../../language-packs/packs/zh-hans/frontend/personal-subscription.json'
+import zhCopy from '../../../../language-packs/packs/zh-hans/frontend/personal-subscription.json'
 
 const enCopy = {
   hflStripePaused: 'Stripe payments are off in this environment. No charge will be made.',

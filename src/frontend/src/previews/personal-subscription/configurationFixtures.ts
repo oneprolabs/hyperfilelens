@@ -1,5 +1,5 @@
 import { USER_USAGE_METERS, type UserUsage } from '../../lib/userUsageApi'
-import { subscriptionMessage } from './messages'
+import { subscriptionMessage } from '../../personal-billing/messages'
 import type { OrganizationPreviewRole } from './organizationConfiguration'
 
 export const previewOrganizationKey = 'preview-other'

@@ -3,7 +3,7 @@ import { ArrowLeft, LockKeyhole } from 'lucide-vue-next'
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import StripeDemoPaymentFields from './StripeDemoPaymentFields.vue'
-import type { PaymentMethod, WalletMethod } from './model'
+import type { PaymentMethod, WalletMethod } from '../../personal-billing/model'
 import merchantLogo from '../../../public/brand/images/hyperfilelens-lockup-on-light.png'
 
 defineProps<{ title: string; total?: string; subtotal?: string; tax?: string; renewal: string; deadline?: string; autoRenew?: boolean; upgrade?: boolean; busy?: boolean; wallets?: WalletMethod[]; setupCardNumber?: string }>()

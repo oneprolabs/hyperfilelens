@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
-import { planPrice } from './model'
-import type { StripePreviewCharge } from './model'
+import { planPrice } from '../../personal-billing/model'
+import type { StripePreviewCharge } from '../../personal-billing/model'
 
 const api = 'https://api.stripe.com/v1/checkout/sessions'
 export const stripePreviewOrigin = 'http://127.0.0.1:5189'

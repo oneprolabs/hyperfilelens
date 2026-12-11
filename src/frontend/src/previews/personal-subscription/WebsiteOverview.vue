@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { ChevronRight } from 'lucide-vue-next'
 import Dashboard from '../../pages/Dashboard.vue'
 import type { DashboardOverview } from '../../lib/dashboardApi'
-import { publicGatewayCapacityMiB, type Account, type Order, type planFor } from './model'
+import { publicGatewayCapacityMiB, type Account, type Order, type planFor } from '../../personal-billing/model'
 
 const props = defineProps<{ plan: ReturnType<typeof planFor>; account: Account; personal: boolean }>()
 const emit = defineEmits<{ subscription: []; plans: []; usage: []; scope: []; order: [Order] }>()

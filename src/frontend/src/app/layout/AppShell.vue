@@ -23,7 +23,7 @@ import { useProtectionSideNav } from '../../composables/useProtectionSideNav'
 import MobileNavigationDrawer from '../../components/MobileNavigationDrawer.vue'
 import { useAppPrimaryNav } from '../../composables/useAppPrimaryNav'
 import { provideShellSidebar } from '../../composables/useShellSidebar'
-import BillingPageSkeleton from '../../prototypes/personal-subscription/BillingPageSkeleton.vue'
+import BillingPageSkeleton from '../../personal-billing/BillingPageSkeleton.vue'
 
 const { locale, t } = useI18n()
 const route = useRoute()

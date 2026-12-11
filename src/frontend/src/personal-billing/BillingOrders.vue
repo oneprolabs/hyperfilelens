@@ -2,7 +2,7 @@
 import { Copy, RefreshCw, Search } from 'lucide-vue-next'
 import { ElButton, ElInput, ElOption, ElSelect } from 'element-plus'
 import type { Composer } from 'vue-i18n'
-import { useResponsiveLayout } from '../../composables/useResponsiveLayout'
+import { useResponsiveLayout } from '../composables/useResponsiveLayout'
 import BillingTable from './BillingTable.vue'
 import BillingStatus from './BillingStatus.vue'
 import { billingRecordFor, orderStatusLabelKey, type OrderStatus } from './model'

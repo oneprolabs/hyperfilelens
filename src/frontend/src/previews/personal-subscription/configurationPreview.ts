@@ -16,7 +16,7 @@ import zhHans from '../../../../../language-packs/packs/zh-hans/frontend/message
 import { configurationPages } from '../../lib/configurationAccess'
 import { accountPages, organizationMenus, resolveOrganizationPreviewPage } from './organizationConfiguration'
 import { configurationFixtureFetch, previewOrganizationKey } from './configurationFixtures'
-import { subscriptionMessage } from './messages'
+import { subscriptionMessage } from '../../personal-billing/messages'
 import { setLocale } from '../../lib/api'
 import '../../index.css'
 import 'element-plus/dist/index.css'
