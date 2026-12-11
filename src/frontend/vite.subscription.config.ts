@@ -4,10 +4,10 @@ import { existsSync } from 'node:fs'
 import { defineConfig, loadEnv, normalizePath, searchForWorkspaceRoot } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
-import { stripeSandboxMiddleware } from './src/prototypes/personal-subscription/stripeSandbox.server'
+import { stripeSandboxMiddleware } from './src/previews/personal-subscription/stripeSandbox.server'
 
 const productRouterDirectory = normalizePath(fileURLToPath(new URL('./src/router', import.meta.url)))
-const previewRouter = fileURLToPath(new URL('./src/prototypes/personal-subscription/previewRouter.ts', import.meta.url))
+const previewRouter = fileURLToPath(new URL('./src/previews/personal-subscription/previewRouter.ts', import.meta.url))
 const hostSrc = fileURLToPath(new URL('./src', import.meta.url))
 const extensionSrc = [
   ...(process.env.HFL_EXTENSIONS || '').split(/[,;:]/).filter(Boolean),

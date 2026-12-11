@@ -1,8 +1,8 @@
 <script setup lang="ts" generic="Row extends object, Column extends string">
 import { computed, ref, watch } from 'vue'
 import { ElEmpty, ElTable, ElTableColumn } from 'element-plus'
-import HflPagination from '../../components/HflPagination.vue'
-import HflTablePanel from '../../components/HflTablePanel.vue'
+import HflPagination from '../components/HflPagination.vue'
+import HflTablePanel from '../components/HflTablePanel.vue'
 
 const props = defineProps<{
   label: string

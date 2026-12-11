@@ -1,5 +1,7 @@
 # Personal Subscription Preview
 
+This directory contains the standalone preview and sandbox. The console and preview reuse billing components, styles, and the plan model from `../../personal-billing/`.
+
 Run `npm run subscription:dev` and `npm run subscription:website` from `src/frontend` in separate terminals. Open `http://localhost:5187/` to enter through the full website preview on port 5188. To review the console directly, use **Open Subscription Demo** in the website pricing section or open `http://localhost:5187/personal-subscription.html`. Use `npm run subscription:build` to build the standalone entry, which links to the published website instead.
 
 The Website preview adds a **Pricing** anchor and Personal Edition pricing cards before Open Source. Use **Preview sign-in state** above the cards to try the same plan as a visitor, a signed-in Free user, or a signed-in Plus monthly subscriber. This selector and the cards are not included in the normal Website preview or production builds.
@@ -8,7 +10,7 @@ The Website preview adds a **Pricing** anchor and Personal Edition pricing cards
 - Choosing the current plan opens Current Subscription (the billing cycle must also match for paid plans). All other selections open Plans & Pricing with the chosen plan and cycle highlighted, without creating a new order. Only an explicit action there starts checkout or opens change confirmation. From checkout, **Change Plan** returns to comparison with the same selection. Browsing does not invalidate a pending order; choosing a replacement checkout or confirming a scheduled change does.
 - Opening a plan from the Website starts a fresh sample account. Its orders and subscription changes survive a reload in that tab, but do not affect the standalone demo accounts. No payment is submitted until the user takes the payment action in checkout, and all payments are simulated.
 
-The preview follows the configuration prototype's layout and uses the plan catalog in `model.ts`, with fixed, tax-inclusive USD pricing. Free users start on the subscription overview with their current allowances and can open **Compare Plans**, which defaults to yearly. Existing subscribers see their current billing cycle selected when changing plans. Both intervals are always available in the plan picker. The default preview has no backend, real payment, or production route.
+The preview follows the configuration prototype's layout and uses the plan catalog in `../../personal-billing/model.ts`, with fixed, tax-inclusive USD pricing. Free users start on the subscription overview with their current allowances and can open **Compare Plans**, which defaults to yearly. Existing subscribers see their current billing cycle selected when changing plans. Both intervals are always available in the plan picker. The default preview has no backend, real payment, or production route.
 
 ### Checkout layout comparison
 

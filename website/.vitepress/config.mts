@@ -152,7 +152,7 @@ const enHelp = [
   },
 ]
 
-const modelDirectory = new URL('../../src/frontend/src/prototypes/personal-subscription/', import.meta.url)
+const modelDirectory = new URL('../../src/frontend/src/personal-billing/', import.meta.url)
 const showSubscriptionPreview = process.env.VITE_HFL_SUBSCRIPTION_PREVIEW === '1'
 
 export default defineConfig({
