@@ -1,4 +1,3 @@
-from django.db.models import QuerySet
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -45,6 +44,7 @@ from apps.source.services.internal.source_pipeline import (
     set_pipeline_steps,
 )
 from apps.source.services.internal.selectable_ids import parse_selectable_id
+from apps.source.services.internal.step3_configurations import configuration_source_ids, visible_configurations
 from apps.source.models import SourceTag, SourceTagAssignment
 
 
@@ -153,20 +153,6 @@ def _selectable_refs(ids: list[str]) -> list[tuple[str, int]]:
         elif kind == "nas":
             refs.append(("source_resource", resource_id))
     return refs
-
-
-def _configuration_source_ids(organization_id: int, config_scope: QuerySet) -> dict[str, QuerySet]:
-    """Live source references only; configuration access does not revive inventory."""
-    return {
-        "agent": Node.objects.filter(
-            organization_id=organization_id, role=Node.Role.AGENT, is_deleted=False,
-            pk__in=config_scope.filter(source_type="agent").values("source_ref_id"),
-        ).values_list("pk", flat=True),
-        "nas": SourceResource.objects.filter(
-            organization_id=organization_id, resource_type=ResourceType.NAS, is_deleted=False,
-            pk__in=config_scope.filter(source_type="nas").values("source_ref_id"),
-        ).exclude(status="removed").values_list("pk", flat=True),
-    }
 
 
 def _assert_selectable_access(request, ids: list[str], *, action: str) -> None:
@@ -286,17 +272,7 @@ class BackupSelectableListView(ScopedSelectableView):
         ) == "backup_configurations"
         config_scope = None
         if configuration_scope:
-            from apps.protection.models import BackupConfig
-
-            if context is not None and not getattr(request, "hfl_support_readonly", False):
-                if not context.has_action("backup_config", "protection.backup_configurations.view"):
-                    from rest_framework.exceptions import PermissionDenied
-
-                    raise PermissionDenied("Backup configuration viewing permission is required.")
-            config_scope = filter_resource_queryset(
-                request, BackupConfig.objects.filter(organization_id=org.id),
-                "backup_config", action="protection.backup_configurations.view",
-            )
+            config_scope = visible_configurations(request, org.id)
             if request.query_params.get("step", "3") != "3":
                 raise ValidationError({"step": "Configuration scope supports only step 3."})
         if context is not None and not getattr(request, "hfl_support_readonly", False):
@@ -314,7 +290,7 @@ class BackupSelectableListView(ScopedSelectableView):
             if config_scope is not None:
                 refs = [ref for value in ids if (ref := parse_selectable_id(value))]
                 allowed = set()
-                for kind, query in _configuration_source_ids(org.id, config_scope).items():
+                for kind, query in configuration_source_ids(org.id, config_scope).items():
                     requested = [pk for source_kind, pk in refs if source_kind == kind]
                     allowed.update((kind, pk) for pk in query.filter(pk__in=requested))
                 ids = [value for value in ids if parse_selectable_id(value) in allowed]
@@ -464,7 +440,7 @@ class BackupSelectableListView(ScopedSelectableView):
         # SQL subqueries apply authorization before count and pagination in
         # both pipeline and legacy backends, including tag-filtered requests.
         if configuration_scope:
-            visible_tag_sources = _configuration_source_ids(org.id, config_scope)
+            visible_tag_sources = configuration_source_ids(org.id, config_scope)
             if tag_ids or untagged:
                 # A tag predicate may only inspect Source metadata the actor
                 # can read. Intersect both scopes in SQL before pagination.

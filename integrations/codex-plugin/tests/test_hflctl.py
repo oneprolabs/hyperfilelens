@@ -177,6 +177,34 @@ class ClientTests(unittest.TestCase):
             self.client.task_page(KEY, 1, 51)
 
 
+    def test_wizard_configuration_conflicts_only_emit_allowlisted_diagnostics(self):
+        self.response.status = 409
+        for code, expected in (
+            ("CONFIG_CONFIRMATION_INVALID", "invalid or expired"),
+            ("CONFIG_RESOURCE_CHANGED", "Changed sections: repository."),
+            ("CONFIG_DIRECTORY_UNVERIFIED", "could not verify"),
+            ("CONFIG_REPOSITORY_UNAVAILABLE", "external route is not ready"),
+            ("CONFIG_ALREADY_EXISTS", "already exists"),
+        ):
+            with self.subTest(code=code):
+                request_id = "ab" * 16
+                self.response.read.return_value = json.dumps({"data": {"code": "AGENT_INTEGRATION." + code,
+                    "title": KEY, "request_id": request_id,
+                    "meta": {"stage": "commit", "changed_sections": ["repository", KEY], "diagnostic": KEY},
+                }}).encode()
+                with self.assertRaises(hflctl.Failure) as error:
+                    self.client.request("wizard/drafts/" + ID + "/submit/", KEY, payload={})
+                message = str(error.exception)
+                for text in (code, "Stage: commit", "Request ID: " + request_id, expected):
+                    self.assertIn(text, message)
+                self.assertNotIn(KEY, message)
+        self.response.read.return_value = json.dumps({"data": {"code": "AGENT_INTEGRATION.CONFIG_RESOURCE_CHANGED",
+            "request_id": KEY, "meta": {"stage": KEY, "changed_sections": KEY},
+        }}).encode()
+        with self.assertRaises(hflctl.Failure) as error:
+            self.client.request("wizard/drafts/" + ID + "/submit/", KEY, payload={})
+        self.assertNotIn(KEY, str(error.exception))
+
     def test_wizard_uses_fixed_routes_and_sends_only_nonsecret_selection(self):
         self.serve({"id": ID, "version": 1, "ready_to_submit": False})
         args = hflctl.arguments(["wizard", "create", "backup", "--request-id", ID,

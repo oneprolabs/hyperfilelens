@@ -32,12 +32,20 @@ RESOURCE_TYPES = {
     "restore_plan": (RestorePlan, "restore_plan", ("source_ref_id", "source_path", "target_ref_id", "restore_dir", "conflict_mode", "enabled")),
     "snapshot": (BackupSourceSnapshot, "backup_config", ("created_at", "status", "backup_config_id")),
 }
+CANDIDATE_TYPES = (*RESOURCE_TYPES, "restore_source", "restore_snapshot", "restore_root")
 
 
 class DraftConflict(APIException):
     status_code = 409
     default_detail = "The draft changed. Reload its current version before continuing."
     default_code = "wizard_draft_conflict"
+
+
+def is_backup_configuration_selection(selection):
+    # Named drafts predate automatic naming. An unnamed new configuration
+    # must select both its path and repository (or explicitly request naming).
+    return ("configuration_name" in selection or "configuration_language" in selection
+            or (selection.get("run_now") is False and {"source_path", "repository_id"} <= selection.keys()))
 
 
 def visible(request, kind):
@@ -71,7 +79,15 @@ def visible(request, kind):
     return filter_resource_queryset(request, base, resource, action="resource.view")
 
 
-def candidates(request, kind, *, name=None, source_id=None, source_path=None, window=None):
+def candidates(request, kind, *, name=None, source_id=None, snapshot_id=None, source_path=None, window=None):
+    if kind in ("restore_source", "restore_snapshot", "restore_root"):
+        from apps.agent_integration.services import wizard_restore_inventory
+
+        if kind == "restore_source":
+            return wizard_restore_inventory.sources(request, name=name, source_id=source_id)
+        if kind == "restore_root":
+            return wizard_restore_inventory.roots(request, source_id=source_id, snapshot_id=snapshot_id, source_path=source_path)
+        return wizard_restore_inventory.snapshots(request, source_id=source_id, source_path=source_path, window=window)
     queryset = visible(request, kind)
     if name is not None:
         if kind == "snapshot":
@@ -85,21 +101,34 @@ def candidates(request, kind, *, name=None, source_id=None, source_path=None, wi
         if not visible(request, "source").filter(pk=source_id).exists():
             raise NotFound("Source is unavailable.")
         queryset = queryset.filter(source_type="agent", source_ref_id=source_id)
+    if kind == "snapshot":
+        return snapshot_candidates(queryset, org_id=request.auth.organization_id, kind=kind,
+                                   source_path=source_path, window=window)
+    return _candidate_rows(queryset, kind, RESOURCE_TYPES[kind][2])
+
+
+def snapshot_candidates(queryset, *, org_id, kind, source_path=None, window=None):
     if window:
         queryset = queryset.filter(created_at__gte=window["start"], created_at__lt=window["end"])
     if source_path is not None:
         # Only exact configured snapshot roots; no file-content exploration.
         directories = BackupSourceSnapshotDirectory.objects.filter(
-            source_snapshot_id=OuterRef("pk"), organization_id=request.auth.organization_id,
+            source_snapshot_id=OuterRef("pk"), organization_id=org_id,
             source_path=source_path, status=BackupSourceSnapshotDirectory.Status.AVAILABLE,
         )
         queryset = queryset.filter(Exists(directories))
-    _, _, fields = RESOURCE_TYPES[kind]
+    return _candidate_rows(queryset, kind, RESOURCE_TYPES["snapshot"][2])
+
+
+def _candidate_rows(queryset, kind, fields):
     rows = list(queryset.order_by("-created_at", "-pk").values("id", *fields)[:LIMIT + 1])
     return {"kind": kind, "items": rows[:LIMIT], "truncated": len(rows) > LIMIT}
 
 
 def validate_selection(request, kind, selection):
+    if kind == "repository":
+        from apps.agent_integration.services import wizard_repository
+        return wizard_repository.validate_selection(request, selection)
     if kind == "proxy_host":
         if selection.get("return_draft_id"):
             parent = get(request, selection["return_draft_id"])
@@ -171,12 +200,25 @@ def get(request, draft_id, *, lock=False):
 @transaction.atomic
 def create(request, *, request_id, kind, selection):
     # Serialize create/retry under the key, preserving optional legacy-device isolation.
+    raw_selection = dict(selection)
     key, device = lock_identity(request)
     existing = _owned(request).filter(request_id=request_id).first()
     if existing is not None:
-        if existing.kind != kind or existing.version != 1 or existing.selection != selection:
+        expected = raw_selection
+        if kind == "repository":
+            # A retry may intentionally omit UI-generated values. Reuse the durable
+            # values from the first draft rather than generating a new timestamp.
+            expected = dict(raw_selection)
+            for field in ("repository_name", "s3_bucket", "s3_bucket_mode", "s3_prefix", "s3_url_style"):
+                if field not in expected and field in existing.selection:
+                    expected[field] = existing.selection[field]
+        if existing.kind != kind or existing.version != 1 or existing.selection != expected:
             raise DraftConflict("The draft request ID has already been used.")
         return existing
+    selection = raw_selection
+    if kind == "repository":
+        from apps.agent_integration.services import wizard_repository
+        selection = wizard_repository.prepare_selection(request, selection)
     now = timezone.now()
     _owned(request).filter(expires_at__lte=now).exclude(selection={}).update(selection={})
     if _owned(request).filter(expires_at__gt=now, cancelled_at__isnull=True).count() >= 10:
@@ -198,6 +240,9 @@ def revise(request, draft_id, *, version, selection):
     assert_editable(draft)
     if draft.version != version:
         raise DraftConflict()
+    if draft.kind == "repository":
+        from apps.agent_integration.services import wizard_repository
+        selection = wizard_repository.prepare_selection(request, selection, previous=draft.selection)
     validate_selection(request, draft.kind, selection)
     draft.selection = selection
     draft.version += 1

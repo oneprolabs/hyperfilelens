@@ -44,7 +44,8 @@ def _one(queryset, *, lock):
 
 
 def _plan(request, draft, *, lock=False):
-    if draft.kind != "backup" or "configuration_name" in draft.selection or draft.selection.get("run_now") is not True:
+    if (draft.kind != "backup" or wizard.is_backup_configuration_selection(draft.selection)
+            or draft.selection.get("run_now") is not True):
         raise wizard.DraftConflict("Select a backup draft with an explicit request to run once.")
     selection = draft.selection
     if not selection.get("source_id"):

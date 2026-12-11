@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from apps.agent_integration.api.operations import allowed as operations_allowed
 from apps.agent_integration.api.reports import ReportWindowSerializer
 from apps.agent_integration.api.views import IntegrationReadView
-from apps.agent_integration.services import wizard, wizard_backup, wizard_configuration, wizard_rules, wizard_extended, wizard_host, wizard_restore, wizard_paths, wizard_backup_paths, wizard_source_nas
+from apps.agent_integration.services import wizard, wizard_backup, wizard_configuration, wizard_rules, wizard_extended, wizard_host, wizard_restore, wizard_paths, wizard_backup_paths, wizard_source_nas, wizard_repository
 from apps.agent_integration.services.access import MigrationRequired, drafts_ready
 from apps.agent_integration.services.windows_console_installation import COMMAND_FORMAT as WINDOWS_COMMAND_FORMAT
 
@@ -26,9 +26,10 @@ class StrictSerializer(serializers.Serializer):
 
 
 class CandidateQuery(StrictSerializer):
-    kind = serializers.ChoiceField(choices=tuple(wizard.RESOURCE_TYPES))
+    kind = serializers.ChoiceField(choices=wizard.CANDIDATE_TYPES)
     name = serializers.CharField(required=False, max_length=200)
     source_id = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
+    snapshot_id = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
     source_path = serializers.CharField(required=False, max_length=512, trim_whitespace=False)
     window = ReportWindowSerializer(required=False)
 
@@ -38,8 +39,17 @@ class CandidateQuery(StrictSerializer):
     def validate(self, attrs):
         if "source_path" in attrs and not attrs.get("source_id"):
             raise ValidationError("Select a source before filtering snapshots by directory.")
-        if attrs["kind"] != "snapshot" and ("source_path" in attrs or "window" in attrs):
+        kind = attrs["kind"]
+        if (kind not in ("snapshot", "restore_snapshot") and "window" in attrs
+                or kind not in ("snapshot", "restore_snapshot", "restore_root") and "source_path" in attrs):
             raise ValidationError("Directory and time filters apply only to snapshots.")
+        if kind == "restore_snapshot" and ("source_id" not in attrs or "name" in attrs):
+            raise ValidationError("Filter one-time restore snapshots by source ID, not name.")
+        if kind == "restore_root":
+            if "source_id" not in attrs or "snapshot_id" not in attrs or "name" in attrs:
+                raise ValidationError("Select both the restore source ID and the exact snapshot ID.")
+        elif "snapshot_id" in attrs:
+            raise ValidationError("Snapshot ID is only supported when listing one-time restore roots.")
         return attrs
 
 
@@ -62,6 +72,38 @@ class RestoreMapping(StrictSerializer):
 
 
 class Selection(StrictSerializer):
+    repository_name = serializers.CharField(required=False, max_length=200)
+    repo_type = serializers.ChoiceField(required=False, choices=("s3", "nas", "proxy_fs"))
+    s3_platform = serializers.CharField(required=False, max_length=64)
+    s3_bucket = serializers.CharField(required=False, max_length=255)
+    s3_bucket_mode = serializers.ChoiceField(required=False, choices=("new", "existing"))
+    s3_endpoint = serializers.RegexField(r"\A(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::[0-9]{1,5})?\Z", required=False, max_length=255)
+    s3_region = serializers.CharField(required=False, max_length=128)
+    s3_prefix = serializers.CharField(required=False, max_length=512, allow_blank=True)
+    s3_url_style = serializers.ChoiceField(required=False, choices=("auto", "path", "virtual_hosted"))
+    use_tls = serializers.BooleanField(required=False)
+    repository_path = serializers.CharField(required=False, max_length=1000, trim_whitespace=False)
+
+    def validate_s3_endpoint(self, value):
+        if ":" in value and not 1 <= int(value.rsplit(":", 1)[1]) <= 65535:
+            raise ValidationError("Use a valid S3 endpoint port.")
+        return value
+
+    def validate_repository_path(self, value):
+        return wizard.validate_path(value)
+
+    def validate_repository_name(self, value):
+        return self.validate_configuration_name(value)
+
+    def validate_s3_prefix(self, value):
+        self.validate_configuration_name(value)
+        if ".." in value.replace("\\", "/").split("/"):
+            raise ValidationError("Use an object prefix without parent-directory traversal.")
+        return value
+
+    validate_s3_platform = validate_repository_name
+    validate_s3_bucket = validate_repository_name
+    validate_s3_region = validate_repository_name
     scope = serializers.ChoiceField(required=False, choices=("snapshot", "paths"))
     snapshot_policy = serializers.ChoiceField(required=False, choices=("latest",))
     plan_enabled = serializers.BooleanField(required=False)
@@ -73,6 +115,7 @@ class Selection(StrictSerializer):
     filter_id = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
     snapshot_id = serializers.IntegerField(required=False, min_value=1, max_value=2**63 - 1)
     configuration_name = serializers.CharField(required=False, max_length=200)
+    configuration_language = serializers.ChoiceField(required=False, choices=wizard_configuration.LEGACY_CONFIGURATION_LANGUAGES)
     source_path = serializers.CharField(required=False, max_length=512, trim_whitespace=False)
     target_path = serializers.CharField(required=False, max_length=512, trim_whitespace=False)
     run_now = serializers.BooleanField(required=False)
@@ -156,7 +199,8 @@ class Selection(StrictSerializer):
 
 
 SELECTION_FIELDS = {
-    "backup": {"source_id", "repository_id", "policy_id", "filter_id", "source_path", "run_now", "configuration_name"},
+    "repository": wizard_repository.COMMON | set().union(*wizard_repository.TYPE_FIELDS.values()),
+    "backup": {"source_id", "repository_id", "policy_id", "filter_id", "source_path", "run_now", "configuration_name", "configuration_language"},
     "backup_paths": {"source_id", "add_paths", "remove_paths"},
     "backup_settings": {"source_id", "add_paths", "remove_paths", "policy_id", "filter_id", "clear_policy", "clear_filter", "continue_backup"},
     "restore": {"source_id", "snapshot_id", "source_path", "target_path", "target_source_id"},
@@ -173,6 +217,8 @@ SELECTION_FIELDS = {
 def check_kind(kind, selection):
     if set(selection) - SELECTION_FIELDS[kind]:
         raise ValidationError("The selection contains fields for another wizard operation.")
+    if {"configuration_name", "configuration_language"} <= selection.keys():
+        raise ValidationError("Select automatic naming or provide a legacy name, not both.")
 
 
 class CreateDraft(StrictSerializer):
@@ -316,13 +362,15 @@ class WizardHelpView(WizardView):
                  "create": "confirmable" if configure else "permission_denied",
                  "edit": "confirmable" if wizard_backup_paths.can(request) else "permission_denied",
                  "configuration_read": "configuration-source", "edit_kind": "backup_settings",
+                 "automatic_name": True, "configuration_languages": ["en"],
                  "editable_fields": ["directories", "policy_association", "filter_association"],
-                 "shared_rule_edits": {"policy": "3.3", "filter": "3.4"},
+                 "shared_rule_edits": {"policy": "3.4", "filter": "3.5"},
                  "backup_after_edit": "fresh_checklist_and_confirmation", "source_types": ["source_host"]},
             ]},
             {"id": "2", "topic": "restore", "flows": [
                 {"id": "2.1", "flow": "find_snapshot", "availability": "permission_scoped_read"},
-                {"id": "2.2", "flow": "restore_once", "availability": "confirmable" if wizard_restore.can(request, "restore") else "permission_denied"},
+                {"id": "2.2", "flow": "restore_once", "availability": "confirmable" if wizard_restore.can(request, "restore") else "permission_denied",
+                 "source_candidates": "restore_source", "snapshot_candidates": "restore_snapshot", "root_candidates": "restore_root"},
                 {"id": "2.3", "flow": "restore_plan", "availability": "confirmable" if wizard_restore.can(request, "restore_plan") else "permission_denied",
                  "unit": "one_plan_per_source", "scopes": ["snapshot", "paths"], "recommended_scope": "snapshot",
                  "multiple_mappings": True, "snapshot_policy": "latest", "configuration_read": "restore-source",
@@ -334,10 +382,13 @@ class WizardHelpView(WizardView):
             ]},
             {"id": "3", "topic": "resources_and_policies", "flows": [
                 {"id": "3.1", "flow": "find_agent", "availability": "permission_scoped_read"},
-                {"id": "3.2", "flow": "find_repository", "availability": "permission_scoped_read"},
-                {"id": "3.3", "flow": "manage_backup_policy", "availability": "permission_scoped_read",
+                {"id": "3.2", "flow": "add_repository", "availability": "confirmable" if wizard_repository.can(request) else "permission_denied",
+                 "repository_types": {kind: "confirmable" if wizard_repository.type_allowed(request, kind) else "permission_denied" for kind in wizard_repository.TYPE_FIELDS},
+                 "options": "repository-options", "credentials_input": "private_credentials_file", "starts_backup": False},
+                {"id": "3.3", "flow": "find_repository", "availability": "permission_scoped_read"},
+                {"id": "3.4", "flow": "manage_backup_policy", "availability": "permission_scoped_read",
                  "create": "confirmable" if policy else "unavailable", "edit": "confirmable" if wizard_rules.can_edit(request, "backup_policy") else "permission_denied"},
-                {"id": "3.4", "flow": "manage_file_filter", "availability": "permission_scoped_read",
+                {"id": "3.5", "flow": "manage_file_filter", "availability": "permission_scoped_read",
                  "create": "confirmable" if file_filter else "unavailable", "edit": "confirmable" if wizard_rules.can_edit(request, "file_filter_rule") else "permission_denied"},
             ]},
             {"id": "4", "topic": "operations", "flows": [
@@ -368,8 +419,12 @@ class WizardChecklistView(WizardView):
             return Response(wizard_extended.preview(request, draft))
         if draft.kind in wizard_rules.RULE_KINDS:
             return Response(wizard_rules.preview(request, draft))
-        if "configuration_name" in draft.selection:
-            return Response(wizard_configuration.preview(request, draft))
+        if draft.kind == "backup" and wizard.is_backup_configuration_selection(draft.selection):
+            try:
+                return Response(wizard_configuration.preview(request, draft))
+            except wizard_configuration.ConfigurationConflict as exc:
+                request.integration_audit_metadata = exc.audit_metadata(draft_id)
+                raise
         return Response(wizard_backup.preview(request, draft_id))
 
 
@@ -379,19 +434,31 @@ class NasCredentials(StrictSerializer):
     domain = serializers.CharField(max_length=256, required=False, allow_blank=True)
 
 
+class RepositoryCredentials(StrictSerializer):
+    access_key_id = serializers.CharField(required=False, max_length=256)
+    secret_access_key = serializers.CharField(required=False, max_length=4096, trim_whitespace=False)
+    session_token = serializers.CharField(required=False, max_length=4096, trim_whitespace=False)
+    smb_username = serializers.CharField(required=False, max_length=256)
+    smb_password = serializers.CharField(required=False, max_length=4096, trim_whitespace=False)
+    smb_domain = serializers.CharField(required=False, max_length=256, allow_blank=True)
+
+
 class ConfirmBackup(StrictSerializer):
     version = serializers.IntegerField(min_value=1, max_value=2**31 - 1)
     confirmation_token = serializers.CharField(max_length=1024)
     confirmed = serializers.ChoiceField(choices=("run_existing_backup", "save_backup_configuration", "create_and_run_backup", *wizard_rules.OPERATIONS, *wizard_extended.OPERATIONS))
     nas_credentials = NasCredentials(required=False, write_only=True)
+    repository_credentials = RepositoryCredentials(required=False, write_only=True)
 
     def validate(self, attrs):
         if "nas_credentials" in attrs and attrs["confirmed"] != "create_source_nas":
             raise ValidationError("NAS credentials are only accepted by NAS source creation.")
+        if "repository_credentials" in attrs and attrs["confirmed"] != "create_repository":
+            raise ValidationError("Repository credentials are only accepted by repository creation.")
         return attrs
 
 
-@method_decorator(sensitive_post_parameters("nas_credentials"), name="dispatch")
+@method_decorator(sensitive_post_parameters("nas_credentials", "repository_credentials"), name="dispatch")
 class WizardSubmitView(WizardView):
     draft_schema_required = True
     http_method_names = ["post", "options"]
@@ -420,8 +487,12 @@ class WizardSubmitView(WizardView):
             result = wizard_rules.submit(request, draft_id, **data)
         else:
             self.audit_action = "wizard_backup_configuration_submitted"
-            result = wizard_configuration.submit(request, draft_id, **data)
-        request.integration_audit_metadata = {field: result[field] for field in ("draft_id", "backup_config_id", "task_uuid", "source_id", "rule_id", "restore_plan_id", "mapping_ids", "mapping_count", "plan_count", "restore_record_id", "enrollment_id", "source_resource_id", "proxy_id", "operation", "state", "plan_status", "creates_target_directories") if field in result}
+            try:
+                result = wizard_configuration.submit(request, draft_id, **data)
+            except wizard_configuration.ConfigurationConflict as exc:
+                request.integration_audit_metadata = exc.audit_metadata(draft_id)
+                raise
+        request.integration_audit_metadata = {field: result[field] for field in ("draft_id", "backup_config_id", "task_uuid", "source_id", "rule_id", "restore_plan_id", "mapping_ids", "mapping_count", "plan_count", "restore_record_id", "enrollment_id", "source_resource_id", "proxy_id", "repository_id", "operation", "state", "plan_status", "creates_target_directories") if field in result}
         return Response(result)
 
 
@@ -524,3 +595,12 @@ class WizardRestoreSourceView(WizardView):
     def get(self, request, source_id):
         from apps.agent_integration.services.wizard_restore_plan import source_state
         return Response(source_state(request, source_id))
+
+
+class WizardRepositoryOptionsView(WizardView):
+    draft_schema_required = True
+    audit_action = "wizard_repository_options_read"
+    audit_endpoint = "/api/v1/agent-integration/wizard/repository-options/"
+
+    def get(self, request):
+        return Response(wizard_repository.options(request))

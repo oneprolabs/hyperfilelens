@@ -58,7 +58,7 @@ class BackupSettingsTests(APITestCase):
         self.assertEqual(flow["create"], "confirmable")
         self.assertEqual(flow["edit"], "confirmable")
         self.assertEqual(flow["edit_kind"], "backup_settings")
-        self.assertEqual(flow["shared_rule_edits"], {"policy": "3.3", "filter": "3.4"})
+        self.assertEqual(flow["shared_rule_edits"], {"policy": "3.4", "filter": "3.5"})
         with patch("apps.agent_integration.services.wizard_configuration.can_configure", return_value=False):
             flow = self.client.get(BASE + "help/", secure=True).json()["data"]["topics"][0]["flows"][3]
             self.assertEqual(flow["create"], "permission_denied")
