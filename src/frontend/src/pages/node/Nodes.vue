@@ -3,8 +3,8 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useResourceCapabilities } from '../../composables/useResourceCapabilities'
 import { useI18n } from 'vue-i18n'
-import { ArrowUpCircle, Plus, RefreshCw, Pencil, ChevronDown, Trash2, Search, Wrench } from 'lucide-vue-next'
-import { ElMessage, type ElTable } from 'element-plus'
+import { ArrowUpCircle, Plus, RefreshCw, Pencil, ChevronDown, Trash2, Search, Wrench, Info } from 'lucide-vue-next'
+import { ElMessage, ElTooltip, type ElTable } from 'element-plus'
 import NodeLifecycleStatusCell from '../../components/node-lifecycle/NodeLifecycleStatusCell.vue'
 import NodeVersionCell from '../../components/node-lifecycle/NodeVersionCell.vue'
 import NodeLifecycleBanner from '../../components/node-lifecycle/NodeLifecycleBanner.vue'
@@ -313,9 +313,14 @@ function roleTagType(role: NodeRole | string): 'primary' | 'success' | 'warning'
   return 'primary'
 }
 
-function canUpgrade(row: ApiNode): boolean {
-  return resourcePermissions.permitted('node', row.id, 'upgrade') && (row.agent_release?.upgrade_version_allowed
-    ?? canRemoteAgentUpgrade(row.version, latestAgentVersion.value))
+function upgradeBlocker(row: ApiNode) {
+  const permission = resourcePermissions.actionState('node', row.id, 'upgrade')
+  if (permission !== 'allowed') return permission
+  const operational = lifecycleOps.upgradeOperationalBlocker(row)
+  if (operational) return operational
+  const allowed = row.agent_release?.upgrade_version_allowed
+    ?? canRemoteAgentUpgrade(row.version, latestAgentVersion.value)
+  return allowed ? null : 'release'
 }
 
 function statusTagType(status: NodeStatus): 'success' | 'info' | 'danger' {
@@ -334,9 +339,13 @@ function statusLabel(_status: NodeStatus, row: ApiNode) {
   return t('nodesPage.statusOffline')
 }
 
-type NodeMoreAction = 'rename' | 'upgrade' | 'maintenance' | 'remove'
+type NodeMoreAction = 'rename' | 'upgrade' | 'maintenance' | 'remove' | 'retry-upgrade-permissions'
 
 async function handleNodeMoreAction(command: NodeMoreAction) {
+  if (command === 'retry-upgrade-permissions') {
+    await resourcePermissions.refresh()
+    return
+  }
   if (command === 'rename') {
     openRenameDialog()
     return
@@ -362,7 +371,7 @@ function clearNodeTableSelection() {
 async function onUpgradeSelected() {
   await afterOverlayDismiss()
   if (!usesRealNodeList.value) return
-  const targets = selectedNodes.value.filter((row) => lifecycleOps.canUpgradeNode(row, canUpgrade))
+  const targets = selectedUpgradeRows.value.filter(({ reason }) => !reason).map(({ row }) => row)
   if (targets.length === 0) {
     ElMessage.warning({ message: t('nodeLifecycle.nothingEligible'), grouping: true })
     return
@@ -439,10 +448,19 @@ const batchDisabled = computed(() => selectedNodes.value.length === 0 || !select
 
 const batchRenameDisabled = computed(() => selectedNodes.value.length !== 1 || !selectedNodes.value.every(nodeWritable))
 
-const batchUpgradeDisabled = computed(() => {
-  if (!usesRealNodeList.value) return true
-  const upgradable = selectedNodes.value.filter((row) => lifecycleOps.canUpgradeNode(row, canUpgrade))
-  return upgradable.length === 0
+const selectedUpgradeRows = computed(() => {
+  const selectedIds = new Set(selectedNodes.value.map(row => row.id))
+  return rows.value.filter(row => selectedIds.has(row.id)).map(row => ({ row, reason: upgradeBlocker(row) }))
+})
+const batchUpgradeDisabled = computed(() =>
+  !usesRealNodeList.value || !selectedUpgradeRows.value.some(({ reason }) => !reason),
+)
+const upgradeBlockedRows = computed(() => selectedUpgradeRows.value.filter(({ reason }) => !!reason))
+const upgradeBlockerSummary = computed(() => {
+  if (!usesRealNodeList.value || !selectedUpgradeRows.value.length) return t('nodeLifecycle.upgradeBlocker.select')
+  return upgradeBlockedRows.value.map(({ row, reason }) =>
+    `${row.name}: ${t(`nodeLifecycle.upgradeBlocker.${reason}`)}`,
+  ).join('\n')
 })
 
 function openRenameDialog() {
@@ -671,13 +689,36 @@ async function submitRename() {
                   command="upgrade"
                   :disabled="batchUpgradeDisabled"
                 >
-                  <span class="el-dropdown-menu__item-content">
-                    <ArrowUpCircle
-                      :size="14"
-                      class="shrink-0"
-                    />
-                    <span>{{ t('nodesPage.actionUpgrade') }}</span>
-                  </span>
+                  <ElTooltip
+                    :disabled="!upgradeBlockerSummary"
+                    :content="upgradeBlockerSummary"
+                    placement="right"
+                    :fallback-placements="['left', 'top', 'bottom']"
+                    popper-class="hfl-tooltip--medium upgrade-blocker-tooltip"
+                  >
+                    <span
+                      class="el-dropdown-menu__item-content upgrade-menu-hint"
+                      :tabindex="upgradeBlockerSummary ? 0 : undefined"
+                      :aria-label="upgradeBlockerSummary ? `${t('nodesPage.actionUpgrade')}. ${upgradeBlockerSummary}` : undefined"
+                    >
+                      <ArrowUpCircle
+                        :size="14"
+                        class="shrink-0"
+                      />
+                      <span>{{ t('nodesPage.actionUpgrade') }}</span>
+                      <Info
+                        v-if="upgradeBlockerSummary"
+                        :size="14"
+                        aria-hidden="true"
+                      />
+                    </span>
+                  </ElTooltip>
+                </ElDropdownItem>
+                <ElDropdownItem
+                  v-if="upgradeBlockedRows.some(({ reason }) => reason === 'unavailable')"
+                  command="retry-upgrade-permissions"
+                >
+                  {{ t('nodeLifecycle.upgradeBlocker.retry') }}
                 </ElDropdownItem>
                 <ElDropdownItem
                   command="maintenance"
@@ -1176,4 +1217,17 @@ async function submitRename() {
   line-height: 1.5;
 }
 
+</style>
+
+<style>
+.upgrade-menu-hint {
+  pointer-events: auto;
+  width: 100%;
+}
+
+.upgrade-blocker-tooltip {
+  white-space: pre-line;
+  max-height: min(50vh, 24rem);
+  overflow: auto;
+}
 </style>

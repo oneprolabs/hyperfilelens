@@ -256,6 +256,25 @@ describe('useResourceCapabilities', () => {
     expect(permissions.permitted('backup_config', 85, 'run_restore')).toBe(false)
   })
 
+  it('distinguishes checking, unavailable, denied, and allowed without enabling an unknown action', async () => {
+    const first = deferred()
+    mocks.api.mockReturnValueOnce(first.promise)
+    const { permissions } = render()
+    const state = () => permissions.actionState('backup_config', config.resource_id, 'run_restore')
+    expect(state()).toBe('checking')
+    first.reject(new Error('temporary outage'))
+    await flushPromises()
+    expect(state()).toBe('unavailable')
+    expect(permissions.permitted('backup_config', config.resource_id, 'run_restore')).toBe(false)
+    mocks.api.mockResolvedValueOnce(response([config], false))
+    const retry = permissions.refresh()
+    expect(state()).toBe('checking')
+    await retry
+    expect(state()).toBe('denied')
+    await permissions.refresh()
+    expect(state()).toBe('allowed')
+  })
+
   it('invalidates queried grants on failure and supports retry without falling back to old allows', async () => {
     const { permissions } = render()
     await flushPromises()

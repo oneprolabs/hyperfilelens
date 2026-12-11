@@ -25,7 +25,6 @@ from apps.node.services.internal.node_lifecycle import (
     _version_matches_target,
     advance_node_lifecycle,
     compute_node_lifecycle,
-    heal_upgrade_failed_after_late_host_success,
     preview_batch_operations,
     queue_detached_remove_verification,
     record_upgrade_disconnect,
@@ -716,7 +715,7 @@ class NodeLifecycleTests(TestCase):
             _upgrade_lifecycle_payload(org=self.org, node=self.node, task=task)
         )
 
-    def test_stale_failed_upgrade_is_hidden_after_late_host_success(self):
+    def test_stale_failed_upgrade_is_visible_if_host_success_lacks_build_evidence(self):
         self.node.status = Node.Status.ACTIVE
         self.node.version = "1.0.0"
         self.node.metadata = {"inventory": {"agent_version": "1.0.0"}}
@@ -740,9 +739,10 @@ class NodeLifecycleTests(TestCase):
             correlation_id=f"upgrade:{self.node.id}",
         )
 
-        self.assertIsNone(
-            _upgrade_lifecycle_payload(org=self.org, node=self.node, task=task)
-        )
+        lifecycle = _upgrade_lifecycle_payload(org=self.org, node=self.node, task=task)
+        self.assertEqual(lifecycle["state"], "failed")
+        self.assertEqual(lifecycle["host_upgrade_status"], "success")
+        self.assertEqual(lifecycle["verification_status"], "failed")
 
     def test_failed_upgrade_remains_visible_when_build_does_not_match(self):
         task = NodeTask.objects.create(
@@ -937,6 +937,10 @@ class NodeLifecycleTests(TestCase):
         task.refresh_from_db()
         self.assertIsNone(summary)
         self.assertEqual(task.status, NodeTask.Status.RUNNING)
+        lifecycle = _upgrade_lifecycle_payload(org=self.org, node=self.node, task=task)
+        self.assertEqual(lifecycle["phase"], "sidecar_upgrade")
+        self.assertEqual(lifecycle["sidecar_progress"]["percent"], 16)
+        self.assertEqual(lifecycle["verification_status"], "not_started")
 
     @patch("apps.node.services.internal.node_lifecycle.agent_ws_routable", return_value=False)
     def test_gateway_upgrade_waits_without_progress_until_hard_timeout(self, _routable):
@@ -1030,43 +1034,7 @@ class NodeLifecycleTests(TestCase):
 
         task.refresh_from_db()
         self.assertEqual(task.status, NodeTask.Status.FAILED)
-        self.assertEqual((task.result or {}).get("failure_code"), "UPGRADE_VERIFICATION_TIMEOUT")
-
-    @patch("apps.node.services.internal.task._update_node_lifecycle_status")
-    def test_late_host_success_heals_upgrade_failed_despite_stale_inventory(
-        self, mock_status
-    ):
-        self.node.role = NodeRole.GATEWAY
-        self.node.status = Node.Status.UPGRADE_FAILED
-        self.node.version = "1.0.0"
-        self.node.metadata = {"inventory": {"agent_version": "1.0.0"}}
-        self.node.save(update_fields=["role", "status", "version", "metadata", "updated_at"])
-        task = NodeTask.objects.create(
-            organization=self.org,
-            node=self.node,
-            kind="agent.upgrade",
-            status=NodeTask.Status.FAILED,
-            payload={"target_version": "1.2.0"},
-            result={
-                "mode": "local_detached",
-                "failure_code": "UPGRADE_VERIFICATION_TIMEOUT",
-                "late_result": {
-                    "status": "success",
-                    "result": {"host_upgrade_status": "success"},
-                },
-            },
-            watchdog_deadline_at=timezone.now(),
-            correlation_type=node_conf.LIFECYCLE_CORRELATION_TYPE,
-            correlation_id=f"upgrade:{self.node.id}",
-        )
-
-        healed = heal_upgrade_failed_after_late_host_success(node=self.node, task=task)
-
-        self.assertTrue(healed)
-        mock_status.assert_called_once_with(
-            node_id=self.node.id,
-            status=Node.Status.ACTIVE,
-        )
+        self.assertEqual((task.result or {}).get("failure_code"), "GATEWAY_SIDECAR_PROGRESS_STALLED")
 
     @patch("apps.node.services.internal.node_workload.get_node_workload_blockers")
     def test_upgrade_blocked_by_workload(self, mock_blockers):
@@ -1432,6 +1400,75 @@ class NodeLifecycleTests(TestCase):
         task.refresh_from_db()
         self.assertEqual(task.status, NodeTask.Status.RUNNING)
         self.assertNotIn("verify_started_at", task.result or {})
+
+    def _ready_expired_upgrade(self, now):
+        return NodeTask.objects.create(
+            organization=self.org,
+            node=self.node,
+            kind="agent.upgrade",
+            status=NodeTask.Status.RUNNING,
+            correlation_type=node_conf.LIFECYCLE_CORRELATION_TYPE,
+            correlation_id=f"upgrade:{self.node.id}",
+            payload={"target_version": "1.2.0", "target_commit": "abc123"},
+            result={
+                "mode": "local_detached",
+                "host_upgrade_status": "success",
+                "detached_at": (now - timezone.timedelta(hours=2)).isoformat(),
+                "detached_session_id": "old",
+                "reconnect_session_id": "new",
+                "inventory_session_id": "new",
+                "observed_agent_version": "1.2.0",
+                "observed_agent_commit": "abc123",
+                "observed_capabilities": ["insight_safe_restore_v1"],
+            },
+            watchdog_deadline_at=now,
+        )
+
+    @patch("apps.node.services.internal.node_lifecycle.agent_ws_routable", return_value=True)
+    @patch("apps.node.services.internal.node_lifecycle._current_agent_session", return_value="new")
+    def test_late_ready_upgrade_finishes_stability_window_after_deadline(self, _session, _route):
+        for role in (NodeRole.AGENT, NodeRole.PROXY, NodeRole.GATEWAY):
+            with self.subTest(role=role):
+                self.node.role = role
+                self.node.save(update_fields=["role"])
+                now = timezone.now()
+                task = self._ready_expired_upgrade(now)
+                with patch("apps.node.services.internal.node_lifecycle.timezone", wraps=timezone) as clock:
+                    clock.now.return_value = now
+                    advance_node_lifecycle(org=self.org, node=self.node)
+                    task.refresh_from_db()
+                    self.assertEqual(task.status, NodeTask.Status.RUNNING)
+                    self.assertEqual(task.result["verify_started_at"], now.isoformat())
+                    lifecycle = _upgrade_lifecycle_payload(org=self.org, node=self.node, task=task)
+                    self.assertEqual(lifecycle["host_upgrade_status"], "success")
+                    self.assertEqual(lifecycle["verification_status"], "verifying")
+                    clock.now.return_value += timezone.timedelta(seconds=node_conf.UPGRADE_STABLE_SECONDS)
+                    advance_node_lifecycle(org=self.org, node=self.node)
+                    task.refresh_from_db()
+                    self.assertEqual(task.status, NodeTask.Status.SUCCESS)
+                    self.assertTrue(task.result["verified"])
+                    self.assertEqual(task.parent_task.result_payload["verification_status"], "verified")
+
+    @patch("apps.node.services.internal.node_lifecycle.agent_ws_routable", return_value=True)
+    @patch("apps.node.services.internal.node_lifecycle._current_agent_session", return_value="new")
+    def test_session_change_does_not_extend_expired_upgrade_grace(self, session, _route):
+        now = timezone.now()
+        task = self._ready_expired_upgrade(now)
+        with patch("apps.node.services.internal.node_lifecycle.timezone", wraps=timezone) as clock:
+            clock.now.return_value = now
+            advance_node_lifecycle(org=self.org, node=self.node)
+            session.return_value = "newer"
+            clock.now.return_value += timezone.timedelta(seconds=node_conf.UPGRADE_STABLE_SECONDS)
+            record_upgrade_session_observation(
+                node_id=self.node.id,
+                session_id="newer",
+                inventory={"agent_version": "1.2.0", "agent_commit": "abc123"},
+            )
+            advance_node_lifecycle(org=self.org, node=self.node)
+        task.refresh_from_db()
+        self.assertEqual(task.status, NodeTask.Status.FAILED)
+        self.assertEqual(task.result["failure_code"], "UPGRADE_VERIFICATION_TIMEOUT")
+        self.assertEqual(task.result["verify_grace_started_at"], now.isoformat())
 
     @patch("apps.node.services.internal.node_lifecycle._current_agent_session", return_value="new")
     @patch("apps.node.services.internal.node_lifecycle.agent_ws_routable", return_value=True)

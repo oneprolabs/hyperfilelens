@@ -69,6 +69,15 @@ export type NodeLifecycleInfo = {
   started_at?: string | null
   timeline?: UpgradeTimelinePhase[] | null
   download?: UpgradeDownloadProgress | null
+  host_upgrade_status?: 'pending' | 'success' | 'failed' | 'unknown'
+  verification_status?: 'not_started' | 'pending' | 'verifying' | 'verified' | 'failed' | 'recovered'
+  sidecar_progress?: {
+    phase?: string
+    bytes_done?: number
+    bytes_total?: number
+    percent?: number
+    reported_at?: string
+  }
   error?: string | null
   failure_code?: string | null
 }
