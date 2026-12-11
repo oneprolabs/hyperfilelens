@@ -24,6 +24,15 @@ class BackupSettingsCliTests(unittest.TestCase):
             with self.assertRaises(cli.Failure):
                 self.client.wizard("fixture-key", cli.arguments(["wizard", "configuration-source", value]))
 
+    def test_create_configuration_requests_automatic_name_without_name_or_language_input(self):
+        args = cli.arguments(["wizard", "create", "backup", "--request-id", ID, "--source-id", "52",
+                              "--source-path", "/data", "--repository-id", "8", "--run-now", "no"])
+        self.client.wizard("fixture-key", args)
+        self.client.request.assert_called_once_with("wizard/drafts/", "fixture-key", payload={
+            "request_id": ID, "kind": "backup", "selection": {"source_id": 52, "source_path": "/data",
+                "repository_id": 8, "run_now": False},
+        })
+
     def test_edit_intent_is_explicit_and_keeps_omitted_fields_out(self):
         args = cli.arguments(["wizard", "create", "backup_settings", "--request-id", ID, "--source-id", "52",
                               "--add-path", "/business", "--policy-id", "12", "--continue-backup", "yes"])
@@ -59,14 +68,8 @@ class BackupSettingsCliTests(unittest.TestCase):
             self.client.wizard("fixture-key", cli.arguments(argv))
         self.client.request.assert_not_called()
 
-    def test_help_example_is_source_level_and_settings_have_a_separate_run_gate(self):
+    def test_packaged_settings_guide_keeps_a_separate_run_gate(self):
         guide = (SKILL / "SKILL.md").read_text()
-        example = next(row for row in guide.splitlines() if '"Example: 1.1,' in row)
-        sample = example.split('"Example:', 1)[1].split('"', 1)[0]
-        self.assertIn("backup source", sample)
-        self.assertNotIn("/", sample)
-        self.assertNotIn(chr(92), sample)
-        self.assertNotIn("directory on", sample)
         self.assertIn("wizard configuration-source SOURCE_ID", guide)
         self.assertIn("update_backup_configuration", guide)
         self.assertIn("--continue-backup yes", guide)

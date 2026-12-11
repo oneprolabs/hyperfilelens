@@ -8,15 +8,18 @@ import secrets
 import uuid
 from unittest.mock import patch
 
+from django.test import override_settings
 from django.utils import timezone
-from rest_framework.test import APITestCase
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.test import APIClient, APITestCase
 
 from apps.agent_integration.models import IntegrationApiKey, IntegrationWizardDraft
 from apps.audit.models import AuditLog
 from apps.iam.models import Organization
 from apps.node.models import NodeToken
-from apps.protection.models import BackupPolicy, FileFilterRule, BackupConfig, BackupSourceSnapshot
+from apps.protection.models import BackupPolicy, FileFilterRule, BackupConfig, BackupSourceSnapshot, BackupSourceSnapshotDirectory
 from apps.restore.models import RestorePlan, RestoreRecord
+from apps.source.models import SourceBackupPipelineEntry
 from apps.task.models import Task
 
 BASE = "/api/v1/agent-integration/wizard/"
@@ -71,9 +74,118 @@ class ExtendedWizardTests(APITestCase):
         flows = {row["id"]: row for topic in response.json()["data"]["topics"] for row in topic["flows"]}
         for identifier in ("1.2", "2.2", "2.3", "2.4"):
             self.assertEqual(flows[identifier]["availability"], "confirmable")
-        for identifier in ("3.3", "3.4"):
+        for identifier in ("3.4", "3.5"):
             self.assertEqual(flows[identifier]["edit"], "confirmable")
         self.assertEqual(response.json()["data"]["destructive_operations"], "forbidden")
+        self.assertEqual(flows["2.2"]["source_candidates"], "restore_source")
+        self.assertEqual(flows["2.2"]["snapshot_candidates"], "restore_snapshot")
+        self.assertEqual(flows["2.2"]["root_candidates"], "restore_root")
+
+    def test_one_time_restore_candidates_match_configured_step3_agents(self):
+        for node in (self.agent, self.target):
+            node.os_name = "Linux"
+            node.save(update_fields=["os_name"])
+        browser = APIClient()
+        browser.force_authenticate(user=self.user)
+        for node in (self.agent, self.target):
+            SourceBackupPipelineEntry.objects.update_or_create(
+                organization=self.org, source_kind="agent", ref_id=node.pk, defaults={"step": 3},
+            )
+        for mode in ("legacy", "pipeline"):
+            with self.subTest(mode=mode), override_settings(SOURCE_BACKUP_SELECTABLE_QUERY_MODE=mode):
+                page = browser.get("/api/v1/source/backup-selectable/", {"step": 3, "scope": "backup_configurations"},
+                                   secure=True, HTTP_X_ORG_KEY=self.org.key)
+                self.assertEqual(page.status_code, 200, page.data)
+                expected = {row["ref_id"] for row in page.json()["data"]["results"] if row["kind"] == "agent"}
+                self.assertEqual(expected, {self.agent.pk})
+                for filters in ({}, {"name": self.agent.name}, {"source_id": self.agent.pk}):
+                    response = self.client.get(BASE + "candidates/", {"kind": "restore_source", **filters}, secure=True)
+                    self.assertEqual(response.status_code, 200, response.data)
+                    self.assertEqual({row["id"] for row in response.json()["data"]["items"]}, expected)
+        result = self.client.get(BASE + "candidates/", {"kind": "restore_source", "source_id": self.target.pk}, secure=True)
+        self.assertEqual(result.json()["data"]["items"], [])
+
+    def test_one_time_restore_distinguishes_no_snapshot_from_unavailable_source(self):
+        self.agent.os_name = "Linux"
+        self.agent.save(update_fields=["os_name"])
+        query = {"kind": "restore_snapshot", "source_id": self.agent.pk}
+        response = self.client.get(BASE + "candidates/", query, secure=True)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual([row["id"] for row in response.json()["data"]["items"]], [self.snapshot.pk])
+        filtered = self.client.get(BASE + "candidates/", {**query, "source_path": "/data"}, secure=True)
+        self.assertEqual(filtered.json()["data"], response.json()["data"])
+
+        BackupSourceSnapshot.objects.filter(pk=self.snapshot.pk).update(status=BackupSourceSnapshot.Status.FAILED)
+        response = self.client.get(BASE + "candidates/", query, secure=True)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.json()["data"], {"kind": "restore_snapshot", "items": [], "truncated": False})
+        response = self.client.get(BASE + "candidates/", {**query, "source_id": self.target.pk}, secure=True)
+        self.assertEqual(response.status_code, 404, response.data)
+        response = self.client.get(BASE + "candidates/", {"kind": "restore_snapshot"}, secure=True)
+        self.assertEqual(response.status_code, 400, response.data)
+        with patch("apps.agent_integration.services.wizard_restore.can", return_value=False):
+            for kind in ("restore_source", "restore_snapshot"):
+                response = self.client.get(BASE + "candidates/", {**query, "kind": kind}, secure=True)
+                self.assertEqual(response.status_code, 403, response.data)
+        with patch("apps.agent_integration.services.wizard_restore_inventory.visible_configurations", side_effect=PermissionDenied):
+            self.assertEqual(self.client.get(BASE + "candidates/", query, secure=True).status_code, 403)
+        with patch("apps.agent_integration.services.wizard_restore_inventory.visible_configurations", return_value=BackupConfig.objects.none()):
+            self.assertEqual(self.client.get(BASE + "candidates/", query, secure=True).status_code, 404)
+        self.assertFalse(IntegrationWizardDraft.objects.exists())
+        self.assertFalse(RestoreRecord.objects.exists())
+
+    def test_one_time_restore_roots_are_bound_to_selected_snapshot_and_permissions(self):
+        self.agent.os_name = "Linux"
+        self.agent.save(update_fields=["os_name"])
+        query = {"kind": "restore_root", "source_id": self.agent.pk, "snapshot_id": self.snapshot.pk}
+        file_root = BackupSourceSnapshotDirectory.objects.create(
+            organization_id=self.org.pk, source_snapshot=self.snapshot, backup_config_id=self.config.pk,
+            backup_config_dir_id=self.config_dir.pk + 100, source_path="/fixture/file", path_type="file",
+            repository_id=self.repository.pk, kopia_snapshot_id="fixture-file", status="available",
+        )
+        response = self.client.get(BASE + "candidates/", query, secure=True)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.json()["data"], {"kind": "restore_root", "truncated": False, "items": [
+            {"id": self.snapshot_dir.pk, "source_path": "/data", "path_type": "directory"},
+            {"id": file_root.pk, "source_path": "/fixture/file", "path_type": "file"},
+        ]})
+        response = self.client.get(BASE + "candidates/", {**query, "source_path": "/fixture/file"}, secure=True)
+        self.assertEqual([row["id"] for row in response.json()["data"]["items"]], [file_root.pk])
+        for mismatch in ({"source_id": self.target.pk}, {"snapshot_id": self.snapshot.pk + 1000}):
+            self.assertEqual(self.client.get(BASE + "candidates/", {**query, **mismatch}, secure=True).status_code, 404)
+        self.assertEqual(self.client.get(BASE + "candidates/", {"kind": "restore_root", "source_id": self.agent.pk},
+                                         secure=True).status_code, 400)
+
+        from apps.agent_integration.services import wizard
+
+        original = wizard.visible
+
+        def hide_repository(request, kind):
+            rows = original(request, kind)
+            return rows.none() if kind == "repository" else rows
+
+        with patch.object(wizard, "visible", side_effect=hide_repository):
+            response = self.client.get(BASE + "candidates/", query, secure=True)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.json()["data"]["items"], [])
+
+        # Two available roots with the same path are not a valid checklist choice.
+        file_root.source_path = "/data"
+        file_root.save(update_fields=["source_path"])
+        response = self.client.get(BASE + "candidates/", {**query, "source_path": "/data"}, secure=True)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.json()["data"]["items"], [])
+
+        self.snapshot_dir.status = BackupSourceSnapshotDirectory.Status.FAILED
+        self.snapshot_dir.save(update_fields=["status"])
+        file_root.source_path = "/"
+        file_root.save(update_fields=["source_path"])
+        response = self.client.get(BASE + "candidates/", query, secure=True)
+        self.assertEqual(response.json()["data"], {"kind": "restore_root", "items": [], "truncated": False})
+        response = self.client.get(BASE + "candidates/", {"kind": "restore_snapshot", "source_id": self.agent.pk}, secure=True)
+        self.assertEqual([row["id"] for row in response.json()["data"]["items"]], [self.snapshot.pk])
+        self.assertFalse(IntegrationWizardDraft.objects.exists())
+        self.assertFalse(RestoreRecord.objects.exists())
 
     def test_single_restore_uses_real_domain_and_is_confirmed_and_idempotent(self):
         url = self.draft("restore", self.selection)

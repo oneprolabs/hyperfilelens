@@ -49,11 +49,14 @@ class SourceArchiveTests(unittest.TestCase):
             with tarfile.open(dest, "r:gz") as bundle:
                 guide = bundle.extractfile(SKILL + "/SKILL.md").read().decode()
                 cli = bundle.extractfile(SKILL + "/scripts/hflctl.py").read().decode()
-            for value in ("Add a backup source", "Add a proxy host", "--return-draft-id", "--proxy-draft-id", "--nas-credentials-file"):
+            for value in ("Add a backup source", "Add a proxy host", "--return-draft-id", "--proxy-draft-id", "--nas-credentials-file",
+                          "Add a backup target repository", "wizard repository-options", "--repository-credentials-file"):
                 self.assertIn(value, guide)
             self.assertNotIn("](references/source-onboarding.md)", guide)
             self.assertIn("prepare_proxy_enrollment", cli)
             self.assertIn("create_source_nas", cli)
+            self.assertIn("create_repository", cli)
+            self.assertIn("repository-options", cli)
 
     def test_only_skill_source_can_be_staged(self):
         with tempfile.TemporaryDirectory() as directory:

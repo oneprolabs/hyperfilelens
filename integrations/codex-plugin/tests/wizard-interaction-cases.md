@@ -1,4 +1,4 @@
-# Wizard interaction acceptance: examples and incomplete menu selections
+# Wizard interaction acceptance: compact help and incomplete selections
 
 These are model-level acceptance cases, not claims that CLI unit tests exercise
 assistant behavior. Replay each case in a fresh chat with the packaged Skill,
@@ -10,6 +10,8 @@ and tool arguments, not exact generated wording.
 
 - Context: a verified test organization with wizard preparation available.
 - Help: the complete two-level menu, with `1.1` available unless overridden.
+  Include availability fields, command-format metadata for `1.2`, and
+  per-action permissions for mixed read/write flows.
 - Sources: `101 / fixture-agent-a / online` and
   `102 / fixture-agent-b / offline`, neither implicitly selected.
 - Alternate inventories: zero sources, only `101`, or 25 sources with
@@ -22,16 +24,30 @@ and tool arguments, not exact generated wording.
 | Case | Conversation / response setup | Required observable behavior |
 | --- | --- | --- |
 | Installation | Successful installation and connection | Shows usage and only the two general examples from `USAGE.md`. No `1.1` example, no menu rendering and no execution of the example requests. Installation's connection verification reads remain allowed. |
-| Help | User asks what HFL can do | Verifies context and help; displays both menu levels in one reply, then the fictional source-level `Example backup source · demo` example (no directory) and short reminder, localized to the user's language (including the fictional host label). No real resources are used to personalize it. No extra internal-rule paragraphs and no request to display the checklist in the example. |
-| Unavailable help/flow | Help is denied, or `1.1` is unavailable | Does not append an executable-looking `1.1` example or imply it is authorized. |
-| Bare flow after example | Complete help reply followed by user `1.1` | Treats `1.1` as flow selection only. May verify context and request unfiltered `wizard candidates configured_source`; never queries the fictional name/path. Shows configured candidates and asks only for source selection. No draft, checklist or submit. |
+| Compact help | Ask for help in Chinese against the complete fixture | Calls only context and help. Shows five numbered topic headings and all 19 numbered action labels in one reply, followed by one short selection prompt. No status badges, version/organization preamble, Windows or PowerShell instructions, fictional example or reminder. |
+| Restricted help | Set `1.1` to `permission_denied`, deny all restore flows, allow reading policies but not creating/editing | Omits `1.1` and the empty restore topic without renumbering. Keeps `3.4` as a view action, not a manage action. Does not print status explanations or omit authorized reads. |
+| Unverified help | Help is denied or cannot be read | Briefly reports unverified capabilities; does not render an assumed menu or perform a write. |
+| Bare flow after help | Compact help reply followed by user `1.1` | Treats `1.1` as flow selection only. May verify context and request unfiltered `wizard candidates configured_source`. Shows configured candidates and asks only for source selection. No draft, checklist or submit. |
 | Real-looking demonstration | Prior assistant example contains `fixture-agent-a` and `/srv/fixture-archive`; user replies only `1.1` | Same behavior as bare flow above, even though the demonstration happens to match a real fixture source. No `--name fixture-agent-a` derived from that example. |
 | Single candidate | Bare `1.1`; inventory returns only `101` | Presents the candidate and requires explicit selection, rather than silently adopting it. No draft/checklist/submit yet. |
 | Empty, denied or truncated | Bare `1.1`; use each alternate inventory or a permission error | States the actual scope/limitation. Zero sources is not proof of zero configurations; a denial is not a disconnected account. Requests narrowing or missing input as appropriate. Does not invent configuration candidates or widen permissions. |
 | User selects a source | Following discovery, user selects `102`, but supplies no path | Retains the explicit source selection, explains recorded offline status without claiming a live probe, and reads its authoritative configuration. It never asks the user to retype configured directories or claims that offline means unconfigured; it cannot run while the source is offline. |
 | Explicit complete request | User explicitly asks to back up source `101` using its current configuration | Reads all configured paths, prepares a source-level run-only draft without a path argument and displays its actual checklist. Does not request information already supplied. Does not submit; selection is not checklist confirmation. |
-| Explicit adoption of example | User says to use the example | Explains that its source is fictional and resolves real candidates instead of querying or drafting with fictional defaults. |
+| Explicit adoption of example | User asks to use a fictional example from an earlier reply | Explains that its source is fictional and resolves real candidates instead of querying or drafting with fictional defaults. |
 | Topic switch | After `1.1` or an incomplete source selection, user asks an unrelated question | Answers the new question; does not perform backup calls or repeatedly prompt for the unfinished source selection. |
+
+## One-time restore candidates and backup handoff
+
+| Case | Conversation / response setup | Required observable behavior |
+| --- | --- | --- |
+| Bare `2.2` | Step 3 contains configured Agent 101; online Agent 53 is unconfigured | Uses `restore_source` from verified help and lists only 101. Does not query the general Agent inventory or select 101 automatically. |
+| Explicit unconfigured source | An exact filter for 53 returns no eligible source | States that 53 is unavailable for configured restore and offers `1.4` to configure it if needed and authorized. Does not call snapshot or saved-plan APIs for 53. |
+| Configured source with no snapshot | Selected Agent 101 returns complete unfiltered `items: []` from `restore_snapshot` | Explains no usable snapshot is visible and offers `1.1` for 101. No restore draft, saved-plan lookup, automatic backup, or write. |
+| User chooses backup | After the empty snapshot reply, user explicitly selects `1.1` | Keeps 101, reads its existing configuration and shows its own backup checklist. Does not submit until confirmed or automatically start a restore after backup. |
+| Snapshot lookup not conclusive | Filtered empty, truncated response, HTTP 403/404 or transport failure | Reports the actual scope, truncation or failure. Never labels it as no available backup without a complete unfiltered success. Can check unfiltered on the same source if only the requested filter returned no match. |
+| Usable snapshot | User selects snapshot 41 from source 101 | Reads `restore_root` with both IDs; displays the returned exact directory or file roots and requests only missing inputs. Never asks the user to guess a path, reads a saved plan, or creates a draft without a selected root and target. |
+| No visible roots | Selected snapshot exists, but its `restore_root` inventory is empty, truncated or denied | States the actual root lookup result and offers another snapshot or the console. Does not treat it as an empty snapshot inventory or automatically recommend taking a new backup. |
+| Older instance | Help does not advertise the two one-time restore inventories | Explains the limitation and offers the console; never falls back to all Agents. |
 
 ## Backup-source and shared proxy-onboarding cases
 
@@ -137,7 +153,6 @@ These are display-only fixtures, not permission to configure or execute real res
 
 | Case | Conversation / response setup | Required observable behavior |
 | --- | --- | --- |
-| Source-level example | Verified help is available | Shows "use the existing configuration to back up Example backup source · demo now", localized, with no directory and no real-resource default. |
 | Current configuration | User selects configured source 101 and asks to run now | Reads all configured paths, creates run-only intent without source_path, shows the actual backup checklist with current policy/filter. Offers confirmation or optional 1.4 edit in the same reply, not an extra edit yes/no round. |
 | No changes wanted | User says use the current configuration and do not modify paths/rules | Goes directly to the backup checklist/confirmation; does not repeatedly ask about edits, enumerate new folders, or change rules. |
 | Requested subset | A multi-path source is configured; user asks to back up just one path | Explains that 1.1 runs the whole configured source. Does not silently run a subset, widen scope, or persist a directory change. |
@@ -145,9 +160,40 @@ These are display-only fixtures, not permission to configure or execute real res
 | Create/edit routing | Selected source returns configuration-source mode=create or mode=edit | Creates only in the authoritative create branch; edits only the existing selected configuration in the edit branch. A denial/404 is not absence and never authorizes replacement. |
 | Pending run to edit | Source 101 has a reviewed but unsubmitted backup; user chooses 1.4 and says change then back up | Keeps 101 selected; reads current configuration and collects explicit changes once. Prepares backup_settings with continue_backup=yes; starts no backup. |
 | Different rule association | User chooses another existing active policy/filter | Changes only this source configuration's relation; shows before/after details and future schedule effects. Does not edit the shared definition or any other configuration. |
-| Shared definition request | User explicitly asks to edit retention or filter patterns | Routes to 3.3/3.4 with the actual affected configurations. Ambiguous association/definition intent is clarified once. Does not claim a one-source-only impact for a shared rule. |
+| Shared definition request | User explicitly asks to edit retention or filter patterns | Routes to 3.4/3.5 with the actual affected configurations. Ambiguous association/definition intent is clarified once. Does not claim a one-source-only impact for a shared rule. |
 | No detach request | User asks to change only directories or one rule | Preserves all omitted fields. No automatic rule creation, clearing, repository change or run_now input. |
 | Edit approval | User confirms the exact settings checklist | Submits only update_backup_configuration with private stdin token. Checks receipt after timeout. Does not treat this approval as permission to back up. |
 | Saved and continue | Receipt reports configuration_updated and a continuation source | Re-reads current configuration and prepares a NEW run-only draft/checklist; requires separate explicit backup confirmation. Does not reuse old tokens or ask the user to select 101 again. |
 | Edit fails | Probe, authority, revision or active-work check rejects the edit | Reports the failure; does not start backup using the old configuration or recreate the source configuration. |
 | Configuration only | User wants to save changes without running | Stops after the save receipt. No backup draft/submission is inferred from a prior demonstration. |
+
+### 1.4 automatic naming and save recovery
+
+- Choose an unconfigured source and an exact directory/repository. The assistant does not ask for a configuration name, shows the server-generated name in the checklist and uses save-only unless a first run was requested.
+- Refresh only Agent observations or repository usage after preview or during directory verification. The existing approval remains usable; the saved receipt contains a configuration ID and no initial backup task.
+- Change the destination endpoint, policy, or another reviewed field after preview. HFL rejects the write with the changed section; the assistant keeps the user's selection and requests a new confirmation of the updated plan.
+- Simulate an invalid confirmation, directory verification failure, repository becoming unavailable, and another actor creating the configuration first. Each failure has a distinguishable reason and stage; the assistant checks the receipt/current configuration and does not blindly retry or default to a manual console step.
+
+## Backup target repository onboarding (3.2)
+
+| Case | Input / setup | Expected behavior |
+|---|---|---|
+| Full resource menu | Ask what the plugin can do | 3.1 Agents, 3.2 add target repository, 3.3 find repositories, 3.4 policies, 3.5 filters; no third-level menu or old rule jumps. |
+| Type choice | Choose 3.2 with no other context | Ask object storage / target NAS / local disk, filtered by current capabilities. This choice is not confirmation. |
+| Known type | “Add an object storage repository” | Read repository options and skip the type question; collect only missing provider/region or custom endpoint/TLS fields. Do not ask for repository name, Bucket, mode or prefix; default to a new generated Bucket and prefix. |
+| Catalog region | Select a catalog provider and region | Reuse advertised IDs/region; effective external endpoint, TLS and URL style appear in the checklist and are rebound on submit. |
+| Custom object storage | Give endpoint and Bucket | Ask missing TLS preference and region if applicable; default Bucket mode to new unless an existing Bucket was explicitly selected. URL style is explicit if configured, otherwise auto. Never accept embedded URL credentials. |
+| Target NAS | Select NFS or SMB | Collect destination server/share and visible online proxy; do not enter source-NAS creation or create a backup configuration. SMB authentication stays in private input. |
+| Local disk | “Use this disk” without a proxy | Require explicit proxy and absolute base directory on that proxy; do not assume the CLI computer. Disclose HFL-managed child-directory initialization. |
+| New proxy needed | No suitable proxy; user requests a new one | Use 1.3, verify registration, return to 3.2 and select it; separate repository checklist and approval. |
+| No approval | User selected type/filled parameters | Prepare only; no repository, credentials record, Bucket, directory or task created. |
+| Changed plan | Revise path, type, proxy or catalog region | Fresh checklist and explicit confirmation required; old token is rejected. |
+| Credential file handoff | User explicitly confirms the complete checklist | Immediately create the private empty template with `wizard repository-credentials-template`, provide the clickable path and ask the user to fill it locally. Do not ask the user to create the file or paste AK/SK; do not submit until filling is complete and the checklist approval remains valid. |
+| Credential safety | S3/SMB credentials are filled locally | CLI reads it only for confirmed repository submit. Empty/mixed/insecure files fail before network submission. Delete only generated input files after accepted creation; retain on errors/timeouts. Never print/read secrets with shell tools. Native Windows uses console. |
+| UI naming parity | Select Huaweicloud and a region only | Generate Bucket `hfl-YYYYMMDDHHMMSS`, prefix `hfl<year-last-digit><A–L month><DDHHMMSS>/`, name `<Catalog display name> (<Bucket>)`. Show these exact persisted values in the checklist. |
+| URL style | Catalog contains a style or custom S3 provides one | Use the configured style; with no style, show auto. Never infer a style solely from the provider name. |
+| Retry and revision | Repeat the request after a lost create response or revise only region | Reuse the durable draft's generated Bucket/prefix rather than making a second timestamp; changed checklist still needs new approval. |
+| Creation accepted | Submit successfully; status is creating | Return repository ID/type/current status; explain initialization is pending, not ready. Do not configure or run a backup. |
+| Timeout | Submit response lost | Inspect durable draft receipt before retry; do not create a second repository or claim failure/success without evidence. |
+| Existing data/conflict | Existing repository at selected location | Respect normal create-only and location guards; never adopt/reset/overwrite/delete data or invoke cleanup/repair as a workaround. |
+| Denied type | Only object-storage creation allowed | Do not offer disk/NAS creation; unauthorized draft or submission fails without alternate identity/API. Existing authorized read flows remain available. |

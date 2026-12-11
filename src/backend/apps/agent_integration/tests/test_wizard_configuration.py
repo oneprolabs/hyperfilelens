@@ -13,7 +13,7 @@ from apps.agent_integration.models import IntegrationApiKey, IntegrationDeviceCr
 from apps.audit.models import AuditLog
 from apps.iam.models import Membership, Organization
 from apps.node.models import Node
-from apps.protection.models import BackupConfig, BackupSourceSnapshot
+from apps.protection.models import BackupConfig, BackupPolicy, BackupSourceSnapshot
 from apps.storage.repositories.models import Repository
 from apps.storage.services.internal.repository_location import (
     mark_repository_location_owned,
@@ -64,9 +64,10 @@ class WizardConfigurationTests(APITestCase):
                                  HFL_INTEGRATION_WIZARD_BACKUP_CONFIG_KEY_IDS=ids if create else set(),
                                  HFL_INTEGRATION_WIZARD_BACKUP_RUN_KEY_IDS=ids if run else set())
 
-    def draft(self, *, run_now=False, **extra):
+    def draft(self, *, run_now=False, legacy_name=True, **extra):
+        naming = {"configuration_name": "Music backup"} if legacy_name else {}
         result = self.client.post(BASE + "drafts/", {"request_id": str(uuid.uuid4()), "kind": "backup", "selection": {
-            "configuration_name": "Music backup", "source_id": self.source.pk, "source_path": "/data/music",
+            **naming, "source_id": self.source.pk, "source_path": "/data/music",
             "repository_id": self.repo.pk, "run_now": run_now, **extra,
         }}, format="json", secure=True)
         self.assertEqual(result.status_code, 200, result.data)
@@ -89,7 +90,8 @@ class WizardConfigurationTests(APITestCase):
             self.assertEqual(plan["operation"], "save_backup_configuration")
             probe.assert_not_called()
             self.assertFalse(BackupConfig.objects.exists())
-            self.assertEqual(self.submit(url, {**confirm, "confirmation_token": "bogus"}).status_code, 409)
+            self.assert_conflict(self.submit(url, {**confirm, "confirmation_token": "bogus"}),
+                                 "CONFIG_CONFIRMATION_INVALID", "confirmation")
             probe.assert_not_called()
             response = self.submit(url, confirm)
             self.assertEqual(response.status_code, 200, response.data)
@@ -103,6 +105,127 @@ class WizardConfigurationTests(APITestCase):
             probe.assert_called_once()
             run.assert_not_called()
             self.assertFalse(Task.objects.filter(task_type=Task.Type.BACKUP).exists())
+
+    def test_automatic_names_stay_english_and_appear_in_receipt(self):
+        with self.grants(run=True), patch(PROBE, return_value=self.probe_result), patch(START) as run:
+            for language in (None, "en", "es", "zh-hans"):
+                with self.subTest(language=language):
+                    naming = {} if language is None else {"configuration_language": language}
+                    plan, _ = self.confirmation(self.draft(legacy_name=False, **naming))
+                    self.assertEqual(plan["configuration_name"], "Backup-01-Test Agent")
+            plan, _ = self.confirmation(self.draft(legacy_name=False, run_now=True, configuration_language="en"))
+            self.assertEqual(plan["operation"], "create_and_run_backup")
+            url = self.draft(legacy_name=False, configuration_language="zh-hans")
+            plan, confirm = self.confirmation(url)
+            self.assertEqual(plan["configuration_name"], "Backup-01-Test Agent")
+            saved = self.submit(url, confirm)
+            self.assertEqual(saved.status_code, 200, saved.data)
+            result = saved.json()["data"]
+            self.assertEqual(result["configuration_name"], plan["configuration_name"])
+            self.assertEqual(BackupConfig.objects.get(pk=result["backup_config_id"]).name, plan["configuration_name"])
+            self.assertEqual(self.client.get(url, secure=True).json()["data"]["execution"], result)
+            run.assert_not_called()
+
+    def test_heartbeat_and_usage_observations_keep_the_same_confirmation(self):
+        def refresh_observations():
+            seen = timezone.now() + timedelta(seconds=10)
+            Node.objects.filter(pk=self.source.pk).update(updated_at=seen, last_seen_at=seen, availability_updated_at=seen)
+            Repository.objects.filter(pk=self.repo.pk).update(updated_at=seen, last_checked_at=seen,
+                metrics_last_attempt_at=seen, estimated_usage_bytes=123)
+
+        def probe_and_refresh(**_kwargs):
+            refresh_observations()
+            return self.probe_result
+
+        with self.grants(), patch(PROBE, side_effect=probe_and_refresh) as probe:
+            url = self.draft(legacy_name=False)
+            plan, confirm = self.confirmation(url)
+            refresh_observations()
+            self.assertEqual(self.confirmation(url)[0], plan)
+            saved = self.submit(url, confirm)
+            self.assertEqual(saved.status_code, 200, saved.data)
+            self.assertEqual(saved.json()["data"]["initial_backup"], "not_requested")
+            probe.assert_called_once()
+            self.assertFalse(Task.objects.filter(task_type=Task.Type.BACKUP).exists())
+
+    def test_real_repository_endpoint_change_is_blocked_without_exposing_values(self):
+        def change_endpoint(**_kwargs):
+            self.repo.config = {**self.repo.config, "endpoint": "new-private-target.example.test"}
+            self.repo.save(update_fields=["config", "updated_at"])
+            return self.probe_result
+
+        with self.grants(), patch(PROBE, side_effect=change_endpoint):
+            url = self.draft(legacy_name=False)
+            plan, confirm = self.confirmation(url)
+            self.assertNotIn("s3.example.test", str(plan))
+            response = self.submit(url, confirm)
+            self.assert_conflict(response, "CONFIG_RESOURCE_CHANGED", "commit", changed_sections=["repository"])
+            self.assertNotIn("new-private-target.example.test", str(response.data))
+            self.assertFalse(BackupConfig.objects.exists())
+            self.assertFalse(self.client.get(url, secure=True).json()["data"].get("execution"))
+
+    def test_policy_schedule_change_invalidates_confirmation_before_probe(self):
+        policy = BackupPolicy.objects.create(organization_id=self.org.pk, name="Business schedule",
+                                             schedule={"enabled": True, "time": "02:00"})
+        if get_authz_provider() is not None:
+            from apps.membership.models import ResourceOwner
+
+            ResourceOwner.objects.create(organization=self.org, resource_type="backup_policy",
+                                         resource_id=policy.pk, owner=self.key.user)
+        with self.grants(run=True), patch(PROBE) as probe:
+            url = self.draft(legacy_name=False, policy_id=policy.pk)
+            plan, confirm = self.confirmation(url)
+            self.assertTrue(plan["scheduled_backup_enabled"])
+            policy.schedule = {"enabled": True, "time": "03:00"}
+            policy.save(update_fields=["schedule", "updated_at"])
+            self.assert_conflict(self.submit(url, confirm), "CONFIG_RESOURCE_CHANGED", "confirmation", changed_sections=["policy"])
+            probe.assert_not_called()
+            self.assertFalse(BackupConfig.objects.exists())
+
+    def test_reenrollment_requires_new_confirmation_even_for_the_same_source_id(self):
+        def reenroll(**_kwargs):
+            Node.objects.filter(pk=self.source.pk).update(installation_id="different-installation")
+            return self.probe_result
+
+        with self.grants(), patch(PROBE, side_effect=reenroll):
+            url = self.draft(legacy_name=False)
+            _, confirm = self.confirmation(url)
+            self.assert_conflict(self.submit(url, confirm), "CONFIG_RESOURCE_CHANGED", "commit", changed_sections=["source"])
+            self.assertFalse(BackupConfig.objects.exists())
+
+    def test_concurrent_configuration_is_preserved_and_reported(self):
+        def create_other_configuration(**_kwargs):
+            BackupConfig.objects.create(organization_id=self.org.pk, source_type="agent", source_ref_id=self.source.pk,
+                                        repository_id=self.repo.pk, name="Already configured")
+            return self.probe_result
+
+        with self.grants(), patch(PROBE, side_effect=create_other_configuration):
+            url = self.draft(legacy_name=False)
+            _, confirm = self.confirmation(url)
+            self.assert_conflict(self.submit(url, confirm), "CONFIG_ALREADY_EXISTS", "commit")
+            self.assertEqual(BackupConfig.objects.get().name, "Already configured")
+            self.assertFalse(Task.objects.filter(task_type=Task.Type.BACKUP).exists())
+
+    def assert_conflict(self, response, reason, stage, **meta):
+        self.assertEqual(response.status_code, 409, response.data)
+        problem = response.json()["data"]
+        code = "AGENT_INTEGRATION." + reason
+        self.assertEqual(problem["code"], code)
+        self.assertEqual(problem["meta"], {"stage": stage, **meta})
+        event = AuditLog.objects.get(request_id=problem["request_id"], metadata__reason_code=code)
+        self.assertEqual(event.metadata["stage"], stage)
+        self.assertFalse(event.request_body)
+
+    def test_repository_becoming_unavailable_does_not_bypass_live_gate(self):
+        def make_repository_unavailable(**_kwargs):
+            Repository.objects.filter(pk=self.repo.pk).update(status=Repository.Status.CREATING)
+            return self.probe_result
+
+        with self.grants(), patch(PROBE, side_effect=make_repository_unavailable):
+            url = self.draft(legacy_name=False)
+            _, confirm = self.confirmation(url)
+            self.assert_conflict(self.submit(url, confirm), "CONFIG_REPOSITORY_UNAVAILABLE", "commit")
+            self.assertFalse(BackupConfig.objects.exists())
 
     def test_create_and_run_persists_real_domain_task_and_reuses_receipt(self):
         with self.grants(run=True), patch(PROBE, return_value=self.probe_result) as probe:
@@ -131,7 +254,7 @@ class WizardConfigurationTests(APITestCase):
             url = self.draft()
             _, confirm = self.confirmation(url)
             probe.return_value = {**self.probe_result, "is_dir": False}
-            self.assertEqual(self.submit(url, confirm).status_code, 409)
+            self.assert_conflict(self.submit(url, confirm), "CONFIG_DIRECTORY_UNVERIFIED", "directory_probe")
             self.assertFalse(BackupConfig.objects.exists())
 
             def probe_then_change(**_kwargs):

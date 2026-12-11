@@ -4925,9 +4925,8 @@ function prevCreate() {
 }
 
 function defaultCreateBackupNameForGroup(group: WizardSourceGroup, index: number) {
-  const base = t('protection.backupsPage.nameDefaultPrefix')
   const order = String(index + 1).padStart(2, '0')
-  return `${base}-${order}-${group.sourceName}`
+  return `Backup-${order}-${group.sourceName}`
 }
 
 function createBackupNameForGroup(group: WizardSourceGroup, index: number) {

@@ -14,6 +14,43 @@ DRAFT = "11000000-0000-4000-8000-000000000001"
 
 
 class ExtendedCliTests(unittest.TestCase):
+    def test_one_time_restore_inventories_are_read_only_and_source_scoped(self):
+        client = hflctl.Client("https://hfl.example.test")
+        empty = {"kind": "restore_snapshot", "items": [], "truncated": False}
+        client.request = Mock(return_value=empty)
+        args = hflctl.arguments(["wizard", "candidates", "restore_snapshot"])
+        with self.assertRaises(hflctl.Failure):
+            client.wizard("fixture-key", args)
+        client.request.assert_not_called()
+
+        args = hflctl.arguments(["wizard", "candidates", "restore_source", "--source-id", "53"])
+        client.wizard("fixture-key", args)
+        client.request.assert_called_once_with("wizard/candidates/", "fixture-key",
+                                               {"kind": "restore_source", "source_id": 53})
+        args = hflctl.arguments(["wizard", "candidates", "restore_snapshot", "--source-id", "53"])
+        self.assertEqual(client.wizard("fixture-key", args), empty)
+        client.request.assert_called_with("wizard/candidates/", "fixture-key",
+                                          {"kind": "restore_snapshot", "source_id": 53})
+        client.request.side_effect = hflctl.Failure("permission denied")
+        with self.assertRaisesRegex(hflctl.Failure, "permission denied"):
+            client.wizard("fixture-key", args)
+
+    def test_restore_roots_require_source_and_snapshot_and_use_only_a_read(self):
+        client = hflctl.Client("https://hfl.example.test")
+        client.request = Mock(return_value={"kind": "restore_root", "items": [], "truncated": False})
+        for argv in (("restore_root", "--source-id", "53"), ("restore_root", "--snapshot-id", "41"),
+                     ("snapshot", "--source-id", "53", "--snapshot-id", "41")):
+            with self.assertRaises(hflctl.Failure):
+                client.wizard("fixture-key", hflctl.arguments(["wizard", "candidates", *argv]))
+        client.request.assert_not_called()
+        args = hflctl.arguments(["wizard", "candidates", "restore_root", "--source-id", "53", "--snapshot-id", "41",
+                                 "--source-path", "/fixture/file"])
+        result = client.wizard("fixture-key", args)
+        self.assertEqual(result["kind"], "restore_root")
+        client.request.assert_called_once_with("wizard/candidates/", "fixture-key", {
+            "kind": "restore_root", "source_id": 53, "snapshot_id": 41, "source_path": "/fixture/file",
+        })
+
     def test_remote_windows_issues_once_and_returns_the_server_command_verbatim(self):
         client = hflctl.Client("https://hfl.example.test")
         server_result = {"state": "enrollment_prepared", "draft_id": DRAFT, "platform": "windows",

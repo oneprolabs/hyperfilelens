@@ -51,9 +51,8 @@ AUTH_FAILURES = {
 }
 
 
-def integration_error_code(response):
-    # The error body is untrusted. Only callers' allowlisted codes may reach
-    # stderr; never print error titles, diagnostics, paths or other raw fields.
+def integration_problem(response):
+    # The body is untrusted. Callers must allowlist the values used on stderr.
     try:
         limit = 8192
         raw = response.read(limit + 1)
@@ -62,10 +61,14 @@ def integration_error_code(response):
         if isinstance(data, dict) and isinstance(data.get("code"), str):
             prefix = "AGENT_INTEGRATION."
             if data["code"].startswith(prefix):
-                return data["code"][len(prefix):]
+                return data["code"][len(prefix):], data
     except (OSError, ValueError, RecursionError, http.client.HTTPException):
         pass
-    return None
+    return None, {}
+
+
+def integration_error_code(response):
+    return integration_problem(response)[0]
 
 
 def unauthorized_failure(response):
@@ -94,8 +97,37 @@ DESTINATION_FAILURES = {
 }
 
 
+CONFIGURATION_FAILURES = {
+    "CONFIG_CONFIRMATION_INVALID": "The confirmation is invalid or expired. Inspect the draft, then review a fresh checklist.",
+    "CONFIG_RESOURCE_CHANGED": "A reviewed setting or linked resource changed. Review and confirm a fresh checklist.",
+    "CONFIG_DIRECTORY_UNVERIFIED": "The Agent could not verify the selected directory. Check the exact path and Agent access.",
+    "CONFIG_REPOSITORY_UNAVAILABLE": "The selected repository or external route is not ready. Inspect the repository before proceeding.",
+    "CONFIG_ALREADY_EXISTS": "A backup configuration already exists for this Agent. Check its current configuration in flow 1.4; do not create a duplicate.",
+    "CONFIG_SOURCE_UNAVAILABLE": "The selected Agent is unavailable. Verify it is active and online.",
+    "CONFIG_SELECTION_INCOMPLETE": "The draft is missing a required backup configuration selection. Check the source, directory, repository and run intent.",
+    "CONFIG_DRAFT_UNAVAILABLE": "The draft is closed, expired, or already used. Inspect its receipt before preparing another draft.",
+    "CONFIG_SAVE_REJECTED": "HFL rejected saving the configuration. Inspect the draft receipt and use the request ID to diagnose failure.",
+}
+
+
 def wizard_conflict(response):
-    code = integration_error_code(response)
+    code, problem = integration_problem(response)
+    if code in CONFIGURATION_FAILURES:
+        message = "[AGENT_INTEGRATION.{}] {}".format(code, CONFIGURATION_FAILURES[code])
+        meta = problem.get("meta")
+        if isinstance(meta, dict):
+            stage = meta.get("stage")
+            if stage in ("checklist", "confirmation", "directory_probe", "commit"):
+                message += " Stage: {}.".format(stage)
+            changed = meta.get("changed_sections")
+            if isinstance(changed, list):
+                sections = [name for name in ("configuration", "source", "repository", "policy", "filter") if name in changed]
+                if sections:
+                    message += " Changed sections: {}.".format(", ".join(sections))
+        request_id = problem.get("request_id")
+        if isinstance(request_id, str) and (re.fullmatch(r"[a-fA-F0-9]{32}", request_id) or UUID.fullmatch(request_id)):
+            message += " Request ID: {}.".format(request_id)
+        return Failure(message)
     if code in DESTINATION_FAILURES:
         return Failure("[AGENT_INTEGRATION.{}] {}".format(code, DESTINATION_FAILURES[code]))
     return Failure("The HFL draft changed, expired, or cannot be created; reload its current state.")
@@ -328,6 +360,8 @@ class Client:
         operation = args.wizard_action
         if operation == "help":
             return self.request("wizard/help/", key)
+        if operation == "repository-options":
+            return self.request("wizard/repository-options/", key)
         if operation == "windows-install-command":
             if not args.show_sensitive_command:
                 raise Failure("Use --show-sensitive-command only to deliver the requested Windows command privately to its user.")
@@ -365,11 +399,20 @@ class Client:
                 raise Failure("Do not put credentials in directory requests.")
             return self.request("wizard/path-inventory/", key, payload={"queries": queries}, timeout=60)
         if operation == "candidates":
+            if args.kind == "restore_snapshot" and (args.source_id is None or args.name is not None):
+                raise Failure("Select a configured restore source ID before listing one-time restore snapshots.")
+            if args.kind == "restore_root":
+                if args.source_id is None or args.snapshot_id is None or args.name is not None or args.start is not None or args.end is not None:
+                    raise Failure("Select both a restore source ID and an exact snapshot ID to list backed-up roots.")
+            elif args.snapshot_id is not None:
+                raise Failure("Snapshot ID is only supported when listing one-time restore roots.")
             query = {"kind": args.kind}
             if args.name is not None:
                 query["name"] = args.name
             if args.source_id is not None:
                 query["source_id"] = args.source_id
+            if args.snapshot_id is not None:
+                query["snapshot_id"] = args.snapshot_id
             if args.source_path is not None:
                 query["source_path"] = args.source_path
             if args.start is not None or args.end is not None:
@@ -408,6 +451,9 @@ class Client:
             credential_file = getattr(args, "nas_credentials_file", None)
             if credential_file and args.confirmed != "create_source_nas":
                 raise Failure("A NAS credentials file is only accepted for confirmed NAS source creation.")
+            repository_file = getattr(args, "repository_credentials_file", None)
+            if repository_file and args.confirmed != "create_repository":
+                raise Failure("A repository credentials file is only accepted for confirmed repository creation.")
             stream = sys.stdin if stdin is None else stdin
             if stream.isatty():
                 raise Failure("Pass the checklist confirmation token through private noninteractive stdin.")
@@ -417,9 +463,15 @@ class Client:
             payload = {"version": args.version, "confirmation_token": token, "confirmed": args.confirmed}
             if credential_file:
                 payload["nas_credentials"] = read_private_nas_credentials(credential_file)
-            if args.confirmed in ("update_backup_directories", "update_backup_configuration", "create_restore_plan", "run_restore_plan"):
-                return self.request(endpoint + "submit/", key, payload=payload, timeout=120)
-            return self.request(endpoint + "submit/", key, payload=payload)
+            if repository_file:
+                payload["repository_credentials"] = read_private_repository_credentials(repository_file)
+            if args.confirmed in ("create_repository", "update_backup_directories", "update_backup_configuration", "create_restore_plan", "run_restore_plan"):
+                result = self.request(endpoint + "submit/", key, payload=payload, timeout=120)
+            else:
+                result = self.request(endpoint + "submit/", key, payload=payload)
+            if repository_file and result.get("state") == "repository_created":
+                remove_generated_repository_credentials(repository_file)
+            return result
         if operation == "cancel":
             return self.request(endpoint, key, method="DELETE")
         return self.request(endpoint, key, payload={"version": args.version, "selection": wizard_selection(args)}, method="PATCH")
@@ -437,26 +489,90 @@ def restore_mapping(value):
 
 
 def wizard_selection(args):
-    fields = ("clear_policy", "clear_filter", "continue_backup", "scope", "snapshot_policy", "plan_enabled", "create_missing_target_directories", "mappings", "source_id", "repository_id", "policy_id", "filter_id", "snapshot_id", "source_path", "target_path", "run_now", "configuration_name",
+    fields = ("repository_name", "repo_type", "s3_platform", "s3_bucket", "s3_bucket_mode", "s3_endpoint", "s3_region", "s3_prefix", "s3_url_style", "use_tls", "repository_path", "clear_policy", "clear_filter", "continue_backup", "scope", "snapshot_policy", "plan_enabled", "create_missing_target_directories", "mappings", "source_id", "repository_id", "policy_id", "filter_id", "snapshot_id", "source_path", "target_path", "run_now", "configuration_name", "configuration_language",
               "rule_name", "daily_time", "schedule_timezone", "retention_days", "recent_points", "ignore_patterns",
               "ignore_cache_directories", "current_filesystem_only", "large_file_bytes_max",
               "target_source_id", "plan_id", "rule_id", "is_active", "host_name", "platform", "add_paths", "remove_paths",
               "return_draft_id", "proxy_draft_id", "proxy_choice", "proxy_id", "source_name", "nas_protocol", "nas_server", "nas_path",
               "deployment_method", "remote_host", "remote_user", "remote_port")
     selection = {field: getattr(args, field) for field in fields if getattr(args, field, None) is not None}
-    for field in ("run_now", "ignore_cache_directories", "current_filesystem_only", "is_active", "continue_backup", "plan_enabled", "create_missing_target_directories"):
+    for field in ("use_tls", "run_now", "ignore_cache_directories", "current_filesystem_only", "is_active", "continue_backup", "plan_enabled", "create_missing_target_directories"):
         if field in selection:
             selection[field] = selection[field] == "yes"
     return selection
 
 
 def read_private_nas_credentials(filename):
+    return _read_private_credentials(filename, repository=False)
+
+
+def read_private_repository_credentials(filename):
+    return _read_private_credentials(filename, repository=True)
+
+
+def create_repository_credentials_template(repository_type, *, draft_id=None):
+    if os.name == "nt":
+        raise Failure("Private repository credential files on native Windows require the HFL console; no file was created.")
+    if repository_type not in ("s3", "smb"):
+        raise Failure("Choose s3 or smb for a private repository credentials template.")
+    if draft_id is not None and not matches(UUID, draft_id):
+        raise Failure("Use a valid wizard draft UUID for the private credentials template.")
+    store = EnvStore()
+    store._directory(create=True)
+    values = (
+        {"access_key_id": "", "secret_access_key": "", "session_token": ""}
+        if repository_type == "s3" else
+        {"smb_username": "", "smb_password": "", "smb_domain": ""}
+    )
+    fd, name = tempfile.mkstemp(prefix=".hfl-repository-credentials-", suffix=".json", dir=str(store.path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(values, stream, ensure_ascii=True, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        info = Path(name).lstat()
+        store._check_file(info)
+    except BaseException:
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
+        raise
+    return {
+        "state": "repository_credentials_template_created",
+        "repository_type": repository_type,
+        "path": str(Path(name).resolve()),
+        "fields": list(values),
+        "private": True,
+        "draft_id": draft_id,
+        "instructions": "Fill this file locally; never paste credential values into chat or command arguments.",
+    }
+
+
+def remove_generated_repository_credentials(filename):
+    if not filename or os.name == "nt":
+        return
+    path = Path(filename)
+    parent = EnvStore().path.parent
+    try:
+        if path.parent.resolve() != parent.resolve() or not path.name.startswith(".hfl-repository-credentials-"):
+            return
+        info = path.lstat()
+        EnvStore()._check_file(info)
+        path.unlink()
+    except (OSError, Failure):
+        # A failed cleanup must not turn a successful repository submission into a failure.
+        return
+
+
+def _read_private_credentials(filename, *, repository):
     """Only the client reads this private input; it is never part of a draft or stdout."""
     if os.name == "nt":
-        raise Failure("Private NAS credentials-file input on native Windows requires the HFL console; no file was read.")
+        raise Failure("Private credentials-file input on native Windows requires the HFL console; no file was read.")
     path = Path(filename)
     if not path.is_absolute() or path.suffix != ".json" or path.resolve() != path or not path.parent.is_dir():
-        raise Failure("Choose an absolute, non-symlink private NAS credentials JSON file.")
+        raise Failure("Choose an absolute, non-symlink private credentials JSON file.")
     parent = path.parent.stat()
     if parent.st_uid != os.getuid() or parent.st_mode & 0o022:
         raise Failure("The credentials directory must belong to the current user and not be writable by others.")
@@ -473,6 +589,20 @@ def read_private_nas_credentials(filename):
         if len(raw) > 8192:
             raise Failure("The credentials file exceeds the private input limit.")
         values = json.loads(raw.decode("utf-8"))
+        if repository:
+            allowed = {"access_key_id", "secret_access_key", "session_token", "smb_username", "smb_password", "smb_domain"}
+            if (not isinstance(values, dict) or not values or set(values) - allowed
+                    or not all(isinstance(value, str) and len(value) <= (4096 if key in {"secret_access_key", "session_token", "smb_password"} else 256)
+                               for key, value in values.items())):
+                raise Failure("Use only S3 or SMB credential fields in the private repository credentials file.")
+            s3 = {"access_key_id", "secret_access_key", "session_token"}
+            smb = {"smb_username", "smb_password", "smb_domain"}
+            required = ("access_key_id", "secret_access_key") if set(values) <= s3 else ("smb_username", "smb_password")
+            if not (set(values) <= s3 or set(values) <= smb) or any(not values.get(key, "").strip() for key in required):
+                raise Failure("Fill the required S3 or SMB credentials locally before submitting; do not paste them into chat.")
+            # Empty optional template fields must be omitted (session_token is
+            # optional, but the API rejects an explicitly blank token).
+            return {key: value for key, value in values.items() if key not in {"session_token", "smb_domain"} or value}
         if (not isinstance(values, dict) or set(values) - {"username", "password", "domain"}
                 or not all(isinstance(value, str) for value in values.values())
                 or not values.get("username") or not values.get("password")
@@ -480,7 +610,7 @@ def read_private_nas_credentials(filename):
             raise Failure("Use only username, password and optional domain in the private NAS credentials file.")
         return values
     except (OSError, ValueError, UnicodeError):
-        raise Failure("The private NAS credentials file could not be safely read; no content was printed.") from None
+        raise Failure("The private credentials file could not be safely read; no content was printed.") from None
     finally:
         if fd is not None:
             os.close(fd)
@@ -960,6 +1090,11 @@ def arguments(argv):
     wizard = commands.add_parser("wizard", allow_abbrev=False)
     actions = wizard.add_subparsers(dest="wizard_action")
     actions.add_parser("help", allow_abbrev=False)
+    actions.add_parser("repository-options", allow_abbrev=False)
+    credentials_template = actions.add_parser("repository-credentials-template", allow_abbrev=False,
+                                               help="Create a private local S3/SMB credential input template; never prints secrets.")
+    credentials_template.add_argument("--repo-type", choices=("s3", "smb"), default="s3")
+    credentials_template.add_argument("--draft-id")
     route = actions.add_parser("host-route", allow_abbrev=False,
                                help="Read-only source-host onboarding defaults; no connection or draft is created.")
     route.add_argument("--platform", choices=("linux", "macos", "windows"))
@@ -977,9 +1112,11 @@ def arguments(argv):
     paths.add_argument("--limit", type=int, default=100)
     paths.add_argument("--cursor", default="")
     candidates = actions.add_parser("candidates", allow_abbrev=False)
-    candidates.add_argument("kind", choices=("source", "configured_source", "proxy", "nas", "repository", "policy", "filter", "snapshot", "restore_plan"))
+    candidates.add_argument("kind", choices=("source", "configured_source", "proxy", "nas", "repository", "policy", "filter", "snapshot", "restore_plan",
+                                             "restore_source", "restore_snapshot", "restore_root"))
     candidates.add_argument("--name", help="Exact visible resource name; do not supply credentials.")
     candidates.add_argument("--source-id", type=int)
+    candidates.add_argument("--snapshot-id", type=int)
     candidates.add_argument("--source-path")
     candidates.add_argument("--start")
     candidates.add_argument("--end")
@@ -991,7 +1128,7 @@ def arguments(argv):
     for operation in ("create", "show", "revise", "cancel", "checklist", "submit", "export-host", "install-command", "install-host"):
         draft = actions.add_parser(operation, allow_abbrev=False)
         if operation == "create":
-            draft.add_argument("kind", choices=("backup", "backup_paths", "backup_settings", "restore", "restore_plan", "restore_plan_run", "host", "proxy_host", "source_nas", "backup_policy", "file_filter_rule"))
+            draft.add_argument("kind", choices=("repository", "backup", "backup_paths", "backup_settings", "restore", "restore_plan", "restore_plan_run", "host", "proxy_host", "source_nas", "backup_policy", "file_filter_rule"))
             draft.add_argument("--request-id", required=True)
         else:
             draft.add_argument("draft_id")
@@ -1006,9 +1143,16 @@ def arguments(argv):
         if operation == "submit":
             draft.add_argument("--confirmed", choices=("run_existing_backup", "save_backup_configuration", "create_and_run_backup",
                                                    "create_backup_policy", "create_file_filter_rule", "update_backup_policy", "update_file_filter_rule",
-                                                   "restore_once", "create_restore_plan", "run_restore_plan", "prepare_host_enrollment", "prepare_proxy_enrollment", "create_source_nas", "update_backup_directories", "update_backup_configuration"), required=True)
+                                                   "restore_once", "create_restore_plan", "run_restore_plan", "prepare_host_enrollment", "prepare_proxy_enrollment", "create_source_nas", "create_repository", "update_backup_directories", "update_backup_configuration"), required=True)
+            draft.add_argument("--repository-credentials-file", help="Private S3/SMB credentials JSON file; never put its contents in chat or arguments.")
             draft.add_argument("--nas-credentials-file", help="Private SMB credentials JSON file; never put its contents in chat or arguments.")
         if operation in ("create", "revise"):
+            draft.add_argument("--repo-type", choices=("s3", "nas", "proxy_fs"))
+            draft.add_argument("--s3-bucket-mode", choices=("new", "existing"))
+            draft.add_argument("--s3-url-style", choices=("auto", "path", "virtual_hosted"))
+            draft.add_argument("--use-tls", choices=("yes", "no"))
+            for field in ("repository-name", "repository-path", "s3-platform", "s3-bucket", "s3-endpoint", "s3-region", "s3-prefix"):
+                draft.add_argument("--" + field)
             draft.add_argument("--scope", choices=("snapshot", "paths"))
             draft.add_argument("--snapshot-policy", choices=("latest",))
             draft.add_argument("--plan-enabled", choices=("yes", "no"))
@@ -1023,6 +1167,7 @@ def arguments(argv):
             for field in ("source-id", "repository-id", "policy-id", "filter-id", "snapshot-id",
                           "retention-days", "recent-points", "large-file-bytes-max", "target-source-id", "plan-id", "rule-id", "proxy-id", "remote-port"):
                 draft.add_argument("--" + field, type=int)
+            draft.add_argument("--configuration-language", choices=("en", "zh-hans", "es"))
             for field in ("source-path", "target-path", "configuration-name", "rule-name", "daily-time", "schedule-timezone", "ignore-patterns", "host-name",
                           "source-name", "nas-server", "nas-path", "return-draft-id", "proxy-draft-id", "remote-host", "remote-user"):
                 draft.add_argument("--" + field)
@@ -1075,6 +1220,8 @@ def run(args, store_factory=system_store, client_factory=Client, stdin=None):
             raise Failure("HFL returned a different API key identity; nothing was saved.")
         store.save({"origin": client.origin, "key": key, "standalone": args.standalone, **tls_options})
         return identity
+    if args.command == "wizard" and args.wizard_action == "repository-credentials-template":
+        return create_repository_credentials_template(args.repo_type, draft_id=args.draft_id)
     profile = store_factory().load()
     if not isinstance(profile, dict) or not matches(KEY, profile.get("key")) or type(profile.get("standalone")) is not bool:
         raise Failure("Invalid HFL connection in the local .env. " + RECONNECT)

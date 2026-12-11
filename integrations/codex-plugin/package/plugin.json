@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "hyperfilelens",
-  "version": "0.13.2",
+  "version": "0.14.1",
   "description": "Operate HyperFileLens under your account permissions, with confirmed checklists for supported business changes."
 }

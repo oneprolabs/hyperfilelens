@@ -64,7 +64,7 @@ class UserPermissionOperationsTests(APITestCase):
         help_data = response.json()["data"]
         self.assertEqual([topic["id"] for topic in help_data["topics"]], ["1", "2", "3", "4", "5"])
         self.assertTrue(all(topic["flows"] for topic in help_data["topics"]))
-        self.assertEqual(help_data["topics"][2]["flows"][2]["create"], "confirmable")
+        self.assertEqual(next(flow for flow in help_data["topics"][2]["flows"] if flow["id"] == "3.4")["create"], "confirmable")
         request_id = uuid.uuid4()
         url = self.draft(request_id)
         self.assertEqual(self.draft(request_id), url)
@@ -129,7 +129,7 @@ class UserPermissionOperationsTests(APITestCase):
             response = self.client.get(BASE + "wizard/help/", secure=True)
             self.assertEqual(response.status_code, 200)
             self.assertFalse(response.json()["data"]["operations_ready"])
-            self.assertEqual(response.json()["data"]["topics"][2]["flows"][2]["create"], "unavailable")
+            self.assertEqual(next(flow for flow in response.json()["data"]["topics"][2]["flows"] if flow["id"] == "3.4")["create"], "unavailable")
             with patch("apps.agent_integration.services.wizard.IntegrationWizardDraft.objects.filter") as drafts:
                 response = self.client.post(BASE + "wizard/drafts/", {}, format="json", secure=True)
                 self.assertEqual(response.status_code, 503)

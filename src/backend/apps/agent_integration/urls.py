@@ -11,7 +11,7 @@ from apps.agent_integration.api.wizard import (
     WizardCandidatesView, WizardChecklistView, WizardDraftDetailView, WizardDraftView, WizardHelpView, WizardSubmitView, WizardHostInstallerView, WizardHostInstallCommandView, WizardBackupSourceView, WizardConfigurationSourceView, WizardPathInventoryView,
 )
 
-from apps.agent_integration.api.wizard import WizardRestoreSourceView, WizardWindowsManualCommandView
+from apps.agent_integration.api.wizard import WizardRestoreSourceView, WizardWindowsManualCommandView, WizardRepositoryOptionsView
 
 urlpatterns = [
     path("plugin-release/", plugin_release, name="integration-plugin-release"),
@@ -34,6 +34,7 @@ urlpatterns = [
     path("wizard/backup-sources/<int:source_id>/", WizardBackupSourceView.as_view(), name="integration-backup-source"),
     path("wizard/path-inventory/", WizardPathInventoryView.as_view(), name="integration-path-inventory"),
     path("wizard/restore-sources/<int:source_id>/", WizardRestoreSourceView.as_view(), name="integration-restore-source"),
+    path("wizard/repository-options/", WizardRepositoryOptionsView.as_view(), name="integration-repository-options"),
     path("wizard/candidates/", WizardCandidatesView.as_view(), name="integration-wizard-candidates"),
     path("wizard/drafts/", WizardDraftView.as_view(), name="integration-wizard-drafts"),
     path("wizard/drafts/<uuid:draft_id>/", WizardDraftDetailView.as_view(), name="integration-wizard-draft"),

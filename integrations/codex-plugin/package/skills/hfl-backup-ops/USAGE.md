@@ -20,7 +20,7 @@ language:
    Show only these two examples after installation; do not append a menu-number
    example such as `1.1`, since the two-level menu has not been displayed yet.
 
-Authorization follows the connected account, not a fixed read-only scope. For help, call `wizard help` and show both levels with actual permission and implementation status. Only after that menu, show the fictional numbered example and short reminder defined in `SKILL.md`; do not expose its internal intent-isolation rules as extra menu text. Backup, restore, configuration and automatic installation require checklist confirmation. Choosing a remote Windows source in 1.2 can return a short-lived console-equivalent installation command without executing it. Never work around an unavailable or denied operation.
+Authorization follows the connected account, not a fixed read-only scope. Use `wizard help` to filter the two-level navigation defined in `SKILL.md`; show only short action names and one invitation to pick a number or describe a goal. Do not append the installation examples to the menu. Backup, restore, configuration and automatic installation still require checklist confirmation. Choosing a remote Windows source in 1.2 can return a short-lived console-equivalent installation command without executing it. Never work around an unavailable or denied operation.
 
 See the sibling `SKILL.md` for current capabilities, verified local command paths
 and the workflow. Unsupported operations must not be worked around.

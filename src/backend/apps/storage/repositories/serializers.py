@@ -788,7 +788,7 @@ class RepositoryWriteSerializer(serializers.ModelSerializer):
             )
             config.clear()
             config.update(compacted)
-            config["s3_url_style"] = region["s3_url_style"]
+            config["s3_url_style"] = region.get("s3_url_style") or "auto"
             config["use_tls"] = region["use_tls"]
         else:
             endpoint = normalize_s3_endpoint_host(config.get("endpoint"))

@@ -18,8 +18,8 @@ from apps.agent_integration.services.access import drafts_ready, lock_identity
 from apps.iam.permissions_org import IsOrgOperator
 from common.errors.app_error import AppError
 
-KINDS = {"restore", "restore_plan", "restore_plan_run", "host", "proxy_host", "source_nas", "backup_paths", "backup_settings"}
-OPERATIONS = ("restore_once", "create_restore_plan", "run_restore_plan", "prepare_host_enrollment", "prepare_proxy_enrollment", "create_source_nas", "update_backup_directories", "update_backup_configuration")
+KINDS = {"restore", "restore_plan", "restore_plan_run", "host", "proxy_host", "source_nas", "backup_paths", "backup_settings", "repository"}
+OPERATIONS = ("restore_once", "create_restore_plan", "run_restore_plan", "prepare_host_enrollment", "prepare_proxy_enrollment", "create_source_nas", "update_backup_directories", "update_backup_configuration", "create_repository")
 SALT = "hfl.agent_integration.extended_operation.v1"
 
 
@@ -31,6 +31,9 @@ def authorized(request, action, resource):
 
 def adapter(kind):
     from apps.agent_integration.services import wizard_host, wizard_restore, wizard_restore_plan, wizard_backup_paths, wizard_source_nas
+    if kind == "repository":
+        from apps.agent_integration.services import wizard_repository
+        return wizard_repository
     if kind in ("restore_plan", "restore_plan_run"):
         return wizard_restore_plan
     if kind == "source_nas":
@@ -61,14 +64,16 @@ def receipt(request, draft):
 
 
 @transaction.atomic
-@sensitive_variables("nas_credentials", "result")
-def submit(request, draft_id, *, version, confirmation_token, confirmed, nas_credentials=None):
+@sensitive_variables("nas_credentials", "repository_credentials", "result")
+def submit(request, draft_id, *, version, confirmation_token, confirmed, nas_credentials=None, repository_credentials=None):
     lock_identity(request)
     draft = wizard.get(request, draft_id, lock=True)
     if draft.kind not in KINDS - {"restore_plan", "restore_plan_run"} or draft.version != version:
         raise wizard.DraftConflict()
     if nas_credentials is not None and draft.kind != "source_nas":
         raise wizard.DraftConflict("NAS credentials are only accepted when creating a NAS source.")
+    if repository_credentials is not None and draft.kind != "repository":
+        raise wizard.DraftConflict("Repository credentials are only accepted when adding a repository.")
     handler = adapter(draft.kind)
     if not handler.can(request, draft.kind):
         raise PermissionDenied("The connected account is not authorized for this operation.")
@@ -89,8 +94,12 @@ def submit(request, draft_id, *, version, confirmation_token, confirmed, nas_cre
     try:
         # Domain errors must roll back any partial write before returning a conflict.
         with transaction.atomic():
-            result = (handler.execute(request, draft, plan, credentials=nas_credentials)
-                      if draft.kind == "source_nas" else handler.execute(request, draft, plan))
+            if draft.kind == "source_nas":
+                result = handler.execute(request, draft, plan, credentials=nas_credentials)
+            elif draft.kind == "repository":
+                result = handler.execute(request, draft, plan, credentials=repository_credentials)
+            else:
+                result = handler.execute(request, draft, plan)
     except (DjangoValidationError, AppError):
         raise wizard.DraftConflict("HFL rejected the operation admission checks; no operation was accepted.") from None
     draft.execution_receipt = {"draft_id": str(draft.pk), "version": version, "operation": confirmed, **result}
