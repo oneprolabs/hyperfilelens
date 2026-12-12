@@ -16,7 +16,7 @@ from apps.node.models import Node, NodeTask
 from apps.node.services.internal import redis_store
 from apps.node.services.internal.node_lifecycle import advance_node_lifecycle
 from apps.node.services.internal.node_upgrade_recovery import (
-    reconnect_timeout_recovery_node_ids,
+    failed_upgrade_recovery_node_ids,
 )
 from common.observability.celery_context import logged_celery_task
 
@@ -76,7 +76,7 @@ def advance_active_lifecycle_nodes(self) -> dict[str, int]:
         )
         advanced = 0
         seen: set[int] = set()
-        for node_id in chain(task_rows, reconnect_timeout_recovery_node_ids()):
+        for node_id in chain(task_rows, failed_upgrade_recovery_node_ids()):
             if node_id in seen:
                 continue
             seen.add(node_id)

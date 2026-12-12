@@ -11,6 +11,7 @@ from django.db import transaction
 from django.db.models import CharField, Q, Value
 from django.db.models.functions import Cast, Concat
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from apps.audit.constants import AuditResult
 from apps.audit.services.interface import write_audit_log
@@ -229,29 +230,6 @@ def _stale_failed_upgrade_is_current(*, node: Node, task: NodeTask) -> bool:
 
     if upgrade_recovery_verified(task):
         return True
-    result = task.result if isinstance(task.result, dict) else {}
-    # After a verification-timeout seal, a late atomic host success may heal the
-    # node to ACTIVE before inventory catches up. Suppress the obsolete failure
-    # banner immediately instead of waiting for version/commit projection.
-    if str(result.get("failure_code") or "") == "UPGRADE_VERIFICATION_TIMEOUT":
-        late = result.get("late_result")
-        late_result = (
-            late.get("result") if isinstance(late, dict) and isinstance(late.get("result"), dict) else {}
-        )
-        host_status = str(
-            late_result.get("host_upgrade_status")
-            or result.get("host_upgrade_status")
-            or ""
-        ).strip().lower()
-        if host_status == "success":
-            observed = str(
-                late_result.get("observed_agent_version")
-                or result.get("observed_agent_version")
-                or ""
-            ).strip()
-            target_version = _target_version_from_task(task)
-            if not target_version or not observed or observed == target_version:
-                return True
     target_version = _target_version_from_task(task)
     target_commit = _target_commit_from_task(task)
     if not target_version or not target_commit:
@@ -663,6 +641,10 @@ def _detached_upgrade_timed_out(
     )
     if elapsed >= hard_timeout:
         return True
+    if (task.result or {}).get("host_upgrade_status") == "success":
+        # The atomic host action (including the AI engine) already completed.
+        # A stale installer progress sample says nothing about verification.
+        return False
     reported_at = _sidecar_progress_reported_at(task)
     if reported_at is None:
         # No keepalive yet: keep waiting until the Gateway hard ceiling.
@@ -719,64 +701,12 @@ def record_gateway_sidecar_upgrade_progress(
     return locked
 
 
-def heal_upgrade_failed_after_late_host_success(*, node: Node, task: NodeTask) -> bool:
-    """Clear UPGRADE_FAILED after a late host success for verification timeout."""
-
-    if task.kind != _LIFECYCLE_TASK_KINDS[LIFECYCLE_KIND_UPGRADE]:
-        return False
-    if task.status not in {NodeTask.Status.FAILED, NodeTask.Status.TIMEOUT}:
-        return False
-    result = task.result if isinstance(task.result, dict) else {}
-    if str(result.get("failure_code") or "") != "UPGRADE_VERIFICATION_TIMEOUT":
-        return False
-    late = result.get("late_result")
-    late_result: dict[str, Any] = {}
-    if isinstance(late, dict):
-        nested = late.get("result")
-        if isinstance(nested, dict):
-            late_result = nested
-    host_status = str(
-        late_result.get("host_upgrade_status") or result.get("host_upgrade_status") or ""
-    ).strip().lower()
-    if host_status != "success":
-        return False
-    target_version = _target_version_from_task(task)
-    # Trust atomic host success even when node inventory has not caught up yet.
-    # Only refuse when task evidence already recorded a conflicting version.
-    if target_version:
-        observed = str(
-            late_result.get("observed_agent_version")
-            or result.get("observed_agent_version")
-            or ""
-        ).strip()
-        if observed and observed != target_version:
-            return False
-    # Host success is atomic (Agent + AI engine). Do not require sidecar ONLINE
-    # here: install-status often lands on OFFLINE until SourceLens sync catches up.
-    if node.status != Node.Status.UPGRADE_FAILED:
-        return False
-    from apps.node.services.internal.task import _update_node_lifecycle_status
-
-    _update_node_lifecycle_status(node_id=node.id, status=Node.Status.ACTIVE)
-    logger.info(
-        "healed upgrade_failed after late host success node_id=%s task_id=%s",
-        node.id,
-        task.id,
-    )
-    return True
-
-
-def _verify_started_at_from_task(task: NodeTask) -> timezone.datetime | None:
-    result = task.result if isinstance(task.result, dict) else {}
-    raw = result.get("verify_started_at")
+def _upgrade_verify_timestamp(task: NodeTask, field: str) -> timezone.datetime | None:
+    raw = (task.result or {}).get(field)
     if not raw:
         return None
-    from django.utils.dateparse import parse_datetime
-
     parsed = parse_datetime(str(raw))
-    if parsed is None:
-        return None
-    if timezone.is_naive(parsed):
+    if parsed and timezone.is_naive(parsed):
         return timezone.make_aware(parsed)
     return parsed
 
@@ -906,7 +836,7 @@ def _advance_upgrade_verify(*, node: Node, task: NodeTask) -> bool:
         _clear_upgrade_verify_clock(node=node, task=task)
         return False
 
-    verify_started = _verify_started_at_from_task(task)
+    verify_started = _upgrade_verify_timestamp(task, "verify_started_at")
     now = timezone.now()
     if verify_started is None:
         task = _persist_upgrade_task_result(
@@ -916,6 +846,11 @@ def _advance_upgrade_verify(*, node: Node, task: NodeTask) -> bool:
         )
         verify_started = now
 
+    grace_started = _upgrade_verify_timestamp(task, "verify_grace_started_at")
+    if grace_started and verify_started > grace_started:
+        # A newly reset stability clock cannot complete within the original
+        # allowance, even when the next sweep runs late.
+        return False
     stable_for = now - verify_started
     if stable_for < timedelta(seconds=node_conf.UPGRADE_STABLE_SECONDS):
         return False
@@ -974,6 +909,15 @@ def _upgrade_timeout_failure(*, node: Node, task: NodeTask) -> tuple[str, str]:
         return "HOST_UPGRADE_FAILED", str(
             result.get("host_error") or "Agent failed to upgrade on the host."
         )
+    if node.role == NodeRole.GATEWAY and host_status != "success":
+        reported_at = _sidecar_progress_reported_at(task)
+        if reported_at and timezone.now() - reported_at >= timedelta(
+            seconds=node_conf.GATEWAY_SIDECAR_PROGRESS_STALL_SECONDS
+        ):
+            return (
+                "GATEWAY_SIDECAR_PROGRESS_STALLED",
+                "The AI engine installer stopped reporting progress during the upgrade.",
+            )
     if not result.get("reconnect_session_id"):
         # Gateways remain offline longer while the AI engine image downloads.
         # Classify that seal as verification timeout so a later host success can
@@ -1056,9 +1000,27 @@ def _fail_stale_upgrade_task(*, node: Node, task: NodeTask) -> bool:
     if not _detached_upgrade_timed_out(node=node, task=task, detached_at=detached_at):
         return False
     target_version = _target_version_from_task(task)
-    if target_version and _upgrade_verify_ready(node=node, task=task):
+    if _upgrade_verify_ready(node=node, task=task):
         if _advance_upgrade_verify(node=node, task=task):
             return True
+        task.refresh_from_db()
+        if _upgrade_verify_ready(node=node, task=task):
+            # Allow one stable observation window even if a delayed sweep or
+            # late inventory only made verification possible at the deadline.
+            # A disconnect or fresh session may reset the stability clock,
+            # but must never reset this one-time overrun allowance.
+            grace_started = _upgrade_verify_timestamp(task, "verify_grace_started_at")
+            if not grace_started:
+                task.result = {
+                    **(task.result or {}),
+                    "verify_grace_started_at": timezone.now().isoformat(),
+                }
+                task.save(update_fields=["result", "updated_at"])
+                return False
+            if timezone.now() < grace_started + timedelta(
+                seconds=node_conf.UPGRADE_STABLE_SECONDS
+            ):
+                return False
     from apps.node.services.internal.task import complete_task
 
     failure_code, failure_message = _upgrade_timeout_failure(node=node, task=task)
@@ -1245,6 +1207,40 @@ def _build_upgrade_timeline(*, node: Node, task: NodeTask) -> list[dict[str, Any
     return phases
 
 
+def upgrade_stage_results(task: NodeTask) -> dict[str, Any]:
+    """Project installation and control-plane verification independently."""
+    from .node_upgrade_recovery import upgrade_recovery_verified, upgrade_host_succeeded
+
+    result = task.result if isinstance(task.result, dict) else {}
+    host_status = result.get("host_upgrade_status")
+    if upgrade_host_succeeded(task):
+        host_status = "success"
+    elif host_status != "failed":
+        host_status = "unknown" if task.status in _TERMINAL_TASK_STATUSES else "pending"
+    verification_status = "not_started"
+    if upgrade_recovery_verified(task):
+        verification_status = "recovered"
+    elif result.get("verified") is True and task.status == NodeTask.Status.SUCCESS:
+        verification_status = "verified"
+    elif host_status == "success" and _is_detached_lifecycle_task(task):
+        if task.status in {NodeTask.Status.FAILED, NodeTask.Status.TIMEOUT}:
+            verification_status = "failed"
+        elif task.status in _ACTIVE_TASK_STATUSES:
+            verification_status = "verifying" if result.get("verify_started_at") else "pending"
+    stages = {
+        "host_upgrade_status": host_status,
+        "verification_status": verification_status,
+    }
+    progress = result.get("sidecar_progress")
+    if isinstance(progress, dict):
+        stages["sidecar_progress"] = {
+            key: progress[key]
+            for key in ("phase", "bytes_done", "bytes_total", "percent", "reported_at")
+            if key in progress
+        }
+    return stages
+
+
 def _upgrade_lifecycle_payload(
     *,
     org: Organization | None,
@@ -1276,6 +1272,7 @@ def _upgrade_lifecycle_payload(
     current_version = _node_installed_version(node)
 
     base: dict[str, Any] = {
+        **upgrade_stage_results(task),
         "kind": LIFECYCLE_KIND_UPGRADE,
         "task_id": str(task.id),
         "node_task_id": str(task.id),
@@ -1296,6 +1293,8 @@ def _upgrade_lifecycle_payload(
     if task.status in _ACTIVE_TASK_STATUSES:
         phase = _task_progress_phase(task) or "dispatching"
         if _is_detached_lifecycle_task(task):
+            if node.role == NodeRole.GATEWAY and base.get("sidecar_progress") and base["host_upgrade_status"] == "pending":
+                return {**base, "state": "upgrading", "phase": "sidecar_upgrade"}
             if agent_ws_routable(agent_id=node.id):
                 if _upgrade_verify_ready(node=node, task=task):
                     return {**base, "state": "verifying", "phase": "waiting_for_version"}

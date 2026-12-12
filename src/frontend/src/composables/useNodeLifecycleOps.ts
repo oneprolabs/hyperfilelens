@@ -844,11 +844,18 @@ export function useNodeLifecycleOps(options: {
         }
       }
       const visibleState = userVisibleLifecycleState(lc.state)
-      const key = lc.state === 'failed'
-        ? lc.kind === 'upgrade'
-          ? 'nodeLifecycle.state.upgrade_failed'
-          : 'nodeLifecycle.state.deregistration_failed'
-        : `nodeLifecycle.state.${visibleState}`
+      let key = `nodeLifecycle.state.${visibleState}`
+      if (lc.state === 'failed') {
+        key = lc.kind !== 'upgrade'
+          ? 'nodeLifecycle.state.deregistration_failed'
+          : lc.host_upgrade_status === 'success' && lc.verification_status === 'failed'
+            ? 'nodeLifecycle.state.upgrade_verification_failed'
+            : 'nodeLifecycle.state.upgrade_failed'
+      } else if (lc.kind === 'upgrade' && lc.phase === 'sidecar_upgrade') {
+        key = 'nodeLifecycle.state.upgrading_ai_engine'
+      } else if (lc.kind === 'upgrade' && lc.verification_status === 'pending' && lc.state === 'verification_pending') {
+        key = 'nodeLifecycle.state.verification_pending'
+      }
       const spinning = LIFECYCLE_SPINNING_STATES.includes(
         lc.state as (typeof LIFECYCLE_SPINNING_STATES)[number],
       )
@@ -933,11 +940,17 @@ export function useNodeLifecycleOps(options: {
     return false
   }
 
+  function upgradeOperationalBlocker(node: ApiNode) {
+    if (node.status === 'restarting') return 'reconnecting'
+    if (node.availability !== 'online') return 'offline'
+    if (node.routable === false) return 'notRoutable'
+    if (isNodeBusy(node)) return 'busy'
+    if (node.workload?.blocked) return 'workload'
+    return null
+  }
+
   function canUpgradeNode(node: ApiNode, canUpgradeFn: (node: ApiNode) => boolean): boolean {
-    if (node.availability !== 'online' || node.routable === false) return false
-    if (isNodeBusy(node)) return false
-    if (node.workload?.blocked) return false
-    return canUpgradeFn(node)
+    return upgradeOperationalBlocker(node) === null && canUpgradeFn(node)
   }
 
   onUnmounted(() => {
@@ -968,6 +981,7 @@ export function useNodeLifecycleOps(options: {
     resolveVersionDisplay,
     isNodeBusy,
     canUpgradeNode,
+    upgradeOperationalBlocker,
     stopPolling,
     upgradeConfirmOpen,
     upgradeConfirmPreview,
