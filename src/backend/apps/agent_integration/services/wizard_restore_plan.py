@@ -461,7 +461,11 @@ def _commit(request, draft_id, directory_outcomes, **confirmation):
         return receipt(request, draft)
     try:
         result = execute(request, draft, current)
-    except (DjangoValidationError, AppError, IntegrityError):
+    except (DjangoValidationError, AppError, IntegrityError) as exc:
+        subscription_error = (wizard_extended.restore_subscription_error(exc, user_id=request.user.pk)
+                              if draft.kind == "restore_plan_run" else None)
+        if subscription_error is not None:
+            raise subscription_error from None
         raise wizard.DraftConflict("HFL rejected the recovery plan operation; no plan changes or restore were accepted.") from None
     if draft.kind == "restore_plan":
         # Read back the saved rows (not the input flags) in the same transaction.
@@ -482,6 +486,7 @@ def _partial_receipt(request, draft_id, current, outcome, error, *, version, con
         return receipt(request, draft)
     if draft.version != version or draft.cancelled_at:
         raise wizard.DraftConflict("The draft changed; no plan was saved. Verify previously confirmed directories before retrying.")
+    subscription_error = wizard_extended.restore_subscription_error(error, user_id=request.user.pk)
     return _store_receipt(draft, confirmed, {
         "state": "plan_not_saved", "source_id": current["source"]["id"],
         "directories": outcome, "starts_restore": False, "automatic_execution": False,
@@ -489,6 +494,8 @@ def _partial_receipt(request, draft_id, current, outcome, error, *, version, con
             "code": getattr(error, "reason", "PLAN_SAVE_REJECTED"),
             "detail": getattr(error, "message", "No recovery plan changes were saved. Verify directory results and prepare a new checklist."),
             **({"target_path": error.destination["path"]} if isinstance(error, destinations.DestinationConflict) else {}),
+            **({"code": subscription_error.code, "detail": subscription_error.title,
+                "next_action": subscription_error.meta["next_action"]} if subscription_error is not None else {}),
         },
     })
 

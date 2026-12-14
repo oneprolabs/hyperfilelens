@@ -284,10 +284,12 @@ def submit(request, draft_id, *, version, confirmation_token, confirmed):
 
 
 class _InitialRunRejected(Exception):
-    pass
+    def __init__(self, failure):
+        self.failure = failure
 
 
 def _start_once(request, draft, config):
+    rejection = {"initial_backup": "rejected", "next_action": "review_and_confirm_a_run_only_draft"}
     try:
         with transaction.atomic():
             wizard_backup._assert_run(request)
@@ -297,10 +299,16 @@ def _start_once(request, draft, config):
                                       idempotency_key=f"wizard-config:{draft.pk}:{draft.version}")
             row = data["results"][0] if len(data["results"]) == 1 else {}
             if row.get("status") != "created" or not row.get("task_uuid"):
-                raise _InitialRunRejected()
+                raise _InitialRunRejected(wizard_backup.backup_admission_failure(
+                    row.get("error_code"), row.get("error_meta"), user_id=request.user.pk,
+                ))
             return {"task_id": row["task_id"], "task_uuid": row["task_uuid"], "state": "submitted", "initial_backup": "submitted"}
-    except (DjangoValidationError, AppError, PermissionDenied, _InitialRunRejected):
-        return {"initial_backup": "rejected", "next_action": "review_and_confirm_a_run_only_draft"}
+    except AppError as exc:
+        return {**rejection, **wizard_backup.backup_admission_failure(exc.code, exc.meta, user_id=request.user.pk)}
+    except _InitialRunRejected as exc:
+        return {**rejection, **exc.failure}
+    except (DjangoValidationError, PermissionDenied):
+        return rejection
 
 
 @transaction.atomic

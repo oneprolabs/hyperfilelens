@@ -23,6 +23,19 @@ OPERATIONS = ("restore_once", "create_restore_plan", "run_restore_plan", "prepar
 SALT = "hfl.agent_integration.extended_operation.v1"
 
 
+def restore_subscription_error(exc, *, user_id):
+    if isinstance(exc, AppError):
+        if exc.code == "SUBSCRIPTION.PAYMENT_CONFIRMATION_PENDING":
+            return AppError(code=exc.code, status=409, title="Wait for payment confirmation before retrying the restore.",
+                            meta={"next_action": "wait_for_payment_confirmation"})
+        if exc.code == "SUBSCRIPTION.RESTORE_WINDOW_ENDED":
+            meta = exc.meta or {}
+            action = ("view_personal_subscription" if meta.get("scope") == "personal_subscription"
+                      and meta.get("user_id") == user_id else "contact_repository_owner")
+            return AppError(code=exc.code, status=403, title="The personal backup restore window has ended.",
+                            meta={"next_action": action})
+
+
 def authorized(request, action, resource):
     return drafts_ready(request) and IsOrgOperator().has_permission(request, SimpleNamespace(
         governance_org_action=action, governance_read_action=action, governance_resource_type=resource,
@@ -100,7 +113,10 @@ def submit(request, draft_id, *, version, confirmation_token, confirmed, nas_cre
                 result = handler.execute(request, draft, plan, credentials=repository_credentials)
             else:
                 result = handler.execute(request, draft, plan)
-    except (DjangoValidationError, AppError):
+    except (DjangoValidationError, AppError) as exc:
+        subscription_error = restore_subscription_error(exc, user_id=request.user.pk) if draft.kind == "restore" else None
+        if subscription_error is not None:
+            raise subscription_error from None
         raise wizard.DraftConflict("HFL rejected the operation admission checks; no operation was accepted.") from None
     draft.execution_receipt = {"draft_id": str(draft.pk), "version": version, "operation": confirmed, **result}
     draft.save(update_fields=["execution_receipt"])

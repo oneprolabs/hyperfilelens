@@ -281,6 +281,16 @@ class WizardConfigurationTests(APITestCase):
             run.assert_called_once()
             self.assertEqual(BackupConfig.objects.count(), 1)
 
+    def test_recovery_rejection_action_requires_affected_owner(self):
+        from apps.agent_integration.services.wizard_backup import backup_admission_failure
+
+        meta = {"scope": "personal_subscription", "user_id": 42}
+        for actor, expected in ((42, "view_personal_subscription"), (43, "contact_repository_owner")):
+            with self.subTest(actor=actor):
+                result = backup_admission_failure("SUBSCRIPTION.RECOVERY_ONLY", meta, user_id=actor)
+                self.assertEqual(result["next_action"], expected)
+                self.assertNotIn("user_id", result)
+
     def test_account_write_permissions_replace_deployment_opt_in(self):
         from apps.agent_integration.tests.permission_helpers import make_reader
 
