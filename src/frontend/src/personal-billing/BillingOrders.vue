@@ -19,6 +19,7 @@ const { composer, productTable } = defineProps<{
   orderStatus: (order: OrderRow) => string
   orderHref: (id: string) => string
   orderAction: (order: OrderRow) => string | undefined
+  refreshingOrderIds?: ReadonlySet<string>
   cancelledBillAction?: (order: OrderRow) => string | undefined
   cancelledBillId?: string
   productTable?: boolean
@@ -119,11 +120,11 @@ function handleSearchEnter(event: Event | KeyboardEvent) {
           <div v-else-if="order.status === 'cancelled' && order.id === cancelledBillId" :class="productTable ? 'billing-record-secondary' : 'billing-record-hint'" role="status">{{ t('orderCancelledNotice') }}</div>
         </template>
         <div v-else-if="productTable" class="flex items-center gap-3">
-          <button v-if="orderAction(order)" type="button" class="hfl-table-name-link" data-progress-trigger @click="emit('action', order)">{{ t(orderAction(order)!) }}</button>
+          <button v-if="orderAction(order)" type="button" class="hfl-table-name-link" :class="{ 'disabled:cursor-wait disabled:opacity-60': refreshingOrderIds?.has(order.id) }" :disabled="refreshingOrderIds?.has(order.id)" :aria-busy="refreshingOrderIds?.has(order.id) || undefined" data-progress-trigger @click="emit('action', order)">{{ t(refreshingOrderIds?.has(order.id) ? 'recoveryRefreshingPayment' : orderAction(order)!) }}</button>
           <span v-else class="hfl-empty-mark">—</span>
         </div>
         <div v-else class="billing-record-actions">
-          <button v-if="orderAction(order)" type="button" class="btn link" data-progress-trigger @click="emit('action', order)">{{ t(orderAction(order)!) }}</button>
+          <button v-if="orderAction(order)" type="button" class="btn link" :disabled="refreshingOrderIds?.has(order.id)" :aria-busy="refreshingOrderIds?.has(order.id) || undefined" data-progress-trigger @click="emit('action', order)">{{ t(refreshingOrderIds?.has(order.id) ? 'recoveryRefreshingPayment' : orderAction(order)!) }}</button>
           <button type="button" class="btn link" @click="emit('details', order.id)">{{ t('billViewDetails') }}</button>
           <button v-if="cancelledBillAction?.(order)" type="button" class="btn link" @click="emit('reorder', order)">{{ t(cancelledBillAction?.(order) === 'viewEligiblePlans' ? 'billViewEligiblePlans' : 'billReorder') }}</button>
         </div>
