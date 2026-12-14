@@ -126,7 +126,9 @@ func (e *Engine) startRepositoryWriteBudget(ctx context.Context, raw any) (conte
 			if response.StatusCode == 403 || response.StatusCode == 409 {
 				code := stringValue(result["code"])
 				switch code {
-				case "STORAGE.WRITE_BUDGET_EXCEEDED", "STORAGE.WRITE_BUDGET_RESERVED", "STORAGE.WRITE_BUDGET_RECONCILING",
+				case "STORAGE.WRITE_BUDGET_EXCEEDED":
+					return nil, writeBudgetExceeded{scope: stringValue(result["limit_scope"])}
+				case "STORAGE.WRITE_BUDGET_RESERVED", "STORAGE.WRITE_BUDGET_RECONCILING",
 					"STORAGE.WRITE_BUDGET_EXECUTION_CLOSED", "STORAGE.WRITE_BUDGET_UNAUTHORIZED", "STORAGE.WRITE_BUDGET_UNSETTLED":
 					return nil, errors.New(code)
 				}
@@ -167,6 +169,10 @@ func (e *Engine) startRepositoryWriteBudget(ctx context.Context, raw any) (conte
 	return context.WithValue(ctx, writeBudgetContextKey{}, broker), broker, closeExecution, nil
 }
 
+type writeBudgetExceeded struct{ scope string }
+
+func (writeBudgetExceeded) Error() string { return "STORAGE.WRITE_BUDGET_EXCEEDED" }
+
 func writeBudgetFailure(err error, result map[string]any) Result {
 	if result == nil {
 		result = map[string]any{}
@@ -176,6 +182,17 @@ func writeBudgetFailure(err error, result map[string]any) Result {
 	switch err.Error() {
 	case "STORAGE.WRITE_BUDGET_EXCEEDED":
 		message = "The repository or its owner's storage limit has been reached. Free space or increase the limit before retrying."
+		var exceeded writeBudgetExceeded
+		if errors.As(err, &exceeded) {
+			switch exceeded.scope {
+			case "repository":
+				message = "The repository's configured storage limit has been reached. Review the repository settings or free space before retrying."
+			case "repository_owner":
+				message = "The repository owner's storage limit has been reached. Review the owner's storage usage before retrying."
+			case "repository_and_owner":
+				message = "Both the repository's configured storage limit and its owner's storage limit have been reached. Review both limits before retrying."
+			}
+		}
 	case "STORAGE.WRITE_BUDGET_RESERVED":
 		message = "Storage capacity is reserved by other tasks. Wait for them to finish, then retry."
 	case "STORAGE.WRITE_BUDGET_RECONCILING":

@@ -83,7 +83,7 @@ func repositoryCredentialDenial(body io.Reader) error {
 	decoder := json.NewDecoder(io.LimitReader(body, 65537))
 	if decoder.Decode(&envelope) == nil && decoder.Decode(new(any)) == io.EOF &&
 		envelope.Data.Code == "SUBSCRIPTION.QUOTA_EXCEEDED" &&
-		envelope.Data.Meta.Scope == "organization_user" &&
+		(envelope.Data.Meta.Scope == "organization_user" || envelope.Data.Meta.Scope == "personal_subscription") &&
 		envelope.Data.Meta.QuotaType == "max_storage_bytes" {
 		return errRepositoryUserStorageLimit
 	}

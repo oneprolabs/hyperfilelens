@@ -172,6 +172,7 @@ func TestRepositoryCredentialDenialRecognizesOnlyUserStorageLimit(t *testing.T) 
 	}{
 		{"user storage", userStorageLimitResponse, true},
 		{"organization", strings.ReplaceAll(userStorageLimitResponse, "organization_user", "organization"), false},
+		{"personal subscription", strings.ReplaceAll(userStorageLimitResponse, "organization_user", "personal_subscription"), true},
 		{"other meter", strings.ReplaceAll(userStorageLimitResponse, "max_storage_bytes", "ai_tokens"), false},
 		{"unknown usage", strings.ReplaceAll(userStorageLimitResponse, "QUOTA_EXCEEDED", "QUOTA_USAGE_UNAVAILABLE"), false},
 		{"missing scope", `{"data":{"code":"SUBSCRIPTION.QUOTA_EXCEEDED"}}`, false},

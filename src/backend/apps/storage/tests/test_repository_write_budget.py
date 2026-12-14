@@ -72,6 +72,7 @@ class RepositoryWriteBudgetTests(TransactionTestCase):
         with self.assertRaises(AppError) as raised:
             budgets.reserve(execution.pk, sequence=1, minimum=30 * MiB)
         self.assertEqual(raised.exception.code, "STORAGE.WRITE_BUDGET_EXCEEDED")
+        self.assertEqual(raised.exception.meta["limit_scope"], "repository")
         result = budgets.reserve(execution.pk, sequence=1, minimum=MiB)
         self.assertEqual(result["granted_bytes"], 16 * MiB)
 
@@ -98,6 +99,27 @@ class RepositoryWriteBudgetTests(TransactionTestCase):
             budgets.settle(execution.pk, consumed=MiB, uncertain=False)
         execution.refresh_from_db()
         self.assertEqual(execution.state, "closed")
+
+    def test_paused_pool_identifies_unsent_backup_without_revoking_dispatched_execution(self):
+        self.execution()
+        node = Node.objects.create(organization=self.organization, name="Recovery Agent", role="agent")
+        task = NodeTask.objects.create(
+            organization=self.organization, node=node, kind="backup.snapshot.create", correlation_type="protection.backup",
+            watchdog_deadline_at=timezone.now() + timezone.timedelta(minutes=5),
+        )
+        execution, _ = budgets.open_prepared_execution(self.repository, node_task=task)
+        with (
+            mock.patch.object(budgets, "personal_pool", return_value={"writes_paused": True}),
+            mock.patch("apps.iam.resource_access.get_resource_owner_id", return_value=12),
+        ):
+            with self.assertRaises(AppError) as raised:
+                budgets.open_prepared_execution(self.repository, node_task=task)
+            self.assertEqual(raised.exception.code, "SUBSCRIPTION.RECOVERY_ONLY")
+            self.assertEqual(raised.exception.meta["user_id"], 12)
+            task.delivery_attempt_count = 1
+            task.dispatched_at = timezone.now()
+            dispatched, _ = budgets.open_prepared_execution(self.repository, node_task=task)
+            self.assertEqual(dispatched.pk, execution.pk)
 
     def test_recovery_allows_only_bounded_finalization_and_cleanup(self):
         execution = self.execution()
@@ -405,7 +427,7 @@ class RepositoryWriteBudgetTests(TransactionTestCase):
             config={"prefix": "repositories/b/"},
         )
         execution = self.execution(baseline=100 * MiB)
-        RepositoryWriteBudget.objects.create(
+        sibling_budget = RepositoryWriteBudget.objects.create(
             repository=second,
             ready=True,
             epoch=1,
@@ -416,6 +438,27 @@ class RepositoryWriteBudgetTests(TransactionTestCase):
             "limit_bytes": 240 * MiB,
         }
         with mock.patch.object(budgets, "personal_pool", return_value=scope):
+            sibling_execution = RepositoryWriteExecution.objects.create(
+                budget=sibling_budget, epoch=1, accounted_bytes=20 * MiB,
+                authorized_bytes=20 * MiB, token_digest="s" * 64,
+            )
+            with self.assertRaises(AppError) as temporarily_blocked:
+                budgets.reserve(execution.pk, sequence=1, minimum=24 * MiB)
+            self.assertEqual(temporarily_blocked.exception.code, "STORAGE.WRITE_BUDGET_RESERVED")
+            with self.assertRaises(AppError) as raised:
+                budgets.reserve(execution.pk, sequence=1, minimum=40 * MiB)
+            self.assertEqual(raised.exception.meta["limit_scope"], "repository_owner")
+            sibling_execution.state = RepositoryWriteExecution.State.UNCERTAIN
+            sibling_execution.save(update_fields=["state"])
+            with self.assertRaises(AppError) as unsettled:
+                budgets.reserve(execution.pk, sequence=1, minimum=24 * MiB)
+            self.assertEqual(unsettled.exception.code, "STORAGE.WRITE_BUDGET_UNSETTLED")
+            with self.assertRaises(AppError) as still_full:
+                budgets.reserve(execution.pk, sequence=1, minimum=40 * MiB)
+            self.assertEqual(still_full.exception.code, "STORAGE.WRITE_BUDGET_EXCEEDED")
+            sibling_execution.state = RepositoryWriteExecution.State.OPEN
+            sibling_execution.save(update_fields=["state"])
+            budgets.settle(sibling_execution.pk, consumed=0, uncertain=False)
             self.assertEqual(
                 budgets.reserve(execution.pk, sequence=1, minimum=MiB)["granted_bytes"],
                 32 * MiB,
