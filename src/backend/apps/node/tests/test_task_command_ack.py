@@ -27,6 +27,7 @@ from apps.storage.services.internal.repository_provider import (
     MANAGED_REPOSITORY_AGENT_UPGRADE_MESSAGE,
     ManagedRepositoryAgentUpgradeRequired,
 )
+from common.errors import AppError
 
 
 class TaskCommandAckTests(TestCase):
@@ -41,6 +42,38 @@ class TaskCommandAckTests(TestCase):
             last_seen_at=timezone.now(),
             metadata={"inventory": {"capabilities": ["task_command_ack_v1"]}},
         )
+
+    def test_stalled_backup_requires_executor_exit_for_cancel_result(self):
+        task = self.task(
+            kind="backup.snapshot.create", status=NodeTask.Status.RUNNING,
+            payload={protection_conf.BACKUP_STALL_CANCEL_KEY: True},
+        )
+        complete_task(task_id=task.id, node_id=self.node.id, status="failed", error="canceled")
+        task.refresh_from_db()
+        self.assertEqual(task.status, NodeTask.Status.RUNNING)
+
+        complete_task(
+            task_id=task.id, node_id=self.node.id, status="failed", error="canceled",
+            result={"executor_finished": True, "completion_source": "agent_executor"},
+        )
+        task.refresh_from_db()
+        self.assertEqual(task.status, NodeTask.Status.FAILED)
+
+    @patch("apps.node.services.internal.task.redis_store.get_task_uplink_activities", return_value={})
+    def test_stalled_backup_does_not_consume_watchdog_batch(self, activity):
+        deadline = timezone.now() - timezone.timedelta(minutes=5)
+        excluded = self.task(
+            status=NodeTask.Status.RUNNING, watchdog_deadline_at=deadline,
+            payload={protection_conf.BACKUP_STALL_CANCEL_KEY: True},
+        )
+        eligible = self.task(
+            kind="path.info", correlation_type="test.watchdog", status=NodeTask.Status.RUNNING,
+            watchdog_deadline_at=deadline + timezone.timedelta(seconds=1),
+        )
+        sweep_watchdog_timeouts(limit=1)
+        activity.assert_called_once_with(task_ids=[str(eligible.pk)])
+        excluded.refresh_from_db()
+        self.assertEqual(excluded.status, NodeTask.Status.RUNNING)
 
     def task(self, **overrides):
         values = {
@@ -75,6 +108,29 @@ class TaskCommandAckTests(TestCase):
         accepted = accept_task(task_id=task.id, node_id=self.node.id)
         self.assertEqual(accepted.status, NodeTask.Status.RUNNING)
         self.assertIsNotNone(accepted.accepted_at)
+
+    def test_subscription_rejection_finalizes_only_unsent_backup(self):
+        service = "apps.node.services.internal.task"
+        error = AppError(code="SUBSCRIPTION.RECOVERY_ONLY", status=403, title="Backups paused", meta={
+            "scope": "personal_subscription", "quota_type": "max_storage_bytes", "user_id": 12,
+        })
+        with (
+            patch(f"{service}._node_route_state", return_value=_RouteState.ONLINE),
+            patch(f"{service}._sync_task_info"),
+            patch(f"{service}.redis_store.push_task_stream"),
+            patch(f"{service}._project_terminal_node_task") as project,
+            patch("apps.storage.services.internal.repository_write_budget.attach_delivery_budget", side_effect=error),
+            patch(f"{service}._send_task_command") as send,
+        ):
+            rejected = deliver_agent_task(task=self.task())
+            self.assertEqual(rejected.status, NodeTask.Status.FAILED)
+            self.assertEqual(rejected.result["diagnostic_error_code"], error.code)
+            self.assertEqual(rejected.result["error_meta"], error.meta)
+            already_dispatched = self.task(dispatched_at=timezone.now(), delivery_attempt_count=1)
+            observed = deliver_agent_task(task=already_dispatched, allow_ack_redelivery=True)
+            self.assertEqual(observed.status, NodeTask.Status.PENDING)
+            project.assert_called_once_with(task=rejected)
+            send.assert_not_called()
 
     @patch("apps.node.services.internal.task.redis_store.set_task_info")
     @patch("apps.node.services.internal.task._send_task_command")
@@ -1157,6 +1213,48 @@ class TaskCommandAckTests(TestCase):
         self.assertEqual(task.status, NodeTask.Status.RUNNING)
         self.assertIsNone(task.accepted_at)
         self.assertNotIn("_delivery_protocol", task.result)
+
+    @patch("apps.node.services.internal.task._send_cancel_command")
+    @patch("apps.node.services.internal.task._node_route_state", return_value=_RouteState.ONLINE)
+    def test_backup_cancel_during_legacy_send_remains_active(self, _route, send_cancel):
+        self.node.metadata = {}
+        self.node.save(update_fields=["metadata"])
+        task = self.task()
+
+        def cancel_during_send(*, task):
+            cancel_task(task_id=task.id)
+
+        with patch(
+            "apps.node.services.internal.task._send_task_command", side_effect=cancel_during_send,
+        ) as send_command:
+            delivered = deliver_agent_task(task=task)
+            deliver_agent_task(task=delivered, allow_ack_redelivery=True)
+
+        self.assertEqual(delivered.status, NodeTask.Status.PENDING)
+        self.assertEqual(delivered.delivery_attempt_count, 1)
+        self.assertIsNotNone(delivered.cancel_requested_at)
+        send_cancel.assert_called_once()
+        send_command.assert_called_once()
+
+    @patch("apps.node.services.internal.task.redis_store.ws_recovery_hold_active", return_value=False)
+    @patch("apps.node.services.internal.task._send_task_command")
+    @patch("apps.node.services.internal.task._node_route_state", return_value=_RouteState.OFFLINE)
+    def test_legacy_proxy_stop_is_recovered_when_node_reconnects(self, route, send_command, _hold):
+        self.node.metadata = {}
+        self.node.save(update_fields=["metadata"])
+        task = self.task(kind="repository.server.stop", payload={"session_id": "old-session"})
+        NodeTask.objects.filter(pk=task.pk).update(
+            created_at=timezone.now() - timezone.timedelta(seconds=node_conf.TASK_COMMAND_ACK_TIMEOUT_SECONDS + 1),
+        )
+
+        reconcile_unaccepted_agent_tasks()
+        send_command.assert_not_called()
+        route.return_value = _RouteState.ONLINE
+        reconcile_unaccepted_agent_tasks()
+
+        send_command.assert_called_once()
+        task.refresh_from_db()
+        self.assertEqual(task.status, NodeTask.Status.RUNNING)
 
     @patch("apps.node.services.internal.task.redis_store.set_task_info")
     @patch(

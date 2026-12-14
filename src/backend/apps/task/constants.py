@@ -10,6 +10,10 @@ RESTORE_TASK_TYPES = frozenset(
     }
 )
 
+CLEANUP_TASKS_WITHOUT_CANCELLATION = frozenset(
+    {Task.Type.SNAPSHOT_DELETE, Task.Type.BACKUP_CONFIG_RESET}
+)
+
 
 def is_restore_task_type(task_type: str | None) -> bool:
     """Return whether a task type uses the shared restore execution lifecycle."""
@@ -17,4 +21,4 @@ def is_restore_task_type(task_type: str | None) -> bool:
     return str(task_type or "") in RESTORE_TASK_TYPES
 
 
-__all__ = ["RESTORE_TASK_TYPES", "is_restore_task_type"]
+__all__ = ["CLEANUP_TASKS_WITHOUT_CANCELLATION", "RESTORE_TASK_TYPES", "is_restore_task_type"]

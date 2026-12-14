@@ -1,5 +1,6 @@
 from decimal import Decimal
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -9,6 +10,7 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from apps.iam.models import Membership, Organization
+from apps.protection.models import BackupSourceSnapshot, BackupSourceSnapshotDirectory
 from apps.restore.models import RestoreRecord
 from apps.storage.repositories.models import Repository, RepositoryTask
 from apps.task.api.serializers.task import TaskSerializer, TaskStepInputSerializer
@@ -19,6 +21,7 @@ from apps.task.services.interface import (
     create_task,
     retry_task,
 )
+from common.errors import AppError
 
 
 class TaskStepInputSerializerTests(SimpleTestCase):
@@ -812,6 +815,124 @@ class TaskApiTests(TestCase):
             str(other_task.task_uuid),
             [row["task_uuid"] for row in uuid_response.data["data"]["list"]],
         )
+
+    def test_backup_retry_quota_rejection_preserves_failure(self):
+        task = Task.objects.create(
+            organization_id=self.org.id,
+            task_type=Task.Type.BACKUP,
+            display_name="Backup blocked by quota",
+            status=Task.Status.FAILED,
+            error_code="ORIGINAL_FAILURE",
+            error_message="The original backup failed.",
+        )
+        with patch(
+            "apps.protection.services.backup_orchestrator.assert_backup_retry_quota",
+            side_effect=AppError(code="SUBSCRIPTION.QUOTA_EXCEEDED", status=403),
+        ) as check:
+            with self.assertRaises(AppError):
+                retry_task(task_uuid=task.task_uuid, organization_id=self.org.id)
+
+        check.assert_called_once_with(task=task)
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.FAILED)
+        self.assertEqual(task.error_code, "ORIGINAL_FAILURE")
+        self.assertEqual(task.retry_count, 0)
+
+    def test_backup_retry_resets_cancelled_directories_only_for_whole_task(self):
+        directory_statuses = {
+            1: BackupSourceSnapshotDirectory.Status.FAILED,
+            2: BackupSourceSnapshotDirectory.Status.FAILED,
+            3: BackupSourceSnapshotDirectory.Status.AVAILABLE,
+            4: BackupSourceSnapshotDirectory.Status.CANCELLED,
+            5: BackupSourceSnapshotDirectory.Status.DELETED,
+        }
+        for selected, expected in ((None, {1, 2, 4}), (1, {1}), (4, set())):
+            with self.subTest(selected=selected):
+                task = Task.objects.create(
+                    organization_id=self.org.id, task_type=Task.Type.BACKUP,
+                    display_name="Retry cancelled backup", status=Task.Status.CANCELLED,
+                )
+                snapshot = BackupSourceSnapshot.objects.create(
+                    organization_id=self.org.id, task_id=task.pk, task_uuid=task.task_uuid,
+                    backup_config_id=task.pk, repository_id=1, source_type="agent", source_ref_id=1,
+                    snapshot_uid=str(task.task_uuid), idempotency_key=str(task.task_uuid),
+                    status=BackupSourceSnapshot.Status.PARTIAL, finished_at=timezone.now(),
+                )
+                for directory_id, directory_status in directory_statuses.items():
+                    snapshot.directories.create(
+                        organization_id=self.org.id, backup_config_id=snapshot.backup_config_id,
+                        repository_id=snapshot.repository_id, backup_config_dir_id=directory_id,
+                        source_path=f"/dir-{directory_id}",
+                        status=directory_status,
+                        cancel_requested_at=timezone.now() if directory_id == 4 else None,
+                    )
+                with patch(
+                    "apps.protection.services.backup_orchestrator.assert_backup_retry_quota",
+                    return_value=snapshot,
+                ):
+                    if expected:
+                        retry_task(task_uuid=task.task_uuid, organization_id=self.org.id, backup_config_dir_id=selected)
+                    else:
+                        with self.assertRaisesMessage(DjangoValidationError, "Failed directory not found"):
+                            retry_task(task_uuid=task.task_uuid, organization_id=self.org.id, backup_config_dir_id=selected)
+
+                self.assertEqual(set(snapshot.directories.filter(
+                    status=BackupSourceSnapshotDirectory.Status.PENDING, retry_count=1,
+                ).values_list("backup_config_dir_id", flat=True)), expected)
+                for directory in snapshot.directories.exclude(backup_config_dir_id__in=expected):
+                    self.assertEqual(directory.status, directory_statuses[directory.backup_config_dir_id])
+                    self.assertEqual(directory.retry_count, 0)
+                cancelled = snapshot.directories.get(backup_config_dir_id=4)
+                self.assertEqual(cancelled.cancel_requested_at is None, 4 in expected)
+                task.refresh_from_db()
+                snapshot.refresh_from_db()
+                if expected:
+                    self.assertEqual(task.status, Task.Status.PENDING)
+                    self.assertEqual(snapshot.status, BackupSourceSnapshot.Status.CREATING)
+                    self.assertIsNone(snapshot.finished_at)
+                else:
+                    self.assertEqual(task.status, Task.Status.CANCELLED)
+                    self.assertEqual(snapshot.status, BackupSourceSnapshot.Status.PARTIAL)
+
+    def test_cleanup_tasks_cannot_cancel_from_generic_task_api(self):
+        for task_type in (Task.Type.SNAPSHOT_DELETE, Task.Type.BACKUP_CONFIG_RESET):
+            with self.subTest(task_type=task_type):
+                task = Task.objects.create(
+                    organization_id=self.org.id, task_type=task_type,
+                    display_name="Pending cleanup", status=Task.Status.PENDING,
+                )
+                task_url = f"/api/v1/tasks/{task.task_uuid}/"
+                detail = self.client.get(task_url, **self._headers())
+                self.assertEqual(detail.status_code, status.HTTP_200_OK)
+                self.assertFalse(detail.data["actions"]["can_cancel"])
+
+                response = self.client.post(f"{task_url}cancel/", {}, format="json", **self._headers())
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn("cannot be cancelled", str(response.data))
+                task.refresh_from_db()
+                self.assertEqual(task.status, Task.Status.PENDING)
+
+    def test_cleanup_tasks_cannot_retry_from_generic_task_api(self):
+        for task_type, workflow in (
+            (Task.Type.SNAPSHOT_DELETE, "snapshot workflow"),
+            (Task.Type.BACKUP_CONFIG_RESET, "backup configuration reset workflow"),
+        ):
+            with self.subTest(task_type=task_type):
+                task = Task.objects.create(
+                    organization_id=self.org.id, task_type=task_type,
+                    display_name="Failed cleanup", status=Task.Status.FAILED,
+                )
+                task_url = f"/api/v1/tasks/{task.task_uuid}/"
+                detail = self.client.get(task_url, **self._headers())
+                self.assertEqual(detail.status_code, status.HTTP_200_OK)
+                self.assertFalse(detail.data["actions"]["can_retry"])
+
+                response = self.client.post(f"{task_url}retry/", {}, format="json", **self._headers())
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn(workflow, str(response.data))
+                task.refresh_from_db()
+                self.assertEqual(task.status, Task.Status.FAILED)
+                self.assertEqual(task.retry_count, 0)
 
     def test_cancel_and_retry_generic_task(self):
         created = self.client.post(

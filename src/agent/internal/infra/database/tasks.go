@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"hyperfilelens/agent/internal/infra/kopialayout"
 	"hyperfilelens/agent/internal/model"
 	"hyperfilelens/agent/internal/platform/install"
@@ -46,6 +48,11 @@ func (r *TaskRepo) AcceptCommand(ctx context.Context, cmd RecordInput) (model.Ta
 	if source == "" {
 		source = "websocket"
 	}
+	bootID := ""
+	switch cmd.Kind {
+	case "backup", "backup.run", "backup.snapshot.create", "restore.run", "kopia.restore":
+		bootID = currentBootID()
+	}
 
 	var task model.Task
 	inserted := false
@@ -64,8 +71,8 @@ func (r *TaskRepo) AcceptCommand(ctx context.Context, cmd RecordInput) (model.Ta
 		result, execErr := tx.ExecContext(ctx, `
 INSERT OR IGNORE INTO tasks (
   id, job_id, kind, payload, status, result, error,
-  started_at, finished_at, created_at, updated_at, result_reported, source
-) VALUES (?, ?, ?, ?, ?, '{}', '', ?, NULL, ?, ?, 0, ?)
+  started_at, finished_at, created_at, updated_at, result_reported, source, execution_boot_id
+) VALUES (?, ?, ?, ?, ?, '{}', '', ?, NULL, ?, ?, 0, ?, ?)
 `,
 			cmd.TaskID,
 			cmd.JobID,
@@ -76,6 +83,7 @@ INSERT OR IGNORE INTO tasks (
 			formatTime(now),
 			formatTime(now),
 			source,
+			bootID,
 		)
 		if execErr != nil {
 			return execErr
@@ -101,6 +109,49 @@ FROM tasks WHERE id=?
 		return task, false, fmt.Errorf("task id %s reused with different command identity", cmd.TaskID)
 	}
 	return task, inserted, nil
+}
+
+func currentBootID() string {
+	contents, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	bootID := strings.TrimSpace(string(contents))
+	parsed, err := uuid.Parse(bootID)
+	if err != nil || parsed == uuid.Nil || parsed.String() != bootID {
+		return ""
+	}
+	machine, err := os.ReadFile("/etc/machine-id")
+	if err != nil {
+		return ""
+	}
+	machineID := strings.TrimSpace(string(machine))
+	parsed, err = uuid.Parse(machineID)
+	if err != nil || parsed == uuid.Nil || len(machineID) != 32 {
+		return ""
+	}
+	return machineID + ":" + bootID
+}
+
+// ReconcileHostReboot requeues confirmed exits before any result ACK can arrive.
+func (r *TaskRepo) ReconcileHostReboot(ctx context.Context) error {
+	return r.reconcileHostReboot(ctx, currentBootID())
+}
+
+func (r *TaskRepo) reconcileHostReboot(ctx context.Context, bootID string) error {
+	machineID, _, ok := strings.Cut(bootID, ":")
+	if !ok {
+		return nil
+	}
+	now := formatTime(time.Now().UTC())
+	_, err := r.db.conn.ExecContext(ctx, `
+UPDATE tasks SET result=json_set(result, '$.executor_finished', json('true'),
+    '$.completion_source', 'agent_host_reboot', '$.executor_finished_at', ?),
+    updated_at=?, result_reported=0
+WHERE status=? AND error=? AND execution_boot_id LIKE ? AND execution_boot_id <> ?
+    AND json_extract(result, '$.executor_finished') IS NOT 1
+`, now, now, string(model.TaskStatusFailed), repairError, machineID+":%", bootID)
+	return err
 }
 
 // NewTaskRepo returns a task repository backed by db.
@@ -386,6 +437,18 @@ func (r *TaskRepo) MarkResultReported(ctx context.Context, taskID string) error 
 UPDATE tasks SET result_reported=1, updated_at=? WHERE id=?
 `, formatTime(now), taskID)
 	return err
+}
+
+func (r *TaskRepo) RequestExecutorCancellation(ctx context.Context, taskID string) (bool, error) {
+	updated, err := r.db.conn.ExecContext(ctx, `
+UPDATE tasks SET result=json_set(COALESCE(NULLIF(result, ''), '{}'), '$.executor_cancel_requested', json('true'))
+WHERE id=? AND status IN (?, ?)
+`, taskID, string(model.TaskStatusPending), string(model.TaskStatusRunning))
+	if err != nil {
+		return false, err
+	}
+	count, err := updated.RowsAffected()
+	return count != 0, err
 }
 
 // RepairOptions supplies agent paths for lifecycle task repair heuristics.

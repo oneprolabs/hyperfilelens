@@ -350,6 +350,7 @@ class RestoreTargetValidationApiTests(TestCase):
                     "message": "",
                     "result": result,
                     "timed_out": False,
+                    "task_id": None,
                 },
             )()
 

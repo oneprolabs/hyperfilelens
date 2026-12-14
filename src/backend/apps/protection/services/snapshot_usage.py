@@ -164,6 +164,12 @@ def protected_snapshot_ids(snapshot_ids: Iterable[int] | None = None) -> set[int
 
 
 def release_restore_usage(*, restore_record_id: int, snapshot_id: int) -> int:
+    from apps.restore.models import RestoreRecord
+    from apps.restore.services.direct_nas_mounts import record_has_unconfirmed_readers
+
+    record = RestoreRecord.objects.filter(pk=restore_record_id).first()
+    if record is None or record_has_unconfirmed_readers(record=record):
+        return 0
     return release_snapshot_usage(
         snapshot_id=snapshot_id,
         consumer_type=SnapshotUsageLease.ConsumerType.RESTORE,
@@ -183,7 +189,9 @@ def reconcile_snapshot_usage_leases(*, limit: int = 500) -> dict[str, int]:
     """Release orphaned or terminal leases after interrupted callbacks."""
     from apps.lens_bridge.models import LensKnowledgeSource, LensSessionLink
     from apps.node.models import NodeTask
+    from apps.node.services.internal.executor_evidence import RESTORE_EXECUTOR_STOPPED
     from apps.restore.models import RestoreRecord
+    from apps.restore.services.direct_nas_mounts import record_has_unconfirmed_readers
     from apps.task.models import Task
 
     released = 0
@@ -205,11 +213,13 @@ def reconcile_snapshot_usage_leases(*, limit: int = 500) -> dict[str, int]:
         if lease.consumer_type == SnapshotUsageLease.ConsumerType.RESTORE:
             record = RestoreRecord.objects.filter(pk=consumer_pk).first()
             if record is None:
+                stopped_reader_ids = NodeTask.objects.filter(RESTORE_EXECUTOR_STOPPED).values("pk")
                 orphan_remote_work_active = NodeTask.objects.filter(
-                    status__in={NodeTask.Status.PENDING, NodeTask.Status.RUNNING},
-                ).filter(
                     Q(payload__restore_record_id=consumer_pk)
                     | Q(payload__restore_record_id=str(consumer_pk))
+                ).filter(
+                    Q(status__in={NodeTask.Status.PENDING, NodeTask.Status.RUNNING})
+                    | (Q(kind__in=("restore.run", "kopia.restore")) & ~Q(pk__in=stopped_reader_ids))
                 ).exists()
                 if orphan_remote_work_active:
                     retained += 1
@@ -224,7 +234,7 @@ def reconcile_snapshot_usage_leases(*, limit: int = 500) -> dict[str, int]:
                 correlation_id=str(record.task_uuid),
                 status__in={NodeTask.Status.PENDING, NodeTask.Status.RUNNING},
             ).exists()
-            if remote_work_active:
+            if remote_work_active or record_has_unconfirmed_readers(record=record):
                 retained += 1
                 retained_lease_ids.append(lease.id)
                 continue

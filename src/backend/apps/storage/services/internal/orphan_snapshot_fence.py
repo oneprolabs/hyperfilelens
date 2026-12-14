@@ -6,6 +6,8 @@ from django.db.models import CharField
 from django.db.models.functions import Cast
 
 from apps.node.models import NodeTask
+from apps.node.services.internal.executor_evidence import RESTORE_EXECUTOR_STOPPED
+from apps.protection.conf import PROTECTION_BACKUP_NODE_TASK_KINDS
 from apps.storage.repositories.models import RepositoryExecutionTarget, RepositoryOrphanSnapshot
 from apps.task.models import Task, TaskResource
 
@@ -41,16 +43,9 @@ def backup_blocker(repository):
     ).filter(
         Q(parent_task_id__in=tasks.values("id"))
         | Q(correlation_id__in=tasks.annotate(uuid_text=Cast("task_uuid", CharField())).values("uuid_text"))
-    ).filter(kind__in=["backup.run", "backup.policy.prepare", "backup"])
+    ).filter(kind__in=PROTECTION_BACKUP_NODE_TASK_KINDS | {"backup.policy.prepare", "backup"})
     if children.filter(status__in=[NodeTask.Status.PENDING, NodeTask.Status.RUNNING]).exists():
         return "Agent backup execution is still active."
-    for child in children.filter(status__in=[
-        NodeTask.Status.TIMEOUT, NodeTask.Status.CANCELED, NodeTask.Status.FAILED,
-    ]).iterator():
-        result = child.result or {}
-        # Controller terminal state alone cannot prove remote termination.
-        if child.accepted_at and not result:
-            return "Agent backup termination is unconfirmed."
-        if child.status in {NodeTask.Status.TIMEOUT, NodeTask.Status.CANCELED} and not result.get("delivery_timeout_sealed"):
-            return "Agent backup result is unknown."
+    if children.exclude(pk__in=children.filter(RESTORE_EXECUTOR_STOPPED).values("pk")).exists():
+        return "Agent backup termination is unconfirmed."
     return ""

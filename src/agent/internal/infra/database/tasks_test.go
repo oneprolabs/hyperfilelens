@@ -12,6 +12,55 @@ import (
 	"hyperfilelens/agent/internal/platform/install"
 )
 
+func TestHostRebootRequeuesOnlyConfirmedInterruptedExecutors(t *testing.T) {
+	ctx := t.Context()
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "agent.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	repo := NewTaskRepo(db)
+	for taskID, boot := range map[string]string{
+		"previous": "host:previous", "current": "host:current",
+		"unknown": "", "other": "other-host:previous",
+	} {
+		if _, _, err := repo.AcceptCommand(ctx, RecordInput{TaskID: taskID, Kind: "restore.run"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.conn.ExecContext(ctx, "UPDATE tasks SET execution_boot_id=? WHERE id=?", boot, taskID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := repo.RepairInterrupted(ctx, RepairOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, taskID := range []string{"previous", "current", "unknown", "other"} {
+		if err := repo.MarkResultReported(ctx, taskID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.reconcileHostReboot(ctx, "host:current"); err != nil {
+		t.Fatal(err)
+	}
+	unreported, err := repo.ListUnreported(ctx, 10)
+	if err != nil || len(unreported) != 1 || unreported[0].ID != "previous" {
+		t.Fatalf("unreported = %+v, %v", unreported, err)
+	}
+	task := unreported[0]
+	if task.Status != model.TaskStatusFailed || task.Result["executor_finished"] != true || task.Result["completion_source"] != "agent_host_reboot" {
+		t.Fatalf("reconciled task = %+v", task)
+	}
+	if err := repo.MarkResultReported(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.reconcileHostReboot(ctx, "host:current"); err != nil {
+		t.Fatal(err)
+	}
+	if unreported, err := repo.ListUnreported(ctx, 10); err != nil || len(unreported) != 0 {
+		t.Fatalf("second reconciliation requeued %+v, %v", unreported, err)
+	}
+}
+
 func TestTaskRepoAcceptCommandIsIdempotentAndRejectsIdentityConflict(t *testing.T) {
 	ctx := t.Context()
 	db, err := Open(ctx, filepath.Join(t.TempDir(), "agent.db"))

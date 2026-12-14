@@ -8,6 +8,8 @@ logger = logging.getLogger(__name__)
 
 PROTECTION_BACKUP_CORRELATION_TYPE = "protection.backup"
 PROTECTION_BACKUP_POLICY_PREPARE_CORRELATION_TYPE = "protection.backup.policy_prepare"
+BACKUP_PENDING_AGENT_CANCEL_KEY = "pending_agent_cancel_ids"
+BACKUP_STALL_CANCEL_KEY = "backup_stall_cancel_pending"
 PROTECTION_BACKUP_NODE_TASK_KINDS = frozenset(
     {"backup.run", "backup.snapshot.create"}
 )

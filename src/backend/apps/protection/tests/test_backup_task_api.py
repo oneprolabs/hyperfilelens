@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from apps.iam.models import Membership, Organization
+from apps.node import conf as node_conf
 from apps.node.models import Node, NodeTask
 from apps.protection import conf as protection_conf
 from apps.protection.models import (
@@ -23,15 +26,20 @@ from apps.protection.services.backup_source_snapshot import (
     record_source_snapshot_directory_result,
 )
 from apps.node.services.internal.agent_task import AgentTaskHandle
+from apps.node.services.internal.task import _RouteState, reconcile_unaccepted_agent_tasks
 from apps.protection.services.backup_orchestrator import (
     _available_backup_dispatch_slots,
+    _ensure_repository_server_payload,
     _get_node_task_for_directory,
     _handle_directory_stall,
     _late_backup_result_matches_current_attempt,
     _node_task_error_code,
     _observe_running_directory,
     _reconcile_pending_backup_queue,
+    _reconcile_failed_repository_server_stops,
+    _reconcile_stalled_backup_cancellations,
     _repository_public_host,
+    advance_backup,
     cancel_backup,
     project_backup_node_task_result,
     queue_backup_result_projection,
@@ -61,7 +69,7 @@ from apps.storage.services.internal.repository_provider import (
     ManagedRepositoryAgentUpgradeRequired,
 )
 from apps.task.models import Task, TaskEvent, TaskResource, TaskStep
-from apps.task.services.interface import create_task
+from apps.task.services.interface import create_task, retry_task
 from common.errors import AppError
 
 
@@ -456,6 +464,27 @@ class ProtectionBackupTaskApiTests(TestCase):
         )
 
     @patch("apps.protection.services.backup_task._queue_backup_execution")
+    @patch("apps.subscription.services.interface.enforce_repository_user_quota")
+    def test_personal_storage_rejection_is_a_per_source_failure(self, check_quota, queue):
+        check_quota.side_effect = AppError(
+            code="SUBSCRIPTION.QUOTA_EXCEEDED", status=403,
+            title="Personal backup storage quota exhausted.",
+            meta={"scope": "personal_subscription", "quota_type": "max_storage_bytes", "upgrade_available": True},
+        )
+        response = self.client.post(
+            "/api/v1/protection/backup-tasks/",
+            {"source_ids": [f"agent:{self.agent.id}"], "trigger_type": "manual"},
+            format="json", **self._headers(),
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
+        result = response.data["results"][0]
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["error_meta"]["scope"], "personal_subscription")
+        self.assertTrue(result["error_meta"]["upgrade_available"])
+        self.assertFalse(Task.objects.filter(task_type=Task.Type.BACKUP).exists())
+        queue.assert_not_called()
+
+    @patch("apps.protection.services.backup_task._queue_backup_execution")
     def test_start_backup_task_api_stops_new_write_when_repository_quota_is_full(
         self,
         queue_backup,
@@ -566,6 +595,22 @@ class ProtectionBackupTaskApiTests(TestCase):
         self.assertEqual(snapshot.error_code, "BACKUP.REPOSITORY_QUOTA_EXCEEDED")
         self.assertIn("configured Storage Quota", snapshot.error_message)
 
+    def test_queued_backup_rechecks_owner_subscription_before_start(self):
+        task, snapshot = self._create_backup_task_and_snapshot(idempotency_key="queued-subscription-recheck")
+        recovery = AppError(
+            code="SUBSCRIPTION.RECOVERY_ONLY", status=403,
+            title="Subscription expired.", meta={"scope": "personal_subscription", "user_id": 11},
+        )
+        with patch("apps.subscription.services.interface.enforce_repository_user_quota", side_effect=recovery) as check:
+            result = run_backup_task(
+                organization_id=self.org.id, task_uuid=str(task.task_uuid), source_snapshot_id=snapshot.id,
+            )
+        check.assert_called_once_with(self.repository)
+        task.refresh_from_db()
+        self.assertEqual(result["status"], Task.Status.FAILED)
+        self.assertEqual(task.error_code, recovery.code)
+        self.assertEqual(task.result_payload["error_meta"], recovery.meta)
+
     @patch("apps.protection.services.backup_task._queue_backup_execution")
     @patch(
         "apps.protection.tasks.directory_size_estimate."
@@ -653,6 +698,120 @@ class ProtectionBackupTaskApiTests(TestCase):
         )
         self.assertEqual(directory.error_code, "TASK_CANCELLED")
         self.assertEqual(directory.error_message, "Task cancelled by user")
+
+    def test_retry_waits_for_agent_stop_even_if_post_commit_delivery_is_lost(self):
+        task, snapshot = self._create_backup_task_and_snapshot(idempotency_key="cancel-delivery-lost")
+        agent_task = NodeTask.objects.create(
+            organization=self.org,
+            node=self.agent,
+            kind="repository.policy.apply",
+            correlation_type=protection_conf.PROTECTION_BACKUP_POLICY_PREPARE_CORRELATION_TYPE,
+            correlation_id=str(task.task_uuid),
+            status=NodeTask.Status.PENDING,
+            delivery_attempt_count=1,
+            watchdog_deadline_at=timezone.now() + timedelta(minutes=5),
+        )
+        cancel_backup(organization_id=self.org.id, task_uuid=str(task.task_uuid))
+        task.refresh_from_db()
+        self.assertEqual(task.result_payload[protection_conf.BACKUP_PENDING_AGENT_CANCEL_KEY], [str(agent_task.id)])
+        agent_task.refresh_from_db()
+        self.assertIsNone(agent_task.cancel_requested_at)
+        with self.assertRaisesMessage(ValidationError, "previous backup is still stopping"):
+            retry_task(organization_id=self.org.id, task_uuid=task.task_uuid)
+
+        with patch("apps.node.services.internal.task._send_cancel_command") as send_cancel:
+            reconcile_backup_tasks()
+            agent_task.refresh_from_db()
+            first_requested_at = agent_task.cancel_requested_at
+            reconcile_backup_tasks()
+        self.assertEqual(send_cancel.call_count, 2)
+        self.assertTrue(all(call.kwargs["task"].id == agent_task.id for call in send_cancel.call_args_list))
+        agent_task.refresh_from_db()
+        task.refresh_from_db()
+        self.assertIsNotNone(first_requested_at)
+        self.assertEqual(agent_task.cancel_requested_at, first_requested_at)
+        self.assertEqual(agent_task.status, NodeTask.Status.PENDING)
+        self.assertEqual(task.result_payload[protection_conf.BACKUP_PENDING_AGENT_CANCEL_KEY], [str(agent_task.id)])
+        with self.assertRaisesMessage(ValidationError, "previous backup is still stopping"):
+            retry_task(organization_id=self.org.id, task_uuid=task.task_uuid)
+
+        agent_task.cancel_requested_at = timezone.now() - timedelta(seconds=node_conf.TASK_CANCEL_GRACE_SECONDS + 1)
+        agent_task.save(update_fields=["cancel_requested_at"])
+        with patch("apps.node.services.internal.task._send_cancel_command") as send_cancel:
+            reconcile_backup_tasks()
+        send_cancel.assert_not_called()
+        task.refresh_from_db()
+        self.assertNotIn(protection_conf.BACKUP_PENDING_AGENT_CANCEL_KEY, task.result_payload)
+        task = retry_task(organization_id=self.org.id, task_uuid=task.task_uuid)
+        self.assertEqual(task.status, Task.Status.PENDING)
+        self.assertEqual(snapshot.directories.get().status, BackupSourceSnapshotDirectory.Status.PENDING)
+
+    def test_retry_waits_for_failed_stall_to_stop(self):
+        task, _snapshot = self._create_backup_task_and_snapshot(idempotency_key="stall-retry-fence")
+        Task.objects.filter(pk=task.pk).update(status=Task.Status.FAILED)
+        agent_task = NodeTask.objects.create(
+            organization=self.org, node=self.agent, kind="backup.snapshot.create",
+            correlation_type=protection_conf.PROTECTION_BACKUP_CORRELATION_TYPE,
+            correlation_id=str(task.task_uuid), status=NodeTask.Status.RUNNING,
+            payload={protection_conf.BACKUP_STALL_CANCEL_KEY: True},
+            cancel_requested_at=timezone.now() - timedelta(seconds=node_conf.TASK_CANCEL_GRACE_SECONDS + 1),
+            watchdog_deadline_at=timezone.now(),
+        )
+        with self.assertRaisesMessage(ValidationError, "previous backup is still stopping"):
+            retry_task(organization_id=self.org.id, task_uuid=task.task_uuid)
+        NodeTask.objects.filter(pk=agent_task.pk).update(status=NodeTask.Status.CANCELED)
+        retried = retry_task(organization_id=self.org.id, task_uuid=task.task_uuid)
+        self.assertEqual(retried.status, Task.Status.PENDING)
+
+    @patch("apps.node.services.internal.task._send_task_command")
+    @patch("apps.node.services.internal.task._node_route_state", return_value=_RouteState.OFFLINE)
+    def test_proxy_stop_survives_lost_commit_callback_and_backup_retry(self, route, send_command):
+        task, _ = self._create_backup_task_and_snapshot(idempotency_key="proxy-stop-recovery")
+        self.agent.metadata = {"inventory": {"capabilities": ["task_command_ack_v1"]}}
+        self.agent.save(update_fields=["metadata"])
+        with patch(
+            "apps.protection.services.backup_orchestrator._repository_public_host",
+            return_value=("10.0.0.65", "test"),
+        ):
+            _ensure_repository_server_payload(
+                task=task, repository=self.repository, repository_node=self.agent, repository_payload={},
+            )
+        old_session = task.result_payload["repository_server"]["session_id"]
+        start = NodeTask.objects.get(kind="repository.server.start", correlation_id=str(task.task_uuid))
+        NodeTask.objects.filter(pk=start.pk).update(status=NodeTask.Status.RUNNING)
+        cancel_backup(organization_id=self.org.id, task_uuid=str(task.task_uuid))
+        stop = NodeTask.objects.get(kind="repository.server.stop", correlation_id=str(task.task_uuid))
+        self.assertEqual(stop.payload["session_id"], old_session)
+        self.assertEqual(stop.delivery_attempt_count, 0)
+        NodeTask.objects.filter(pk=stop.pk).update(created_at=timezone.now() - timedelta(minutes=1))
+
+        reconcile_unaccepted_agent_tasks()
+        route.return_value = _RouteState.ONLINE
+        reconcile_unaccepted_agent_tasks()
+        send_command.assert_not_called()
+
+        NodeTask.objects.filter(pk=start.pk).update(status=NodeTask.Status.CANCELED)
+        task = retry_task(organization_id=self.org.id, task_uuid=task.task_uuid)
+        with patch(
+            "apps.protection.services.backup_orchestrator._repository_public_host",
+            return_value=("10.0.0.65", "test"),
+        ):
+            _ensure_repository_server_payload(
+                task=task, repository=self.repository, repository_node=self.agent, repository_payload={},
+            )
+        self.assertNotEqual(task.result_payload["repository_server"]["session_id"], old_session)
+        reconcile_unaccepted_agent_tasks()
+        sent = send_command.call_args.kwargs["task"]
+        self.assertEqual(sent.id, stop.id)
+        self.assertEqual(sent.payload["session_id"], old_session)
+
+        NodeTask.objects.filter(pk=stop.pk).update(
+            status=NodeTask.Status.FAILED, updated_at=timezone.now() - timedelta(minutes=1),
+        )
+        _reconcile_failed_repository_server_stops(limit=10)
+        _reconcile_failed_repository_server_stops(limit=10)
+        replacement = NodeTask.objects.get(kind="repository.server.stop", payload__cleanup_attempt=2)
+        self.assertEqual(replacement.payload["session_id"], old_session)
 
     def test_cancel_backup_finalizes_creating_snapshot_as_partial_when_some_directories_succeeded(
         self,
@@ -1631,7 +1790,7 @@ class ProtectionBackupTaskApiTests(TestCase):
         )
 
     @patch("apps.protection.services.backup_orchestrator.cancel_agent_task")
-    def test_substantive_stall_requests_cancel_once_at_final_deadline(
+    def test_substantive_stall_retries_cancel_after_original_grace(
         self, mock_cancel
     ):
         task, snapshot = self._create_backup_task_and_snapshot(
@@ -1662,22 +1821,32 @@ class ProtectionBackupTaskApiTests(TestCase):
             ),
         )
 
-        for _ in range(2):
-            self.assertFalse(
-                _handle_directory_stall(
-                    task=task,
-                    directory_row=directory,
-                    node_task=node_task,
-                    node_online=True,
-                )
-            )
+        with self.captureOnCommitCallbacks(execute=False):
+            self.assertFalse(_handle_directory_stall(
+                task=task, directory_row=directory, node_task=node_task, node_online=True,
+            ))
+        first_requested_at = directory.cancel_requested_at
+        mock_cancel.assert_not_called()
+        _reconcile_stalled_backup_cancellations(limit=10)
 
         directory.refresh_from_db()
-        self.assertIsNotNone(directory.cancel_requested_at)
-        mock_cancel.assert_called_once_with(
+        self.assertEqual(directory.cancel_requested_at, first_requested_at)
+        directory.cancel_requested_at = timezone.now() - timezone.timedelta(
+            seconds=protection_conf.PROTECTION_BACKUP_CANCEL_GRACE_SECONDS + 1,
+        )
+        directory.save(update_fields=["cancel_requested_at"])
+        self.assertTrue(_handle_directory_stall(
+            task=task, directory_row=directory, node_task=node_task, node_online=True,
+        ))
+        _reconcile_stalled_backup_cancellations(limit=10)
+        self.assertEqual(mock_cancel.call_count, 2)
+        mock_cancel.assert_called_with(
             task_id=node_task.id,
             reason="kopia progress stall",
         )
+        NodeTask.objects.filter(pk=node_task.pk).update(status=NodeTask.Status.CANCELED)
+        _reconcile_stalled_backup_cancellations(limit=10)
+        self.assertEqual(mock_cancel.call_count, 2)
 
     @patch("apps.protection.services.backup_orchestrator.cancel_agent_task")
     def test_substantive_stall_fails_after_cancel_grace(self, mock_cancel):
@@ -1898,10 +2067,20 @@ class ProtectionBackupTaskApiTests(TestCase):
             task.result_payload["backup_queue_recovery"]["attempt_count"], 1
         )
 
-    @patch(
-        "apps.protection.services.backup_orchestrator._stop_repository_server_for_task"
-    )
-    def test_pending_queue_timeout_fully_seals_snapshot(self, mock_stop):
+    @patch("apps.protection.services.backup_task._resolve_execution_target", side_effect=ValidationError("Source unavailable"))
+    def test_precheck_failure_records_existing_proxy_cleanup(self, _resolve):
+        task, snapshot = self._create_backup_task_and_snapshot(idempotency_key="precheck-proxy-cleanup")
+        task.result_payload = {"repository_server": {
+            "session_id": "proxy-before-precheck", "repository_node_id": self.agent.id,
+        }}
+        task.save(update_fields=["result_payload"])
+        result = advance_backup(organization_id=self.org.id, task_uuid=str(task.task_uuid))
+        self.assertEqual(result["status"], Task.Status.FAILED)
+        self.assertEqual(result["source_snapshot_id"], snapshot.id)
+        stop = NodeTask.objects.get(kind="repository.server.stop", correlation_id=str(task.task_uuid))
+        self.assertEqual(stop.payload["session_id"], "proxy-before-precheck")
+
+    def test_pending_queue_timeout_fully_seals_snapshot(self):
         task, snapshot = self._create_backup_task_and_snapshot(
             idempotency_key="test-pending-queue-timeout",
         )
@@ -1918,6 +2097,7 @@ class ProtectionBackupTaskApiTests(TestCase):
         attempted_at = timezone.now() - timezone.timedelta(minutes=3)
         task.result_payload = {
             "source_snapshot_id": snapshot.id,
+            "repository_server": {"session_id": "timed-out-proxy", "repository_node_id": self.agent.id},
             "backup_queue_recovery": {
                 "attempted_at": attempted_at.isoformat(),
                 "attempt_count": 1,
@@ -1948,7 +2128,10 @@ class ProtectionBackupTaskApiTests(TestCase):
         self.assertEqual(snapshot.error_code, "TASK_QUEUE_TIMEOUT")
         self.assertEqual(directory.status, BackupSourceSnapshotDirectory.Status.FAILED)
         self.assertEqual(directory.error_code, "TASK_QUEUE_TIMEOUT")
-        mock_stop.assert_called_once()
+        self.assertTrue(NodeTask.objects.filter(
+            correlation_id=str(task.task_uuid), kind="repository.server.stop",
+            payload__session_id="timed-out-proxy",
+        ).exists())
 
     @patch(
         "apps.protection.services.backup_orchestrator.effective_agent_node_status",
@@ -2535,6 +2718,18 @@ class ProtectionBackupTaskApiTests(TestCase):
             [attempt.payload["policy_attempt"] for attempt in attempts], [1, 2]
         )
         self.assertEqual(mock_run_agent_task_async.call_count, 2)
+
+        mock_run_agent_task_async.side_effect = self._mock_run_agent_task_async([
+            self._async_outcome(status=NodeTask.Status.PENDING, kopia_snapshot_id=""),
+        ])
+        retry_task(organization_id=self.org.id, task_uuid=task.task_uuid)
+        result = self._run_orchestrated_backup(task=task, snapshot=snapshot)
+
+        self.assertEqual(result["orchestrator"], "policy_prepare")
+        self.assertEqual(mock_run_agent_task_async.call_count, 3)
+        payload = mock_run_agent_task_async.call_args.kwargs["payload"]
+        self.assertEqual(payload["policy_attempt"], 1)
+        self.assertEqual(payload["policy_generation"], 2)
 
     @patch(
         "apps.protection.services.backup_orchestrator._repository_payload_for_backup",

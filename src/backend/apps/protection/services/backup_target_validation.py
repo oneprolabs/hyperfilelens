@@ -11,8 +11,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from django.core.exceptions import ValidationError
-from django.db import close_old_connections
-from django.db.models import Q
+from django.db import close_old_connections, transaction
+from django.db.models import Exists, OuterRef, Q
+from django.utils import timezone
 
 from apps.node import agent_paths
 from apps.node.models import NodeTask
@@ -982,6 +983,7 @@ def _validate_proxy_repository_group(
     username = f"hfl-validation-{request_id[:12]}@proxy-{repository_access.node.id}"
     password = secrets.token_urlsafe(24)
     server_dispatched = False
+    start_task_id = ""
     server_result: TargetValidationResult | None = None
     try:
         server_dispatched = True
@@ -1006,6 +1008,7 @@ def _validate_proxy_repository_group(
             deadline=validation_deadline,
             max_wait_seconds=TARGET_VALIDATION_SERVER_START_SECONDS,
         )
+        start_task_id = start_outcome.task_id or ""
         if not start_outcome.ok:
             diagnostic_code = repository_server_diagnostic_code(
                 start_outcome.result,
@@ -1144,7 +1147,7 @@ def _validate_proxy_repository_group(
                 organization_id=organization_id,
                 node_id=repository_access.node.id,
                 kind="repository.server.stop",
-                payload={"session_id": session_id},
+                payload={"session_id": session_id, "repository_start_task_id": start_task_id},
                 request_id=request_id,
                 registry=registry,
                 deadline=cleanup_deadline,
@@ -1217,12 +1220,15 @@ def _execute_agent_task(
     secret_values = _secret_values(payload)
     handle = None
     try:
+        persisted_payload = scrub_secrets(payload, extra_values=secret_values)
+        if kind == "repository.server.start":
+            persisted_payload["validation_cleanup_pending"] = True
         handle = run_agent_task_async(
             organization_id=organization_id,
             node_id=node_id,
             kind=kind,
             payload=payload,
-            persisted_payload=scrub_secrets(payload, extra_values=secret_values),
+            persisted_payload=persisted_payload,
             correlation_type=TARGET_VALIDATION_CORRELATION_TYPE,
             correlation_id=request_id,
             **({"repository_authority": repository_authority} if repository_authority is not None else {}),
@@ -1252,6 +1258,7 @@ def _execute_agent_task(
             status="failed",
             message="Unable to run the backup target validation task.",
             result={},
+            task_id=str(handle.task_id) if handle is not None else None,
         )
     raw_result = outcome.task.result
     result = dict(raw_result) if isinstance(raw_result, dict) else {}
@@ -1276,6 +1283,7 @@ def _execute_agent_task(
             status="failed",
             message="Unable to finalize the backup target validation task safely.",
             result={},
+            task_id=str(handle.task_id),
         )
     if outcome.timed_out:
         _cancel_agent_task_safely(
@@ -1308,6 +1316,84 @@ def _execute_agent_task(
         result=scrub_secrets(result, extra_values=secret_values),
         task_id=str(handle.task_id),
         error_details=node_task_error_contract(safe_task),
+    )
+
+
+def reconcile_validation_repository_servers(*, limit: int) -> None:
+    cutoff = timezone.now() - timezone.timedelta(
+        seconds=TARGET_VALIDATION_TOTAL_SECONDS + TARGET_VALIDATION_CLEANUP_SECONDS,
+    )
+    active_statuses = (NodeTask.Status.PENDING, NodeTask.Status.RUNNING)
+    active_stops = _validation_repository_stops(
+        organization_id=OuterRef("organization_id"),
+        node_id=OuterRef("node_id"),
+        correlation_type=OuterRef("correlation_type"),
+        correlation_id=OuterRef("correlation_id"),
+        session_id=OuterRef("payload__session_id"),
+    ).filter(status__in=active_statuses)
+    late_round = Q(payload__validation_cleanup_after_late_start=True)
+    starts = NodeTask.objects.filter(
+        kind="repository.server.start",
+        payload__validation_cleanup_pending=True,
+    ).filter(
+        Q(correlation_type=TARGET_VALIDATION_CORRELATION_TYPE, created_at__lte=cutoff)
+        | Q(correlation_type="restore.repository_server", payload__validation_cleanup_after_late_start=True)
+    ).exclude(status__in=active_statuses)
+    eligible = starts.filter(
+        ~Exists(active_stops.filter(late_round)),
+        late_round | Q(result__late_validation_start_seen=True) | ~Exists(active_stops),
+    )
+    ids = list(eligible.order_by("created_at", "id").values_list("id", flat=True)[:limit])
+    for start_id in ids:
+        try:
+            with transaction.atomic():
+                start = starts.select_for_update().filter(pk=start_id).first()
+                if start is None:
+                    continue
+                session_id = start.payload["session_id"]
+                after_late_start = bool(
+                    start.payload.get("validation_cleanup_after_late_start")
+                    or (start.result or {}).get("late_validation_start_seen")
+                )
+                stops = _validation_repository_stops(
+                    organization_id=start.organization_id,
+                    node_id=start.node_id,
+                    correlation_type=start.correlation_type,
+                    correlation_id=start.correlation_id,
+                    session_id=session_id,
+                )
+                if after_late_start:
+                    stops = stops.filter(late_round, payload__repository_start_task_id=str(start.id))
+                if stops.filter(status__in=active_statuses).exists():
+                    continue
+                if not stops.filter(status=NodeTask.Status.SUCCESS).exists():
+                    run_agent_task_async(
+                        organization_id=start.organization_id,
+                        node_id=start.node_id,
+                        kind="repository.server.stop",
+                        payload={
+                            "session_id": session_id,
+                            "repository_start_task_id": str(start.id),
+                            "cleanup_attempt": 1,
+                            "validation_cleanup_after_late_start": after_late_start,
+                        },
+                        correlation_type=start.correlation_type,
+                        correlation_id=start.correlation_id,
+                    )
+                start.payload = {**start.payload, "validation_cleanup_pending": False}
+                start.save(update_fields=["payload"])
+        except Exception:
+            logger.exception("failed to recover validation proxy cleanup start_id=%s", start_id)
+
+
+def _validation_repository_stops(*, organization_id, node_id, correlation_type, correlation_id, session_id):
+    return NodeTask.objects.filter(
+        organization_id=organization_id,
+        node_id=node_id,
+        correlation_type=correlation_type,
+        correlation_id=correlation_id,
+        kind="repository.server.stop",
+        payload__session_id=session_id,
     )
 
 

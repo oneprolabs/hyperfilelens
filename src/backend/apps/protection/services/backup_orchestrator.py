@@ -8,15 +8,20 @@ from __future__ import annotations
 
 import logging
 import secrets
+from copy import copy
 from datetime import timedelta
 from typing import Any
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Exists, F, OuterRef, Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
+from apps.iam.models import Organization
+from common.errors import AppError
+from apps.node import conf as node_conf
+from apps.node.exceptions import NodeNotFoundError
 from apps.node.models import Node, NodeTask
 from apps.node.services.internal.node_registry import effective_agent_node_status
 from apps.node.services.internal.repository_server import (
@@ -29,7 +34,7 @@ from apps.node.services.interface import (
     run_agent_task_async,
 )
 from apps.protection import conf as protection_conf
-from apps.protection.models import BackupSourceSnapshot, BackupSourceSnapshotDirectory
+from apps.protection.models import BackupConfig, BackupSourceSnapshot, BackupSourceSnapshotDirectory
 from apps.protection.services.backup_source_snapshot import (
     backup_config_directories,
     get_backup_config_for_snapshot,
@@ -111,6 +116,7 @@ _DIRECTORY_IN_PROGRESS = frozenset(
 )
 
 _DELIVERY_DIAGNOSTIC_MESSAGES = {
+    "SUBSCRIPTION.RECOVERY_ONLY": "New personal backups are paused while the subscription is expired.",
     "AGENT_UPGRADE_REQUIRED": MANAGED_REPOSITORY_AGENT_UPGRADE_MESSAGE,
     "AGENT_ACK_TIMEOUT": (
         "The Agent did not acknowledge the backup command. Check Agent "
@@ -341,20 +347,34 @@ def _backup_protocol(*, task: Task, node: Node) -> str:
     return selected
 
 
+def _policy_prepare_generation(
+    *, source_snapshot: BackupSourceSnapshot, backup_config_dir_id: int,
+) -> int:
+    return source_snapshot.metadata.get("policy_prepare_generations", {}).get(str(backup_config_dir_id), 1)
+
+
 def _policy_prepare_attempts(
     *,
     task: Task,
+    source_snapshot: BackupSourceSnapshot,
     node_id: int,
-    backup_config_dir_id: int,
+    directory_row: BackupSourceSnapshotDirectory,
 ) -> list[NodeTask]:
+    generation = _policy_prepare_generation(
+        source_snapshot=source_snapshot, backup_config_dir_id=directory_row.backup_config_dir_id,
+    )
+    attempt_filter = Q(payload__policy_generation=generation)
+    if generation == 1:
+        attempt_filter |= Q(payload__policy_generation__isnull=True)
     return list(
         NodeTask.objects.filter(
+            attempt_filter,
             organization_id=task.organization_id,
             node_id=node_id,
             kind="repository.policy.apply",
             correlation_type=protection_conf.PROTECTION_BACKUP_POLICY_PREPARE_CORRELATION_TYPE,
             correlation_id=str(task.task_uuid),
-            payload__backup_config_dir_id=int(backup_config_dir_id),
+            payload__backup_config_dir_id=directory_row.backup_config_dir_id,
         ).order_by("created_at", "id")
     )
 
@@ -591,7 +611,7 @@ def _ensure_repository_server_payload(
                 "repository_id": "Proxy node has no reachable IP address for Kopia server."
             }
         )
-    session_id = f"backup-{task.task_uuid}-repo-{repository.id}"
+    session_id = f"backup-{task.task_uuid}-repo-{repository.id}-attempt-{task.retry_count}"
     username = _repository_server_username(task=task, repository_node=repository_node)
     password = secrets.token_urlsafe(24)
     start_payload = {
@@ -652,14 +672,77 @@ def _stop_repository_server_for_task(*, task: Task) -> None:
             organization_id=task.organization_id,
             node_id=node_id,
             kind="repository.server.stop",
-            payload={"session_id": session_id},
+            payload={
+                "session_id": session_id,
+                "backup_start_task_id": str(state.get("node_task_id") or ""),
+                "cleanup_attempt": 1,
+            },
             correlation_type=protection_conf.PROTECTION_BACKUP_CORRELATION_TYPE,
             correlation_id=str(task.task_uuid),
         )
-    except Exception:
-        logger.exception(
-            "failed to dispatch repository server cleanup task_uuid=%s", task.task_uuid
-        )
+    except NodeNotFoundError:
+        logger.warning("proxy unavailable for cleanup task_uuid=%s node_id=%s", task.task_uuid, node_id)
+
+
+def _reconcile_failed_repository_server_stops(*, limit: int) -> None:
+    retryable = NodeTask.objects.filter(
+        correlation_type__in=(
+            protection_conf.PROTECTION_BACKUP_CORRELATION_TYPE,
+            "restore.repository_server", "protection.target_validation",
+        ),
+        kind="repository.server.stop",
+        status__in=(NodeTask.Status.FAILED, NodeTask.Status.TIMEOUT),
+        payload__cleanup_attempt__in=(1, 2),
+        updated_at__lte=timezone.now() - timedelta(seconds=30),
+    ).exclude(result__has_key="cleanup_replacement_id")
+    ids = list(retryable.order_by("updated_at", "id").values_list("id", flat=True)[:limit])
+    for node_task_id in ids:
+        try:
+            with transaction.atomic():
+                stop = retryable.select_for_update().filter(pk=node_task_id).first()
+                if stop is None:
+                    continue
+                handle = run_agent_task_async(
+                    organization_id=stop.organization_id,
+                    node_id=stop.node_id,
+                    kind=stop.kind,
+                    payload={**stop.payload, "cleanup_attempt": stop.payload["cleanup_attempt"] + 1},
+                    correlation_type=stop.correlation_type,
+                    correlation_id=stop.correlation_id,
+                )
+                stop.result = {**(stop.result or {}), "cleanup_replacement_id": handle.task_id}
+                stop.save(update_fields=["result", "updated_at"])
+        except Exception:
+            logger.exception("failed to retry repository server stop node_task_id=%s", node_task_id)
+
+    _reconcile_exhausted_restore_proxy_stops(limit=limit)
+
+
+def _reconcile_exhausted_restore_proxy_stops(*, limit: int) -> None:
+    successful_stop = NodeTask.objects.filter(
+        organization_id=OuterRef("organization_id"), node_id=OuterRef("node_id"),
+        kind="repository.server.stop", correlation_type="restore.repository_server",
+        correlation_id=OuterRef("correlation_id"), payload__session_id=OuterRef("payload__session_id"),
+        status=NodeTask.Status.SUCCESS,
+    )
+    exhausted = NodeTask.objects.filter(
+        kind="repository.server.stop", correlation_type="restore.repository_server",
+        payload__cleanup_attempt=3,
+        status__in=(NodeTask.Status.FAILED, NodeTask.Status.TIMEOUT, NodeTask.Status.CANCELED),
+    ).annotate(cleanup_confirmed=Exists(successful_stop)).filter(
+        ~Q(result__has_key="restore_proxy_cleanup_status")
+        | Q(cleanup_confirmed=True, result__restore_proxy_cleanup_status="manual_action_required")
+    )
+    with transaction.atomic():
+        for stop in exhausted.select_for_update(skip_locked=True).order_by("updated_at", "pk")[:limit]:
+            cleanup_status = "stopped" if stop.cleanup_confirmed else "manual_action_required"
+            stop.result = {**(stop.result or {}), "restore_proxy_cleanup_status": cleanup_status}
+            stop.save(update_fields=["result", "updated_at"])
+            if not stop.cleanup_confirmed:
+                logger.warning(
+                    "restore proxy cleanup exhausted task_uuid=%s node_task_id=%s node_id=%s",
+                    stop.correlation_id, stop.pk, stop.node_id,
+                )
 
 
 def _ensure_source_repository_probe(
@@ -755,6 +838,12 @@ def _mark_policy_prepare_failed(
     from apps.protection.services import backup_task as bt
 
     error_code, error_message = _node_task_error_code(node_task)
+    if error_code == "SUBSCRIPTION.RECOVERY_ONLY":
+        payload = _task_result_payload(task)
+        meta = (node_task.result or {}).get("error_meta")
+        if isinstance(meta, dict):
+            payload["error_meta"] = meta
+            _save_task_result_payload(task, payload)
     if (
         error_code
         not in {
@@ -792,8 +881,9 @@ def _mark_policy_prepare_failed(
             "attempt_count": len(
                 _policy_prepare_attempts(
                     task=task,
+                    source_snapshot=source_snapshot,
                     node_id=node_task.node_id,
-                    backup_config_dir_id=directory_row.backup_config_dir_id,
+                    directory_row=directory_row,
                 )
             ),
             **bt.kopia_snapshot_failure_metadata(node_task.result),
@@ -819,8 +909,9 @@ def _ensure_directory_policy_prepared(
 ) -> str:
     attempts = _policy_prepare_attempts(
         task=task,
+        source_snapshot=source_snapshot,
         node_id=execution_target.node.id,
-        backup_config_dir_id=directory_row.backup_config_dir_id,
+        directory_row=directory_row,
     )
     latest = attempts[-1] if attempts else None
     if latest is not None and latest.status == NodeTask.Status.SUCCESS:
@@ -837,7 +928,9 @@ def _ensure_directory_policy_prepared(
     max_attempts = 1 + max(
         0, protection_conf.PROTECTION_BACKUP_POLICY_PREPARE_MAX_RETRIES
     )
-    if latest is not None:
+    if latest is None:
+        _clear_policy_retry_schedule(task=task, backup_config_dir_id=directory_row.backup_config_dir_id)
+    else:
         latest_code, _ = _node_task_error_code(latest)
         if len(attempts) >= max_attempts or latest_code in {
             "AGENT_UPGRADE_REQUIRED", "CACHE_SPACE_INSUFFICIENT", "CACHE_SPACE_CHECK_FAILED", "CACHE_UNAVAILABLE",
@@ -884,6 +977,9 @@ def _ensure_directory_policy_prepared(
         compression_payload=compression_payload,
     )
     payload["policy_attempt"] = len(attempts) + 1
+    payload["policy_generation"] = _policy_prepare_generation(
+        source_snapshot=source_snapshot, backup_config_dir_id=directory_row.backup_config_dir_id,
+    )
     handle = run_agent_task_async(
         organization_id=task.organization_id,
         node_id=execution_target.node.id,
@@ -1342,14 +1438,23 @@ def _handle_directory_stall(
                 "object_name": directory_row.source_path,
             },
         )
-    if elapsed < fail_seconds:
+    if elapsed < fail_seconds and directory_row.cancel_requested_at is None:
         return False
-    if directory_row.cancel_requested_at is None:
+    first_request = directory_row.cancel_requested_at is None
+    if first_request:
         directory_row.cancel_requested_at = now
         directory_row.save(update_fields=["cancel_requested_at", "updated_at"])
-        cancel_agent_task(task_id=node_task.id, reason="kopia progress stall")
-        return False
+        NodeTask.objects.filter(pk=node_task.pk, status=NodeTask.Status.RUNNING).update(
+            payload={
+                **node_task.payload, protection_conf.BACKUP_STALL_CANCEL_KEY: True,
+            },
+        )
     grace = protection_conf.PROTECTION_BACKUP_CANCEL_GRACE_SECONDS
+    if first_request:
+        transaction.on_commit(
+            lambda: cancel_agent_task(task_id=node_task.id, reason="kopia progress stall"),
+            robust=True,
+        )
     if (now - directory_row.cancel_requested_at).total_seconds() < grace:
         return False
     error_code = "KOPIA_PROGRESS_STALL"
@@ -1715,6 +1820,7 @@ def _observe_running_directory(
                 error_code == "AGENT_RESTARTED"
                 and node_task.status != NodeTask.Status.CANCELED
                 and int(directory_row.retry_count or 0) < 1
+                and not node_task.payload.get(protection_conf.BACKUP_STALL_CANCEL_KEY)
             ):
                 retry_node = (
                     Node.objects.filter(pk=node_task.node_id).only("metadata").first()
@@ -2174,6 +2280,8 @@ def _finalize_backup_task(
                     if isinstance(primary_node_task.result, dict)
                     else {}
                 )
+                if error_code == "SUBSCRIPTION.RECOVERY_ONLY" and isinstance(primary_result.get("error_meta"), dict):
+                    task_result["error_meta"] = primary_result["error_meta"]
                 if error_code == "CACHE_UNAVAILABLE":
                     task_result["terminal_failure"].update({
                         key: primary_result[key]
@@ -2211,6 +2319,10 @@ def _finalize_backup_task(
                     )
                 )
             task_result["failed_step"] = "kopia_snapshot"
+        if error_code == "SUBSCRIPTION.RECOVERY_ONLY" and "error_meta" not in task_result:
+            deferred_meta = _task_result_payload(task).get("error_meta")
+            if isinstance(deferred_meta, dict):
+                task_result["error_meta"] = deferred_meta
         source_snapshot.error_code = error_code
         source_snapshot.error_message = error_message
         source_snapshot.save(
@@ -2373,7 +2485,8 @@ def advance_backup(
             "status": task.status,
             **result,
         }
-    if task.status == Task.Status.PENDING:
+    starting = task.status == Task.Status.PENDING
+    if starting:
         task = start_task(task_uuid=task.task_uuid, organization_id=organization_id)
 
     snapshot_qs = BackupSourceSnapshot.objects.filter(
@@ -2470,11 +2583,16 @@ def advance_backup(
             organization_id=organization_id,
             id=repository.id,
         )
-        assert_repository_quota_available(repository)
+        if starting:
+            bt.assert_backup_storage_admission(
+                organization=Organization.objects.get(pk=organization_id), repository=repository,
+            )
+        else:
+            assert_repository_quota_available(repository)
         runtime_policy = backup_runtime_policy_payload(source_snapshot.policy_snapshot)
     except Exception as exc:
         error_code = getattr(exc, "code", "BACKUP_PRECHECK_FAILED")
-        error_message = str(exc)
+        error_message = (exc.diagnostic or exc.title or str(exc)) if isinstance(exc, AppError) else str(exc)
         mark_source_snapshot_failed(
             source_snapshot=source_snapshot,
             error_code=error_code,
@@ -2497,10 +2615,12 @@ def advance_backup(
             category = "backup_source_busy"
         failure_metadata = {
             "error_code": error_code,
+            **bt._backup_admission_error_meta(exc),
             "failure_details": {
                 "category": category,
             },
         }
+        _stop_repository_server_for_task(task=task)
         complete_task(
             task_uuid=task.task_uuid,
             organization_id=organization_id,
@@ -2543,6 +2663,7 @@ def advance_backup(
             error_code=error_code,
             error_message=error_message,
         )
+        _stop_repository_server_for_task(task=task)
         complete_task(
             task_uuid=task.task_uuid,
             organization_id=organization_id,
@@ -2926,8 +3047,27 @@ def advance_backup(
     )
 
 
+def _reconcile_stalled_backup_cancellations(*, limit: int) -> None:
+    task_ids = NodeTask.objects.filter(
+        correlation_type=protection_conf.PROTECTION_BACKUP_CORRELATION_TYPE,
+        status__in=(NodeTask.Status.PENDING, NodeTask.Status.RUNNING),
+        **{f"payload__{protection_conf.BACKUP_STALL_CANCEL_KEY}": True},
+    ).order_by("updated_at", "id").values_list("id", flat=True)[:limit]
+    for task_id in list(task_ids):
+        try:
+            cancel_agent_task(task_id=task_id, reason="kopia progress stall")
+        except Exception:
+            logger.exception("failed to resend stalled backup cancellation node_task_id=%s", task_id)
+
+
 def reconcile_backup_tasks(*, limit: int = 100) -> dict[str, int]:
     """Advance all in-flight backup tasks (replaces blocking reconcile queue loop)."""
+    _reconcile_pending_backup_cancellations(limit=limit)
+    _reconcile_stalled_backup_cancellations(limit=max(1, int(limit)))
+    _reconcile_failed_repository_server_stops(limit=max(1, int(limit)))
+    from apps.protection.services.backup_target_validation import reconcile_validation_repository_servers
+
+    reconcile_validation_repository_servers(limit=max(1, int(limit)))
     tasks = list(
         Task.objects.filter(
             task_type=Task.Type.BACKUP,
@@ -3080,7 +3220,7 @@ def _finalize_pending_backup_queue_timeout(
             error_code="TASK_QUEUE_TIMEOUT",
             error_message=message,
         )
-    _stop_repository_server_for_task(task=locked)
+        _stop_repository_server_for_task(task=locked)
     return True
 
 
@@ -3509,12 +3649,63 @@ def reconcile_backup_result_projections(*, limit: int = 100) -> dict[str, int]:
     return {"candidates": len(rows), "projected": projected}
 
 
-def _finalize_cancelled_backup_snapshot(
+def _dispatch_backup_cancellation(*, task: Task) -> None:
+    key = protection_conf.BACKUP_PENDING_AGENT_CANCEL_KEY
+    pending_ids = _task_result_payload(task).get(key) or []
+    if not pending_ids:
+        return
+    cutoff = timezone.now() - timedelta(seconds=max(1, int(node_conf.TASK_CANCEL_GRACE_SECONDS)))
+    active = NodeTask.objects.filter(
+        organization_id=task.organization_id,
+        pk__in=pending_ids,
+        status__in={NodeTask.Status.PENDING, NodeTask.Status.RUNNING},
+    ).filter(
+        Q(cancel_requested_at__isnull=True) | Q(cancel_requested_at__gt=cutoff)
+    )
+    for node_task_id in active.values_list("id", flat=True):
+        try:
+            cancel_agent_task(task_id=node_task_id, reason="user canceled backup")
+        except Exception:
+            logger.exception(
+                "failed to dispatch backup cancel node_task_id=%s task_uuid=%s",
+                node_task_id,
+                task.task_uuid,
+            )
+    with transaction.atomic():
+        locked = Task.objects.select_for_update().filter(pk=task.pk, status=Task.Status.CANCELLED).first()
+        if locked is None or locked.retry_count != task.retry_count:
+            return
+        payload = _task_result_payload(locked)
+        if payload.get(key) != pending_ids:
+            return
+        remaining = sorted(map(str, active.values_list("id", flat=True)))
+        if remaining == pending_ids:
+            return
+        if remaining:
+            payload[key] = remaining
+        else:
+            del payload[key]
+        _save_task_result_payload(locked, payload)
+
+
+def _reconcile_pending_backup_cancellations(*, limit: int) -> None:
+    tasks = Task.objects.filter(
+        task_type=Task.Type.BACKUP,
+        status=Task.Status.CANCELLED,
+        result_payload__has_key=protection_conf.BACKUP_PENDING_AGENT_CANCEL_KEY,
+    ).order_by("updated_at", "id")[: max(1, int(limit))]
+    for task in tasks:
+        _dispatch_backup_cancellation(task=task)
+
+
+def finalize_backup_cancellation(
     *,
     task: Task,
     source_snapshot: BackupSourceSnapshot,
     reason: str = "",
 ) -> BackupSourceSnapshot:
+    if source_snapshot.status in _SNAPSHOT_DELETE_INTENT:
+        return source_snapshot
     now = timezone.now()
     message = str(reason or task.error_message or "Task cancelled by user").strip()
     config_directories = list(
@@ -3529,21 +3720,15 @@ def _finalize_cancelled_backup_snapshot(
             source_snapshot=source_snapshot
         )
     }
-    policy_tasks = NodeTask.objects.filter(
+    node_task_ids = set(NodeTask.objects.filter(
         organization_id=task.organization_id,
-        correlation_type=protection_conf.PROTECTION_BACKUP_POLICY_PREPARE_CORRELATION_TYPE,
+        correlation_type__in=(
+            protection_conf.PROTECTION_BACKUP_CORRELATION_TYPE,
+            protection_conf.PROTECTION_BACKUP_POLICY_PREPARE_CORRELATION_TYPE,
+        ),
         correlation_id=str(task.task_uuid),
         status__in={NodeTask.Status.PENDING, NodeTask.Status.RUNNING},
-    )
-    for policy_task in policy_tasks:
-        try:
-            cancel_agent_task(task_id=policy_task.id, reason="user canceled backup")
-        except Exception:
-            logger.exception(
-                "failed to dispatch backup policy cancel node_task_id=%s task_uuid=%s",
-                policy_task.id,
-                task.task_uuid,
-            )
+    ).exclude(kind="repository.server.stop").values_list("id", flat=True))
     for config_directory in config_directories:
         if config_directory.id in directories_by_config_id:
             continue
@@ -3569,16 +3754,7 @@ def _finalize_cancelled_backup_snapshot(
         if directory_row.status in _DIRECTORY_TERMINAL:
             continue
         if directory_row.node_task_id:
-            try:
-                cancel_agent_task(
-                    task_id=directory_row.node_task_id, reason="user canceled backup"
-                )
-            except Exception:
-                logger.exception(
-                    "failed to dispatch backup directory cancel node_task_id=%s task_uuid=%s",
-                    directory_row.node_task_id,
-                    task.task_uuid,
-                )
+            node_task_ids.add(directory_row.node_task_id)
         directory_row.status = BackupSourceSnapshotDirectory.Status.CANCELLED
         directory_row.error_code = "TASK_CANCELLED"
         directory_row.error_message = message
@@ -3630,11 +3806,19 @@ def _finalize_cancelled_backup_snapshot(
         if updates:
             updates.append("updated_at")
             source_snapshot.save(update_fields=updates)
+    if node_task_ids:
+        payload = _task_result_payload(task)
+        payload[protection_conf.BACKUP_PENDING_AGENT_CANCEL_KEY] = sorted(map(str, node_task_ids))
+        _save_task_result_payload(task, payload)
+    cancelled_attempt = copy(task)
+    transaction.on_commit(lambda: _dispatch_backup_cancellation(task=cancelled_attempt))
+    _stop_repository_server_for_task(task=task)
     return source_snapshot
 
 
+@transaction.atomic
 def cancel_backup(*, organization_id: int, task_uuid: str) -> dict[str, Any]:
-    task = Task.objects.filter(
+    task = Task.objects.select_for_update().filter(
         organization_id=organization_id,
         task_uuid=task_uuid,
         task_type=Task.Type.BACKUP,
@@ -3642,11 +3826,10 @@ def cancel_backup(*, organization_id: int, task_uuid: str) -> dict[str, Any]:
     if task is None:
         raise Task.DoesNotExist
     snapshot = (
-        BackupSourceSnapshot.objects.filter(
+        BackupSourceSnapshot.objects.select_for_update().filter(
             organization_id=organization_id,
             task_id=task.id,
         )
-        .prefetch_related("directories")
         .first()
     )
     if snapshot is None and task.status in _TASK_TERMINAL:
@@ -3658,12 +3841,11 @@ def cancel_backup(*, organization_id: int, task_uuid: str) -> dict[str, Any]:
             task.status == Task.Status.CANCELLED
             and snapshot.status == BackupSourceSnapshot.Status.CREATING
         ):
-            snapshot = _finalize_cancelled_backup_snapshot(
+            snapshot = finalize_backup_cancellation(
                 task=task,
                 source_snapshot=snapshot,
                 reason=task.error_message,
             )
-            _stop_repository_server_for_task(task=task)
         return {
             "task_uuid": str(task.task_uuid),
             "status": task.status,
@@ -3675,18 +3857,6 @@ def cancel_backup(*, organization_id: int, task_uuid: str) -> dict[str, Any]:
     task = cancel_platform_task(
         task_uuid=task.task_uuid, organization_id=organization_id
     )
-    snapshot = _finalize_cancelled_backup_snapshot(
-        task=task,
-        source_snapshot=snapshot,
-        reason=task.error_message,
-    )
-    _stop_repository_server_for_task(task=task)
-    advance_backup(
-        organization_id=organization_id,
-        task_uuid=str(task.task_uuid),
-        source_snapshot_id=snapshot.id,
-    )
-    task.refresh_from_db()
     snapshot.refresh_from_db()
     return {
         "task_uuid": str(task.task_uuid),
@@ -3696,13 +3866,108 @@ def cancel_backup(*, organization_id: int, task_uuid: str) -> dict[str, Any]:
     }
 
 
+def assert_backup_retry_quota(
+    *, task: Task, snapshot: BackupSourceSnapshot | None = None,
+) -> BackupSourceSnapshot | None:
+    from apps.source.services.internal.source_operation_fence import (
+        assert_source_product_operation_allowed,
+        product_task_is_stopping,
+    )
+
+    snapshots = BackupSourceSnapshot.objects.filter(
+        organization_id=task.organization_id, task_id=task.pk,
+    )
+    if snapshot is not None:
+        snapshots = snapshots.filter(pk=snapshot.pk)
+    snapshot = snapshots.first()
+    if snapshot is None:
+        payload = task.request_payload if isinstance(task.request_payload, dict) else {}
+        if payload.get("backup_config_id"):
+            raise ValidationError("The backup snapshot is no longer available for retry.")
+        return None
+    assert_source_product_operation_allowed(
+        organization_id=task.organization_id,
+        source_type=snapshot.source_type,
+        source_ref_id=snapshot.source_ref_id,
+    )
+    snapshot = snapshots.select_for_update().filter(pk=snapshot.pk).first()
+    if snapshot is None or snapshot.status in _SNAPSHOT_DELETE_INTENT:
+        raise ValidationError("A removed backup snapshot cannot be retried.")
+    if product_task_is_stopping(organization_id=task.organization_id, task=task):
+        raise ValidationError("The previous backup is still stopping. Wait before retrying.")
+    config = BackupConfig.objects.select_for_update().filter(
+        organization_id=task.organization_id, pk=snapshot.backup_config_id,
+    ).first()
+    if config is None:
+        raise ValidationError("The backup configuration is no longer available for retry.")
+    repository = Repository.objects.select_for_update().get(
+        organization_id=task.organization_id, pk=config.repository_id,
+    )
+    _bt().assert_backup_storage_admission(
+        organization=Organization.objects.get(pk=task.organization_id), repository=repository,
+    )
+    return snapshot
+
+
+def reset_backup_directories_for_retry(
+    *, snapshot: BackupSourceSnapshot, backup_config_dir_id: int | None = None,
+) -> None:
+    statuses = [BackupSourceSnapshotDirectory.Status.FAILED]
+    if backup_config_dir_id is None:
+        statuses.append(BackupSourceSnapshotDirectory.Status.CANCELLED)
+    retryable = snapshot.directories.filter(
+        organization_id=snapshot.organization_id,
+        status__in=statuses,
+    )
+    if backup_config_dir_id is not None:
+        retryable = retryable.filter(backup_config_dir_id=backup_config_dir_id)
+    directory_ids = list(retryable.values_list("backup_config_dir_id", flat=True))
+    if not directory_ids:
+        if backup_config_dir_id is not None:
+            raise ValidationError({"backup_config_dir_id": "Failed directory not found for retry."})
+        return
+    if BackupSourceSnapshot.objects.filter(
+        organization_id=snapshot.organization_id,
+        backup_config_id=snapshot.backup_config_id,
+        status=BackupSourceSnapshot.Status.CREATING,
+    ).exclude(pk=snapshot.pk).exists():
+        raise ValidationError("A backup for this configuration is already running.")
+    retryable.update(
+        status=BackupSourceSnapshotDirectory.Status.PENDING,
+        node_task_id=None,
+        retry_count=F("retry_count") + 1,
+        error_code="",
+        error_message="",
+        cancel_requested_at=None,
+        stall_warned_at=None,
+        adopted_late_result=False,
+        dispatched_at=None,
+        last_substantive_progress_at=None,
+        last_progress_snapshot={},
+        last_progress_sample={},
+        updated_at=timezone.now(),
+    )
+    generations = dict(snapshot.metadata.get("policy_prepare_generations", {}))
+    for directory_id in directory_ids:
+        key = str(directory_id)
+        generations[key] = generations.get(key, 1) + 1
+    snapshot.metadata = {**snapshot.metadata, "policy_prepare_generations": generations}
+    snapshot.save(update_fields=["metadata"])
+    snapshot.status = BackupSourceSnapshot.Status.CREATING
+    snapshot.finished_at = None
+    snapshot.error_code = ""
+    snapshot.error_message = ""
+    refresh_source_snapshot_summary(source_snapshot=snapshot)
+
+
+@transaction.atomic
 def retry_backup_directory(
     *,
     organization_id: int,
     task_uuid: str,
     backup_config_dir_id: int,
 ) -> dict[str, Any]:
-    task = Task.objects.filter(
+    task = Task.objects.select_for_update().filter(
         organization_id=organization_id,
         task_uuid=task_uuid,
         task_type=Task.Type.BACKUP,
@@ -3715,32 +3980,18 @@ def retry_backup_directory(
     ).first()
     if snapshot is None:
         raise BackupSourceSnapshot.DoesNotExist
-    directory_row = BackupSourceSnapshotDirectory.objects.filter(
-        source_snapshot=snapshot,
-        backup_config_dir_id=int(backup_config_dir_id),
-        status=BackupSourceSnapshotDirectory.Status.FAILED,
-    ).first()
-    if directory_row is None:
-        raise ValidationError(
-            {"backup_config_dir_id": "Failed directory not found for retry."}
-        )
-    directory_row.status = BackupSourceSnapshotDirectory.Status.PENDING
-    directory_row.node_task_id = None
-    directory_row.retry_count = int(directory_row.retry_count or 0) + 1
-    directory_row.error_code = ""
-    directory_row.error_message = ""
-    directory_row.cancel_requested_at = None
-    directory_row.stall_warned_at = None
-    directory_row.adopted_late_result = False
-    directory_row.dispatched_at = None
-    directory_row.last_substantive_progress_at = None
-    directory_row.last_progress_snapshot = {}
-    directory_row.last_progress_sample = {}
-    directory_row.save()
     if task.status in _TASK_TERMINAL:
         from apps.task.services.interface import retry_task
 
-        retry_task(task_uuid=task.task_uuid, organization_id=organization_id)
+        task = retry_task(
+            task_uuid=task.task_uuid, organization_id=organization_id,
+            backup_config_dir_id=backup_config_dir_id,
+        )
+    else:
+        snapshot = assert_backup_retry_quota(task=task, snapshot=snapshot)
+        reset_backup_directories_for_retry(
+            snapshot=snapshot, backup_config_dir_id=backup_config_dir_id,
+        )
     bt = _bt()
     bt._set_step_status(
         task=task,

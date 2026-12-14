@@ -9,7 +9,8 @@ from typing import Any
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import CharField, Exists, OuterRef, Q
+from django.db.models.functions import Cast
 from django.utils import timezone
 
 from apps.node.models import Node, NodeTask
@@ -18,6 +19,7 @@ from apps.node.services.capabilities import (
     node_supports_capability,
 )
 from apps.node.services.interface import run_agent_task_async
+from apps.node.services.internal.executor_evidence import RESTORE_EXECUTOR_STOPPED
 from apps.restore import conf
 from apps.restore.models import DirectNASMount, DirectNASMountLease, RestoreRecord
 from apps.storage.repositories.models import Repository
@@ -150,6 +152,35 @@ def _direct_mount_point(
     return mount_point if mount_point == expected else ""
 
 
+def _unconfirmed_readers(*, organization_id, execution_org_id, requesting_org_id, node_id, task_uuid):
+    stopped = NodeTask.objects.filter(
+        RESTORE_EXECUTOR_STOPPED,
+        correlation_type="restore.record",
+        kind__in=("restore.run", "kopia.restore"),
+    ).values("pk")
+    return NodeTask.objects.filter(
+        Q(organization_id=organization_id)
+        | Q(
+            organization_id=execution_org_id,
+            requesting_organization_id=requesting_org_id,
+            node_id=node_id,
+        ),
+        correlation_type="restore.record",
+        correlation_id=task_uuid,
+        kind__in=("restore.run", "kopia.restore"),
+    ).exclude(pk__in=stopped)
+
+
+def record_has_unconfirmed_readers(*, record: RestoreRecord) -> bool:
+    return _unconfirmed_readers(
+        organization_id=record.organization_id,
+        execution_org_id=record.target_execution_organization_id,
+        requesting_org_id=record.requesting_organization_id,
+        node_id=record.target_execution_node_id,
+        task_uuid=str(record.task_uuid),
+    ).exists()
+
+
 def release_for_record(*, record: RestoreRecord) -> int:
     """Release a record's references and schedule cleanup when unused."""
 
@@ -162,6 +193,8 @@ def release_for_record(*, record: RestoreRecord) -> int:
             ).values("id", "mount_id")
         )
         if not lease_rows:
+            return 0
+        if record_has_unconfirmed_readers(record=record):
             return 0
         mount_ids = sorted({int(row["mount_id"]) for row in lease_rows})
         mounts = {
@@ -229,28 +262,22 @@ def reconcile(*, limit: int = 200) -> dict[str, int]:
 
 
 def _release_terminal_record_leases(*, limit: int) -> int:
-    existing_task_ids = Task.objects.values("id")
-    terminal_task_ids = Task.objects.filter(
-        status__in=TERMINAL_STATUSES,
-    ).values("id")
-    record_ids = list(
-        DirectNASMountLease.objects.filter(
-            status=DirectNASMountLease.Status.ACTIVE,
-        )
-        .filter(
-            Q(restore_record__task_id__in=terminal_task_ids)
-            | ~Q(restore_record__task_id__in=existing_task_ids)
-        )
-        .order_by()
-        .values_list("restore_record_id", flat=True)
-        .distinct()[:limit]
+    active_parent = Task.objects.filter(pk=OuterRef("task_id")).exclude(status__in=TERMINAL_STATUSES)
+    active_leases = DirectNASMountLease.objects.filter(
+        restore_record_id=OuterRef("pk"), status=DirectNASMountLease.Status.ACTIVE,
     )
-    released = 0
-    for record_id in record_ids:
-        record = RestoreRecord.objects.filter(pk=record_id).first()
-        if record is not None:
-            released += release_for_record(record=record)
-    return released
+    records = RestoreRecord.objects.alias(task_correlation_id=Cast("task_uuid", CharField())).filter(
+        Exists(active_leases),
+        ~Exists(active_parent),
+        ~Exists(_unconfirmed_readers(
+            organization_id=OuterRef("organization_id"),
+            execution_org_id=OuterRef("target_execution_organization_id"),
+            requesting_org_id=OuterRef("requesting_organization_id"),
+            node_id=OuterRef("target_execution_node_id"),
+            task_uuid=OuterRef("task_correlation_id"),
+        )),
+    ).order_by("pk")[:limit]
+    return sum(release_for_record(record=record) for record in records)
 
 
 def _schedule_unreferenced_mounts(*, limit: int) -> int:

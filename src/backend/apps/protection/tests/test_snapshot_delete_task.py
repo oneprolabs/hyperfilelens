@@ -21,6 +21,7 @@ from apps.protection.models import (
     BackupSourceSnapshotDirectory,
     SnapshotUsageLease,
 )
+from apps.protection.services.backup_orchestrator import assert_backup_retry_quota, retry_backup_directory
 from apps.protection.services.backup_source_snapshot import (
     create_source_snapshot,
     record_source_snapshot_directory_result,
@@ -46,6 +47,7 @@ from apps.storage.services.internal.repository_location import (
     reserve_repository_location,
 )
 from apps.task.models import Task, TaskResource
+from apps.task.services.interface import retry_task
 
 
 class SnapshotDeleteTaskTests(TestCase):
@@ -163,6 +165,87 @@ class SnapshotDeleteTaskTests(TestCase):
         self.assertFalse(
             Task.objects.filter(task_type=Task.Type.SNAPSHOT_DELETE).exists()
         )
+
+    def _prepare_retryable_snapshot(self):
+        self.task.status = Task.Status.FAILED
+        self.task.save(update_fields=["status"])
+        self.snapshot.status = BackupSourceSnapshot.Status.PARTIAL
+        self.snapshot.save(update_fields=["status"])
+        directory = self.snapshot.directories.get(backup_config_dir_id=self.dir_a.id)
+        directory.status = BackupSourceSnapshotDirectory.Status.FAILED
+        directory.kopia_snapshot_id = ""
+        directory.save(update_fields=["status", "kopia_snapshot_id"])
+        return directory
+
+    def test_delete_first_blocks_backup_retry_even_with_stale_snapshot(self):
+        directory = self._prepare_retryable_snapshot()
+        create_snapshot_delete_task(source_snapshot=self.snapshot)
+
+        for status in (
+            BackupSourceSnapshot.Status.DELETING,
+            BackupSourceSnapshot.Status.DELETE_FAILED,
+            BackupSourceSnapshot.Status.DELETED,
+        ):
+            with self.subTest(status=status):
+                BackupSourceSnapshot.objects.filter(pk=self.snapshot.pk).update(status=status)
+                with self.assertRaisesMessage(ValidationError, "removed backup snapshot"):
+                    assert_backup_retry_quota(task=self.task, snapshot=self.snapshot)
+                with self.assertRaisesMessage(ValidationError, "removed backup snapshot"):
+                    retry_task(task_uuid=self.task.task_uuid, organization_id=self.org.id)
+                self.task.refresh_from_db()
+                directory.refresh_from_db()
+                self.assertEqual(self.task.status, Task.Status.FAILED)
+                self.assertEqual(self.task.retry_count, 0)
+                self.assertEqual(directory.status, BackupSourceSnapshotDirectory.Status.FAILED)
+                self.assertEqual(directory.retry_count, 0)
+                self.assertEqual(BackupSourceSnapshot.objects.get(pk=self.snapshot.pk).status, status)
+
+    def test_retry_first_blocks_delete_even_with_stale_snapshot(self):
+        directory = self._prepare_retryable_snapshot()
+        retry_task(task_uuid=self.task.task_uuid, organization_id=self.org.id)
+
+        with self.assertRaisesMessage(ValidationError, "while backup is running"):
+            create_and_queue_snapshot_delete_task(source_snapshot=self.snapshot)
+
+        self.snapshot.refresh_from_db()
+        directory.refresh_from_db()
+        self.assertEqual(self.snapshot.status, BackupSourceSnapshot.Status.CREATING)
+        self.assertEqual(directory.status, BackupSourceSnapshotDirectory.Status.PENDING)
+        self.assertFalse(Task.objects.filter(task_type=Task.Type.SNAPSHOT_DELETE).exists())
+
+    def test_backup_retries_respect_reset_and_unregister(self):
+        directory = self._prepare_retryable_snapshot()
+        for control_type in (Task.Type.BACKUP_CONFIG_RESET, Task.Type.SOURCE_UNREGISTER):
+            with self.subTest(control_type=control_type):
+                control = Task.objects.create(
+                    organization_id=self.org.id,
+                    task_type=control_type,
+                    status=Task.Status.RUNNING,
+                )
+                TaskResource.objects.create(
+                    task=control, resource_type=TaskResource.Type.BACKUP_SOURCE,
+                    resource_subtype="agent", resource_id=self.agent.id,
+                )
+                with self.assertRaisesMessage(ValidationError, "active Reset or Deregistration"):
+                    retry_task(task_uuid=self.task.task_uuid, organization_id=self.org.id)
+                self.task.status = Task.Status.RUNNING
+                self.task.save(update_fields=["status"])
+                with self.assertRaisesMessage(ValidationError, "active Reset or Deregistration"):
+                    retry_backup_directory(
+                        task_uuid=str(self.task.task_uuid), organization_id=self.org.id,
+                        backup_config_dir_id=self.dir_a.id,
+                    )
+                self.task.refresh_from_db()
+                self.snapshot.refresh_from_db()
+                directory.refresh_from_db()
+                self.assertEqual(self.task.status, Task.Status.RUNNING)
+                self.assertEqual(self.task.retry_count, 0)
+                self.assertEqual(self.snapshot.status, BackupSourceSnapshot.Status.PARTIAL)
+                self.assertEqual(directory.status, BackupSourceSnapshotDirectory.Status.FAILED)
+                self.assertEqual(directory.retry_count, 0)
+                control.delete()
+                self.task.status = Task.Status.FAILED
+                self.task.save(update_fields=["status"])
 
     @patch("apps.protection.services.snapshot_delete.run_agent_task_async")
     def test_pending_delete_waits_when_upgrade_backfills_usage_lease(

@@ -275,6 +275,14 @@ class TaskViewSet(viewsets.ModelViewSet):
         serializer = TaskRetrySerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         current_task = self.get_object()
+        if current_task.task_type == Task.Type.SNAPSHOT_DELETE:
+            raise ValidationError(
+                {"detail": "Retry snapshot deletion from the snapshot workflow."}
+            )
+        if current_task.task_type == Task.Type.BACKUP_CONFIG_RESET:
+            raise ValidationError(
+                {"detail": "Retry from the backup configuration reset workflow."}
+            )
         from common.extension_spi import get_authz_provider
         if get_authz_provider() is not None:
             if current_task.task_type != Task.Type.BACKUP:

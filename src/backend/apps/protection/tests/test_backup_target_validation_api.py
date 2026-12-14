@@ -7,21 +7,31 @@ from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.test import TransactionTestCase
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from apps.iam.models import Membership, Organization
 from apps.node.models import Node, NodeTask
+from apps.node.services.internal.task import complete_task
 from apps.protection.services.backup_target_validation import (
     _ActivityRegistry,
     _AgentOutcome,
     _execute_agent_task,
     _merge_cleanup_failure,
     _nas_outcome_result,
+    reconcile_validation_repository_servers,
     TargetValidationResult,
     validate_backup_targets,
 )
 from apps.source.constants import ResourceType
+from apps.restore.services.interface import (
+    pending_restore_repository_stop_payload,
+    reconcile_pending_restore_repository_stops,
+    stop_restore_repository_servers,
+)
+from apps.task.models import Task
+from apps.task.services.interface import complete_task as complete_product_task
 from apps.source.models import SourceResource
 from apps.storage.repositories.models import Repository, RepositoryLocationClaim
 from apps.storage.services.internal.repository_location import (
@@ -32,6 +42,117 @@ from apps.storage.services.internal.repository_location import (
 
 
 class BackupTargetValidationApiTests(TransactionTestCase):
+    @mock.patch("apps.node.services.internal.task.deliver_agent_task")
+    def test_restore_proxy_stop_creation_recovers_after_product_completion(self, _deliver):
+        task = Task.objects.create(
+            organization_id=self.org.id, task_type=Task.Type.RESTORE,
+            status=Task.Status.RUNNING, display_name="Restore with proxy",
+            result_payload={"repository_servers": [{
+                "session_id": "stop-recovery", "repository_node_id": self.agent.id,
+                "password": "must-not-survive-in-terminal-payload",
+            }]},
+        )
+        with mock.patch("apps.restore.services.interface.run_agent_task_async", side_effect=RuntimeError):
+            stop_restore_repository_servers(task=task)
+        pending = pending_restore_repository_stop_payload(task)
+        self.assertTrue(pending["repository_servers"][0]["stop_pending"])
+        self.assertNotIn("password", pending["repository_servers"][0])
+        complete_product_task(task_uuid=task.task_uuid, organization_id=self.org.id, result_payload=pending)
+
+        reconcile_pending_restore_repository_stops(limit=1)
+        reconcile_pending_restore_repository_stops(limit=1)
+
+        stops = NodeTask.objects.filter(kind="repository.server.stop", correlation_id=str(task.task_uuid))
+        self.assertEqual(stops.count(), 1)
+        task.refresh_from_db()
+        self.assertEqual(pending_restore_repository_stop_payload(task), {})
+
+    @mock.patch("apps.node.services.internal.task.deliver_agent_task")
+    def test_late_restore_proxy_start_schedules_a_new_stop(self, _deliver):
+        start = NodeTask.objects.create(
+            organization=self.org, node=self.agent, correlation_type="restore.repository_server",
+            correlation_id="1c788c35-9cab-45bb-afcf-d73cceeec06d", kind="repository.server.start",
+            status=NodeTask.Status.CANCELED, payload={"session_id": "late-restore"},
+            watchdog_deadline_at=timezone.now(),
+        )
+        stop = NodeTask.objects.create(
+            organization=self.org, node=self.agent, correlation_type=start.correlation_type,
+            correlation_id=start.correlation_id, kind="repository.server.stop",
+            status=NodeTask.Status.SUCCESS,
+            payload={"session_id": "late-restore", "repository_start_task_id": str(start.pk)},
+            watchdog_deadline_at=timezone.now(),
+        )
+        for _ in range(2):
+            complete_task(task_id=start.pk, node_id=self.agent.pk, status="success")
+            reconcile_validation_repository_servers(limit=1)
+
+        replacement = NodeTask.objects.filter(
+            correlation_type=start.correlation_type, correlation_id=start.correlation_id,
+            kind="repository.server.stop",
+        ).exclude(pk=stop.pk).get()
+        self.assertTrue(replacement.payload["validation_cleanup_after_late_start"])
+        start.refresh_from_db()
+        self.assertEqual(start.status, NodeTask.Status.CANCELED)
+
+    @mock.patch("apps.node.services.internal.task.deliver_agent_task")
+    def test_abandoned_proxy_validation_schedules_one_durable_cleanup(self, _deliver):
+        start = NodeTask.objects.create(
+            organization=self.org, node=self.agent,
+            correlation_type="protection.target_validation", correlation_id="abandoned",
+            kind="repository.server.start", status=NodeTask.Status.SUCCESS,
+            payload={"session_id": "abandoned-session", "validation_cleanup_pending": True},
+            watchdog_deadline_at=timezone.now(),
+        )
+        reconcile_validation_repository_servers(limit=10)
+        self.assertFalse(NodeTask.objects.filter(kind="repository.server.stop").exists())
+        NodeTask.objects.filter(pk=start.pk).update(created_at=timezone.now() - timezone.timedelta(minutes=5))
+
+        reconcile_validation_repository_servers(limit=10)
+        reconcile_validation_repository_servers(limit=10)
+        stop = NodeTask.objects.get(kind="repository.server.stop", correlation_id="abandoned")
+        self.assertEqual(stop.payload["session_id"], "abandoned-session")
+        self.assertEqual(stop.payload["repository_start_task_id"], str(start.id))
+        self.assertEqual(stop.payload["cleanup_attempt"], 1)
+
+        NodeTask.objects.filter(pk=start.pk).update(status=NodeTask.Status.CANCELED)
+        complete_task(task_id=start.id, node_id=self.agent.id, status="success")
+        complete_task(task_id=stop.id, node_id=self.agent.id, status="success", result={"already_stopped": True})
+        reconcile_validation_repository_servers(limit=10)
+        complete_task(task_id=start.id, node_id=self.agent.id, status="success")
+        reconcile_validation_repository_servers(limit=10)
+        stops = NodeTask.objects.filter(kind="repository.server.stop", correlation_id="abandoned")
+        self.assertEqual(stops.count(), 2)
+        self.assertTrue(stops.exclude(pk=stop.pk).get().payload["validation_cleanup_after_late_start"])
+
+    @mock.patch("apps.node.services.internal.task.deliver_agent_task")
+    def test_blocked_validation_sessions_do_not_consume_cleanup_batch(self, _deliver):
+        def create_start(name, status, minutes_ago):
+            start = NodeTask.objects.create(
+                organization=self.org, node=self.agent,
+                correlation_type="protection.target_validation", correlation_id=name,
+                kind="repository.server.start", status=status,
+                payload={"session_id": name, "validation_cleanup_pending": True},
+                watchdog_deadline_at=timezone.now(),
+            )
+            NodeTask.objects.filter(pk=start.pk).update(
+                created_at=timezone.now() - timezone.timedelta(minutes=minutes_ago),
+            )
+            return start
+
+        create_start("active-start", NodeTask.Status.RUNNING, 7)
+        stopping = create_start("active-stop", NodeTask.Status.SUCCESS, 6)
+        NodeTask.objects.create(
+            organization=self.org, node=self.agent,
+            correlation_type=stopping.correlation_type, correlation_id=stopping.correlation_id,
+            kind="repository.server.stop", status=NodeTask.Status.RUNNING,
+            payload={"session_id": "active-stop", "repository_start_task_id": str(stopping.id)},
+            watchdog_deadline_at=timezone.now(),
+        )
+        create_start("eligible", NodeTask.Status.SUCCESS, 5)
+
+        reconcile_validation_repository_servers(limit=1)
+        self.assertTrue(NodeTask.objects.filter(kind="repository.server.stop", correlation_id="eligible").exists())
+
     def setUp(self):
         self.client = APIClient()
         user = get_user_model().objects.create_user(

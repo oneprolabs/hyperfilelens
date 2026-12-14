@@ -9,11 +9,14 @@ from django.utils import timezone
 
 from apps.iam.models import Organization
 from apps.node.models import Node, NodeTask
+from apps.node.services.internal.task import complete_task
 from apps.node.agent_paths import restore_repository_mount_point
+from apps.node.services.internal.executor_evidence import restore_executor_stopped
 from apps.node.services.capabilities import NAS_MOUNT_LIFECYCLE_CAPABILITY
 from apps.restore import conf
 from apps.restore.models import DirectNASMount, DirectNASMountLease, RestoreRecord
 from apps.restore.services import direct_nas_mounts
+from apps.restore.services.interface import restore_task_is_stopping
 from apps.storage.repositories.models import Repository
 from apps.task.models import Task
 
@@ -232,6 +235,76 @@ class DirectNASMountLifecycleTests(TestCase):
             ).count(),
             2,
         )
+
+    def test_cancelled_restore_keeps_mount_until_executor_exit(self):
+        record = self._record()
+        lease = self._acquire(record)
+        Task.objects.filter(pk=record.task_id).update(status=Task.Status.CANCELLED)
+        reader = NodeTask.objects.create(
+            organization=self.organization, node=self.gateway, kind="restore.run",
+            correlation_type="restore.record", correlation_id=str(record.task_uuid),
+            status=NodeTask.Status.CANCELED, delivery_attempt_count=1,
+            dispatched_at=timezone.now(), watchdog_deadline_at=timezone.now(),
+            result={"cancel_finalized_by": "grace_timeout"},
+        )
+        self.assertEqual(direct_nas_mounts.release_for_record(record=record), 0)
+        self.assertEqual(direct_nas_mounts._release_terminal_record_leases(limit=10), 0)
+        lease.refresh_from_db()
+        self.assertEqual(lease.status, DirectNASMountLease.Status.ACTIVE)
+
+        complete_task(task_id=reader.id, node_id=self.gateway.id, status="failed", error="canceled",
+                      result={"executor_finished": True, "completion_source": "agent_executor"})
+        self.assertEqual(direct_nas_mounts._release_terminal_record_leases(limit=10), 1)
+        lease.refresh_from_db()
+        self.assertEqual(lease.status, DirectNASMountLease.Status.RELEASED)
+
+    def test_failed_restore_reader_does_not_block_cleanup_of_other_records(self):
+        blocked = self._record(status=Task.Status.FAILED)
+        blocked_lease = self._acquire(blocked)
+        reader = NodeTask.objects.create(
+            organization=self.organization, node=self.gateway, kind="restore.run",
+            correlation_type="restore.record", correlation_id=str(blocked.task_uuid),
+            status=NodeTask.Status.FAILED, delivery_attempt_count=1,
+            dispatched_at=timezone.now(), watchdog_deadline_at=timezone.now(),
+        )
+        eligible = self._acquire(self._record(status=Task.Status.FAILED))
+        self.assertTrue(restore_task_is_stopping(task=Task.objects.get(pk=blocked.task_id)))
+        self.assertEqual(direct_nas_mounts.release_for_record(record=blocked), 0)
+        self.assertEqual(direct_nas_mounts._release_terminal_record_leases(limit=1), 1)
+        eligible.refresh_from_db()
+        blocked_lease.refresh_from_db()
+        self.assertEqual(eligible.status, DirectNASMountLease.Status.RELEASED)
+        self.assertEqual(blocked_lease.status, DirectNASMountLease.Status.ACTIVE)
+
+        Task.objects.filter(pk=blocked.task_id).delete()
+        self.assertEqual(direct_nas_mounts._release_terminal_record_leases(limit=1), 0)
+        self.assertFalse(restore_executor_stopped(reader))
+        complete_task(
+            task_id=reader.id, node_id=self.gateway.id, status="failed",
+            result={"executor_finished": True, "completion_source": "agent_executor"},
+        )
+        self.assertEqual(direct_nas_mounts._release_terminal_record_leases(limit=1), 1)
+
+    def test_late_restore_exit_is_recorded_without_unsealing_delivery_timeout(self):
+        record = self._record(status=Task.Status.FAILED)
+        self._acquire(record)
+        reader = NodeTask.objects.create(
+            organization=self.organization, node=self.gateway, kind="restore.run",
+            correlation_type="restore.record", correlation_id=str(record.task_uuid),
+            status=NodeTask.Status.TIMEOUT, delivery_attempt_count=1,
+            dispatched_at=timezone.now(), watchdog_deadline_at=timezone.now(),
+            result={"delivery_timeout_sealed": True},
+        )
+        self.assertEqual(direct_nas_mounts._release_terminal_record_leases(limit=1), 0)
+        complete_task(
+            task_id=reader.id, node_id=self.gateway.id, status="success",
+            result={"executor_finished": True, "completion_source": "agent_executor"},
+        )
+        reader.refresh_from_db()
+        self.assertEqual(reader.status, NodeTask.Status.TIMEOUT)
+        self.assertTrue(restore_executor_stopped(reader))
+        self.assertTrue(reader.result["delivery_timeout_sealed"])
+        self.assertEqual(direct_nas_mounts._release_terminal_record_leases(limit=1), 1)
 
     @patch.object(conf, "DIRECT_NAS_USER_DATA_MOUNT_CLEANUP_GRACE_SECONDS", 0)
     @patch("apps.restore.services.direct_nas_mounts.run_agent_task_async")

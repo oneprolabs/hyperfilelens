@@ -57,6 +57,10 @@ _DELETE_TERMINAL = {
 }
 
 
+class SnapshotCreatingConflict(ValidationError):
+    pass
+
+
 def _delete_lock_key(*, organization_id: int, source_snapshot_id: int) -> str:
     return f"protection:snapshot-delete:{organization_id}:{source_snapshot_id}"
 
@@ -166,6 +170,10 @@ def create_snapshot_delete_task(
         )
     if source_snapshot.status == BackupSourceSnapshot.Status.DELETED:
         raise ValidationError({"source_snapshot_id": "Snapshot is already deleted."})
+    if source_snapshot.status == BackupSourceSnapshot.Status.CREATING:
+        raise SnapshotCreatingConflict(
+            {"source_snapshot_id": "Snapshot cannot be deleted while backup is running."}
+        )
     active = _active_delete_task(
         organization_id=source_snapshot.organization_id,
         source_snapshot_id=source_snapshot.id,

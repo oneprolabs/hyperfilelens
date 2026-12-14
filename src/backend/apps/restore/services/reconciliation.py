@@ -42,6 +42,11 @@ _ACTIVE_ITEM_STATUSES = (
 def reconcile_restore_node_task_projections(*, limit: int = 200) -> dict[str, int]:
     """Converge legacy task types and repair incomplete restore projections."""
     batch_size = max(1, int(limit))
+    from apps.restore.services.interface import reconcile_pending_restore_repository_stops, reconcile_restore_cancellations
+
+    reconcile_pending_restore_repository_stops(limit=batch_size)
+
+    reconcile_restore_cancellations(limit=batch_size)
     candidates = _candidate_terminal_node_tasks(limit=batch_size)
     replayed = 0
     replay_failed = 0

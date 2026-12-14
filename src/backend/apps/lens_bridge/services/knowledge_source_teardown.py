@@ -60,29 +60,6 @@ class ChatRestoreStopAssessment:
     node_task_ids: tuple[str, ...] = ()
 
 
-def _node_task_has_executor_stop_evidence(node_task) -> bool:
-    """Return whether a dispatched workspace writer can no longer mutate data."""
-
-    from apps.node.models import NodeTask
-
-    if node_task.status == NodeTask.Status.SUCCESS:
-        return True
-    if (
-        node_task.status == NodeTask.Status.CANCELED
-        and node_task.dispatched_at is None
-        and node_task.accepted_at is None
-    ):
-        # A pending command cancelled before Agent acceptance never had an
-        # executor that could write the workspace.
-        return True
-    result = node_task.result if isinstance(node_task.result, dict) else {}
-    return (
-        node_task.status in {NodeTask.Status.CANCELED, NodeTask.Status.FAILED}
-        and result.get("executor_finished") is True
-        and str(result.get("completion_source") or "") == "agent_executor"
-    )
-
-
 def _assess_chat_restore_record_stop(
     *,
     record,
@@ -93,6 +70,7 @@ def _assess_chat_restore_record_stop(
     """Apply the existing executor-stop barrier to one binding-owned restore."""
 
     from apps.node.models import NodeTask
+    from apps.node.services.internal.executor_evidence import restore_executor_stopped
     from apps.restore.models import RestoreRecordItem
     from apps.restore.services import interface as restore_services
     from apps.task.models import Task
@@ -161,6 +139,7 @@ def _assess_chat_restore_record_stop(
             "status",
             "dispatched_at",
             "accepted_at",
+            "delivery_attempt_count",
             "correlation_type",
             "correlation_id",
             "payload",
@@ -224,10 +203,10 @@ def _assess_chat_restore_record_stop(
                     task.id,
                 )
             task.refresh_from_db(
-                fields=["status", "dispatched_at", "accepted_at", "result"]
+                fields=["status", "dispatched_at", "accepted_at", "delivery_attempt_count", "result"]
             )
     unsafe_tasks = [
-        task for task in node_tasks if not _node_task_has_executor_stop_evidence(task)
+        task for task in node_tasks if not restore_executor_stopped(task)
     ]
     if unsafe_tasks:
         return ChatRestoreStopAssessment(
