@@ -1,9 +1,12 @@
+from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 
 from apps.alert.constants import AlertSeverity, AlertType, PolicyScope, ResourceType
 from apps.alert.models import AlertPolicy, AlertRecord
+from apps.alert.services.internal.lifecycle import _publish_in_app
 from apps.alert.services.internal.task_events import handle_task_event
 from apps.iam.models import Organization
 from apps.storage.repositories.models import Repository, RepositoryExecutionTarget, RepositoryTask
@@ -17,6 +20,24 @@ from apps.storage.services.internal.repository_location import (
     reserve_repository_location,
 )
 from apps.task.models import Task
+
+
+class TaskAlertLinkTests(SimpleTestCase):
+    def test_only_active_backup_subscription_alert_links_to_task(self):
+        task_uuid = uuid4()
+        alert = SimpleNamespace(
+            id=1, organization_id=2, type=AlertType.TASK, title="Task failed",
+            resource_name="", message="Subscription expired", resource_type="task", severity="warning",
+            metadata={"task_type": "backup", "error_code": "SUBSCRIPTION.RECOVERY_ONLY", "task_uuid": str(task_uuid)},
+        )
+        with patch("apps.alert.services.internal.lifecycle.publish_to_org_members_after_commit") as publish:
+            _publish_in_app(alert, resolved=False)
+            self.assertEqual(publish.call_args.kwargs["target_url"], f"/ops/tasks?taskUuid={task_uuid}")
+            _publish_in_app(alert, resolved=True)
+            self.assertEqual(publish.call_args.kwargs["target_url"], "/ops/alerts")
+            alert.metadata["task_uuid"] = "invalid"
+            _publish_in_app(alert, resolved=False)
+            self.assertEqual(publish.call_args.kwargs["target_url"], "/ops/alerts")
 
 
 class TaskTargetSelectionTests(TestCase):

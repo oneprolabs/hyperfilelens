@@ -73,6 +73,7 @@ def handle_task_event(task: Task) -> None:
                 "task_uuid": str(task.task_uuid),
                 "task_status": task.status,
                 "operation_type": operation_type,
+                "error_code": task.error_code,
                 "error_message": task.error_message,
             },
         )
