@@ -7,9 +7,15 @@ import enLocale from 'element-plus/dist/locale/en.mjs'
 import { installedLangPacks } from './lib/langPacks'
 import HflToastViewport from './components/feedback/HflToastViewport.vue'
 import HflErrorDetailsDialog from './components/feedback/HflErrorDetailsDialog.vue'
+import { currentUser } from './composables/useAuth'
+import { useSessionFeedback } from './composables/useSessionFeedback'
 
 const { locale } = useI18n()
 const elLocale = shallowRef(enLocale)
+const showSessionDetails = useSessionFeedback(() => {
+  const user = currentUser.value
+  return user ? JSON.stringify([user.id, user.access_profile?.org_key, user.impersonation?.id]) : null
+})
 
 watch(
   locale,
@@ -55,7 +61,7 @@ watch(
       </Suspense>
     </RouterView>
     <HflToastViewport />
-    <HflErrorDetailsDialog />
+    <HflErrorDetailsDialog v-if="showSessionDetails" />
   </ElConfigProvider>
 </template>
 
