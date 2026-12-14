@@ -344,6 +344,13 @@ def get_copilot_citation_source(
     return data
 
 
+def enforce_copilot_token_quota(link: LensSessionLink) -> None:
+    from apps.subscription.services.interface import enforce_license_quota, enforce_user_quota
+
+    enforce_license_quota(link.organization, "ai_tokens", additional=0)
+    enforce_user_quota(link.organization, link.hfl_user_id, "ai_tokens")
+
+
 def answer_copilot_clarification(
     link: LensSessionLink,
     run_uuid: uuid_lib.UUID,
@@ -353,10 +360,15 @@ def answer_copilot_clarification(
     enqueue: bool = True,
 ) -> dict[str, Any]:
     """Submit a SourceLens clarification and bind its continuation Run."""
+    from apps.lens_bridge.services.maintenance import (
+        SourceLensMaintenanceUnavailable,
+        sourcelens_maintenance_active,
+        sourcelens_run_creation_guard,
+    )
 
     request_fingerprint = hashlib.sha256(request_id.encode("utf-8")).hexdigest()
     idempotency_key = f"clarification:{run_uuid}:{request_fingerprint}"
-    with transaction.atomic():
+    with sourcelens_run_creation_guard():
         # Serialize clarification submissions for one Chat. The upstream call
         # stays inside this short critical section so a second browser tab
         # cannot create another continuation Run before the first is bound.
@@ -372,6 +384,8 @@ def answer_copilot_clarification(
                 "status": existing.run_status or "queued",
             }
 
+        if sourcelens_maintenance_active():
+            raise SourceLensMaintenanceUnavailable()
         if locked_link.active_run_uuid != run_uuid:
             raise ValidationError(
                 {"run_uuid": "Run does not match the active session run."}
@@ -379,6 +393,7 @@ def answer_copilot_clarification(
         run = _fetch_sl_run(run_uuid, user=locked_link.hfl_user)
         if str(run.get("status") or "") != "awaiting_user_input":
             raise ValidationError({"run_uuid": "Run is not awaiting user input."})
+        enforce_copilot_token_quota(locked_link)
         data = sl_client.request_json(
             "POST",
             f"/api/lens/runs/{run_uuid}/clarification/",

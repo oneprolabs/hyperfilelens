@@ -7,11 +7,18 @@ from contextlib import contextmanager
 
 from django.core.cache import cache
 from django.db import connection, transaction
+from rest_framework.exceptions import APIException
 
 
 _KEY = "lens_bridge:sourcelens_maintenance"
 _FAILSAFE_TIMEOUT_SECONDS = 2 * 60 * 60
 _RUN_GATE_LOCK_ID = 0x48464C534C52  # "HFLSLR"
+
+
+class SourceLensMaintenanceUnavailable(APIException):
+    status_code = 503
+    default_detail = "AI services are temporarily unavailable during maintenance."
+    default_code = "sourcelens_maintenance"
 
 
 def _acquire_run_gate_lock(*, shared: bool) -> None:

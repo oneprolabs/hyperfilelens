@@ -118,12 +118,6 @@ _ARTICLE_MEDIA_PATTERN = re.compile(
 )
 
 
-class SourceLensMaintenanceUnavailable(APIException):
-    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    default_detail = "AI services are temporarily unavailable during maintenance."
-    default_code = "sourcelens_maintenance"
-
-
 class CopilotRunConflict(APIException):
     status_code = status.HTTP_409_CONFLICT
     default_detail = "This chat already has an active response."
@@ -2294,6 +2288,7 @@ class _LensCopilotSessionViewSetBase(OrgScopedMixin, viewsets.ViewSet):
     @action(detail=True, methods=["post"], url_path="runs")
     def create_run(self, request, pk=None):
         from apps.lens_bridge.services.maintenance import (
+            SourceLensMaintenanceUnavailable,
             sourcelens_maintenance_active,
             sourcelens_run_creation_guard,
         )

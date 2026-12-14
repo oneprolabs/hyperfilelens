@@ -5,10 +5,10 @@ from unittest.mock import MagicMock, call, patch
 from django.core.management import call_command
 from django.test import SimpleTestCase
 
-from apps.lens_bridge.api.views import SourceLensMaintenanceUnavailable
 from apps.lens_bridge.management.commands.sourcelens_upgrade_gate import Command
 from apps.lens_bridge.services import sl_client
 from apps.lens_bridge.services.maintenance import (
+    SourceLensMaintenanceUnavailable,
     arm_sourcelens_maintenance,
     begin_sourcelens_maintenance,
     sourcelens_run_creation_guard,
