@@ -46,6 +46,8 @@ function notify(type: ToastType, input: NotifyInput = ''): NotifyHandler {
     duration: options.duration ?? (details ? 12000 : undefined),
     copyText: options.copyText || (details ? errorDetailsCopyText(details) : undefined),
     details,
+    action: options.action,
+    secondaryAction: options.secondaryAction,
     onClose: options.onClose,
   })
 }

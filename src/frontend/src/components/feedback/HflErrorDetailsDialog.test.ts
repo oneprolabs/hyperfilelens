@@ -10,13 +10,17 @@ import type { ErrorDetailsPayload } from '../../lib/errors/details'
 import HflErrorDetailsDialog from './HflErrorDetailsDialog.vue'
 import { notificationTestFailureDetails } from '../../lib/notificationTestFailure'
 
-const { push, resolve } = vi.hoisted(() => ({
+const { push, resolve, copy, canAccessPersonalBilling } = vi.hoisted(() => ({
   push: vi.fn(),
+  copy: vi.fn(),
+  canAccessPersonalBilling: vi.fn(() => false),
   resolve: vi.fn(({ path, query }) => ({ href: query.focus
     ? `${path}?focus=${encodeURIComponent(query.focus)}`
     : `${path}?taskUuid=${encodeURIComponent(query.taskUuid)}` })),
 }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push, resolve }) }))
+vi.mock('../../composables/useAuth', () => ({ getEffectiveOrgKey: () => 'qa', currentUser: { value: null }, canAccessPersonalBilling }))
+vi.mock('../../lib/clipboard', () => ({ copyTextToClipboard: copy }))
 vi.mock('../../lib/api', () => ({ apiErrorMessageI18n: () => 'Request failed' }))
 vi.mock('../../lib/taskDetailsLifecycle', () => ({ refreshTaskDetails: vi.fn(async (details) => details) }))
 vi.mock('../../lib/unregisterFailureDetails', () => ({
@@ -32,7 +36,7 @@ function mountDialog() {
       plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })],
       stubs: {
         ElDrawer: { template: '<div><slot name="header" title-id="error-details-title" /><slot /><slot name="footer" /></div>' },
-        ElButton: { template: '<button><slot /></button>' },
+        ElButton: { props: { tag: { default: 'button' } }, template: '<component :is="tag"><slot /></component>' },
       },
     },
   })
@@ -83,6 +87,39 @@ describe('notification rejection presentation', () => {
 
 describe('related task navigation', () => {
   afterEach(() => { closeErrorDetails(); push.mockClear(); resolve.mockClear() })
+
+  it('offers a real diagnostic copy when no administrator destination is configured', async () => {
+    const wrapper = mountDialog()
+    openErrorDetails({
+      title: 'Incomplete usage', summary: 'Backup did not start',
+      errorCode: 'SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE',
+      rawDetail: { secret: 'do-not-copy' },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain(en.repositoriesPage.quotaUsageShareDiagnostics)
+    const handoff = wrapper.get('.hfl-error-details__handoff')
+    expect(handoff.text()).toContain(en.repositoriesPage.quotaUsageAdminAssistance)
+    expect(handoff.find('a[href^="mailto:"]').exists()).toBe(false)
+    const button = handoff.get('button')
+    expect(button.text()).toBe(en.repositoriesPage.quotaUsageCopyDiagnostics)
+    await button.trigger('click')
+    await flushPromises()
+    expect(copy).toHaveBeenLastCalledWith(expect.stringContaining('[REDACTED]'))
+    expect(copy.mock.lastCall?.[0]).not.toContain('do-not-copy')
+    expect(handoff.get('[role="status"]').text()).toBe(en.feedback.toast.copied)
+    wrapper.unmount()
+  })
+
+  it('offers personal subscribers a support email without including diagnostics in the draft', async () => {
+    canAccessPersonalBilling.mockReturnValueOnce(true)
+    const wrapper = mountDialog()
+    openErrorDetails({ title: 'Incomplete usage', summary: 'Incomplete usage', errorCode: 'SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE' })
+    await flushPromises()
+    const handoff = wrapper.get('.hfl-error-details__handoff')
+    expect(handoff.text()).toContain(en.platformSupport.shareDiagnostics)
+    expect(handoff.get('a').attributes('href')).toBe('mailto:oneprolabs@oneprocloud.com')
+    wrapper.unmount()
+  })
 
   it('keeps a long repository list in a named keyboard-accessible scroll region', async () => {
     const wrapper = mountDialog()

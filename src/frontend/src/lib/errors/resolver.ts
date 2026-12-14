@@ -30,6 +30,15 @@ function resolveSubscriptionQuotaMessage(
   const meter = resolveQuotaMeterLabel(meta?.quota_type, t)
   const hasMeter = Boolean(quotaTypeMeterLabel(meta?.quota_type))
 
+  if (scope === 'personal_subscription') {
+    if (canonicalizeQuotaType(meta?.quota_type) === 'ai_tokens') {
+      return t ? t('errors.codes.personalMonthlyTokensFull')
+        : 'Your monthly AI Token allowance is exhausted. Check your subscription usage for the reset date.'
+    }
+    return t ? t('errors.codes.personalBackupStorageFull')
+      : 'The repository owner’s personal backup storage is full.'
+  }
+
   if (scope === 'organization_user') {
     return t
       ? interpolate(t('personalUserLimits.exceeded', { meter }), { meter })
@@ -73,6 +82,37 @@ function resolveSubscriptionQuotaMessage(
     : ERROR_CODE_FALLBACK_EN['SUBSCRIPTION.QUOTA_EXCEEDED']
 }
 
+export function resolvePersonalQuotaAction(err: unknown, userId: number | undefined): 'plans' | 'usage' | null {
+  const meta = metaFromError(normalizeThrownError(err))
+  if (resolveErrorCode(err) !== 'SUBSCRIPTION.QUOTA_EXCEEDED' || meta?.scope !== 'personal_subscription'
+    || !userId || meta.user_id !== userId) return null
+  const meter = canonicalizeQuotaType(meta.quota_type)
+  if (meter !== 'ai_tokens' && meter !== 'max_storage_bytes') return null
+  return meta.upgrade_available === true ? 'plans' : 'usage'
+}
+
+export function resolvePersonalStorageQuotaOwner(err: unknown): number | undefined {
+  const meta = metaFromError(normalizeThrownError(err))
+  if (resolveErrorCode(err) === 'SUBSCRIPTION.QUOTA_EXCEEDED' && meta?.scope === 'personal_subscription'
+    && canonicalizeQuotaType(meta.quota_type) === 'max_storage_bytes' && typeof meta.user_id === 'number') {
+    return meta.user_id
+  }
+  return undefined
+}
+
+export function resolveQuotaContext(err: unknown) {
+  if (resolveErrorCode(err) !== 'SUBSCRIPTION.QUOTA_EXCEEDED') return null
+  const meta = metaFromError(normalizeThrownError(err))
+  return { scope: meta?.scope, meter: canonicalizeQuotaType(meta?.quota_type), owner: meta?.user_id }
+}
+
+export function resolvePersonalRecoveryPath(err: unknown, userId: number | undefined): string | null {
+  const meta = metaFromError(normalizeThrownError(err))
+  return ['SUBSCRIPTION.RECOVERY_ONLY', 'SUBSCRIPTION.RESTORE_WINDOW_ENDED'].includes(resolveErrorCode(err))
+    && meta?.scope === 'personal_subscription'
+    && userId && meta.user_id === userId ? '/account/subscription' : null
+}
+
 /** Tenant Subscription deep link for organization-scoped quota increase requests. */
 export function resolveQuotaIncreaseRequestPath(
   err: unknown,
@@ -81,7 +121,7 @@ export function resolveQuotaIncreaseRequestPath(
   const code = resolveErrorCode(err)
   if (code !== 'SUBSCRIPTION.QUOTA_EXCEEDED') return null
   const meta = metaFromError(normalized)
-  const scope = String(meta?.scope || 'organization').toLowerCase()
+  const scope = String(meta?.scope || '').toLowerCase()
   if (scope !== 'organization') return null
   const meter = canonicalizeQuotaType(meta?.quota_type)
   const query: Record<string, string> = {}
@@ -143,6 +183,16 @@ export function resolveErrorMessage(
 
   if (code === 'SUBSCRIPTION.QUOTA_EXCEEDED') {
     return resolveSubscriptionQuotaMessage(meta, t)
+  }
+  if (code === 'SUBSCRIPTION.RECOVERY_ONLY') {
+    return t ? t('errors.codes.personalSubscriptionExpired')
+      : 'This personal subscription has expired.'
+  }
+  if (code === 'SUBSCRIPTION.RESTORE_WINDOW_ENDED') {
+    return t ? t('errors.codes.personalRestoreWindowEnded') : 'The personal backup restore window has ended.'
+  }
+  if (code === 'SUBSCRIPTION.PAYMENT_CONFIRMATION_PENDING') {
+    return t ? t('errors.codes.personalRestorePaymentPending') : 'Wait for payment confirmation before retrying the restore.'
   }
 
   // Preserve diagnostics from legacy responses that do not include a

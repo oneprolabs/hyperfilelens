@@ -621,7 +621,8 @@ describe('CopilotLifecycleState', () => {
       },
     }))
 
-    expect(wrapper.text()).toContain('shared Data Gateway currently has insufficient capacity')
+    expect(wrapper.text()).toContain('The chat could not be set up. The shared Data Gateway has insufficient capacity.')
+    expect(wrapper.text()).not.toContain('View plans')
     expect(wrapper.text()).not.toContain('internal quota diagnostic')
     expect(wrapper.text()).toContain('Try Again')
   })

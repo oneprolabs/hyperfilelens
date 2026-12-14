@@ -2,13 +2,13 @@
 import { computed, ref } from 'vue'
 import type { Composer } from 'vue-i18n'
 import { copyTextToClipboard } from '../lib/clipboard'
+import { PLATFORM_SUPPORT_EMAIL as email } from '../lib/platformSupport'
 
 const props = defineProps<{
   composer: Composer
   order?: { order: string; plan: string; amount: string; status: string }
 }>()
 const { t } = props.composer
-const email = 'oneprolabs@oneprocloud.com'
 const content = ref<HTMLElement>()
 const feedback = ref<{ field: string; failed: boolean }>()
 const subject = computed(() => props.order ? t('billingSupportSubject', props.order) : t('billingSupportGeneralSubject'))

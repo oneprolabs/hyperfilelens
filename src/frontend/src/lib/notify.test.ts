@@ -53,6 +53,15 @@ describe('notify error presentation', () => {
     expect(errorDetailsState.current?.errorCode).toBe('ENDPOINT.UNAVAILABLE')
   })
 
+  it('forwards the quota action to the toast', () => {
+    const onClick = vi.fn()
+    notifyError({ message: 'Quota exhausted', action: { label: 'View plans', onClick } })
+
+    expect(toastState.items[0]?.action?.label).toBe('View plans')
+    toastState.items[0]?.action?.onClick()
+    expect(onClick).toHaveBeenCalledOnce()
+  })
+
   it('keeps quota warning details closed until the user opens them', () => {
     const details = {
       title: 'Storage usage unavailable',

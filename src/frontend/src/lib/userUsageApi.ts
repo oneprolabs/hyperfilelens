@@ -20,6 +20,18 @@ export interface UserUsageItem {
   status: 'complete' | 'partial' | 'unknown'
   reason: string
   measured_at?: string | null
+  period?: 'monthly'
+  writes_paused?: boolean
+  access_paused?: boolean
+}
+
+export function isMonthlyAiUsage(item: UserUsageItem): boolean {
+  return item.key === 'ai_tokens' && item.period === 'monthly'
+}
+
+export function userUsagePauseLabel(item: UserUsageItem): string | undefined {
+  if (item.key === 'max_storage_bytes' && item.writes_paused === true) return 'dashboard.personalBackupPaused'
+  if (isMonthlyAiUsage(item) && item.access_paused === true) return 'dashboard.personalAiPaused'
 }
 export interface UserUsage {
   org_key: string
@@ -41,6 +53,9 @@ export function validUserUsage(data: UserUsage, orgKey: string, userId: number):
   return data.items.every(item => {
     if (!item || !remaining.delete(item.key) || typeof item.reason !== 'string'
       || !nonnegative(item.known_used)) return false
+    if (item.period !== undefined && !isMonthlyAiUsage(item)) return false
+    if (item.writes_paused !== undefined && (item.key !== 'max_storage_bytes' || typeof item.writes_paused !== 'boolean')) return false
+    if (item.access_paused !== undefined && (!isMonthlyAiUsage(item) || typeof item.access_paused !== 'boolean')) return false
     const finitePersonalLimit = item.limit_source === 'personal_default'
       && PERSONAL_USER_QUOTA_METERS.some(key => key === item.key)
       && item.limit !== null && Number.isSafeInteger(item.limit) && item.limit >= 0

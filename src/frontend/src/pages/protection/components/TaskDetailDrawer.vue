@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { apiErrorMessageI18n } from '../../../lib/api'
+import { resolveErrorMessage, resolvePersonalBillingAction, resolveQuotaGuidance } from '../../../lib/errors'
 import { copyTextToClipboard } from '../../../lib/clipboard'
 import { formatLocalDateTime } from '../../../lib/dateTime'
 import { elapsedTaskTime, totalTaskDuration } from '../../../lib/taskDuration'
@@ -224,7 +225,25 @@ const hasTerminalTaskFailure = computed(() => {
   if (!details) return false
   return ['failed', 'timeout'].includes(status) && details.severity === 'error'
 })
+const personalBackupTaskError = computed(() => {
+  const task = activeTask.value
+  if (!task || task.task_type !== 'backup' || task.status !== 'failed') return null
+  const payload = task.result_payload
+  const meta = payload && typeof payload === 'object' && 'error_meta' in payload ? payload.error_meta : null
+  if (!meta || typeof meta !== 'object' || !('scope' in meta)
+    || !['personal_subscription', 'organization_user'].includes(String(meta.scope))) return null
+  if (task.error_code !== 'SUBSCRIPTION.RECOVERY_ONLY' && task.error_code !== 'SUBSCRIPTION.QUOTA_EXCEEDED') return null
+  return { status: 403, errorCode: task.error_code, meta }
+})
+const personalBackupAction = computed(() => personalBackupTaskError.value
+  ? resolvePersonalBillingAction(personalBackupTaskError.value, t) : null)
+const backupQuotaGuidance = computed(() => personalBackupTaskError.value
+  ? resolveQuotaGuidance(personalBackupTaskError.value, 'backup-task', t) : null)
+const personalBackupActions = computed(() => backupQuotaGuidance.value?.actions
+  ?? (personalBackupAction.value ? [personalBackupAction.value] : []))
 const taskFailureSummary = computed(() => {
+  if (backupQuotaGuidance.value) return backupQuotaGuidance.value.message
+  if (personalBackupTaskError.value) return resolveErrorMessage(personalBackupTaskError.value, t)
   const summary = String(taskErrorDetails.value?.summary || '').trim()
   if (!summary || /^task failed\.?$/i.test(summary) || /^task cancelled\.?$/i.test(summary) || /^task cancelled by user\.?$/i.test(summary) || /^task timed out\.?$/i.test(summary) || /^task partially completed\.?$/i.test(summary)) {
     return ''
@@ -1615,6 +1634,9 @@ watch(
                   <div v-if="taskFailureSummary" class="hfl-task-drawer__failure-panel-summary">
                     {{ taskFailureSummary }}
                   </div>
+                  <RouterLink v-for="action in personalBackupActions" :key="action.location" :to="action.location" class="mr-2 underline">
+                    {{ action.label }}
+                  </RouterLink>
                   <div v-if="effectiveReasons.length" class="hfl-task-drawer__failure-panel-section">
                     <span class="hfl-task-drawer__failure-panel-label">{{ t('ops.task.failureDetails.reasons') }}</span>
                     <ul class="hfl-task-drawer__failure-list hfl-task-drawer__failure-panel-list">
@@ -1719,6 +1741,9 @@ watch(
                   {{ t('ops.task.failureDetails.unattributedFailure') }}
                 </div>
                 <div v-if="taskFailureSummary" class="hfl-task-drawer__failure-panel-summary">{{ taskFailureSummary }}</div>
+                <RouterLink v-for="action in personalBackupActions" :key="action.location" :to="action.location" class="mr-2 underline">
+                  {{ action.label }}
+                </RouterLink>
                 <div v-if="effectiveReasons.length" class="hfl-task-drawer__failure-panel-section">
                   <span class="hfl-task-drawer__failure-panel-label">{{ t('ops.task.failureDetails.reasons') }}</span>
                   <ul class="hfl-task-drawer__failure-list hfl-task-drawer__failure-panel-list">

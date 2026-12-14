@@ -11,10 +11,12 @@ export type ProblemDetails = {
   meta?: Record<string, unknown>
 }
 
+export type QuotaOperation = 'backup-start' | 'backup-task' | 'copilot-send' | 'copilot-clarify' | 'copilot-create' | 'copilot-update'
+
 export type ErrorContext =
   | { kind: 'page-load' }
   | { kind: 'drawer-load' }
-  | { kind: 'mutation' }
+  | { kind: 'mutation'; operation?: QuotaOperation }
   | { kind: 'form' }
   | { kind: 'background' }
   | { kind: 'offline' }

@@ -19,12 +19,14 @@ function personalDisplay(): UsageDisplay {
   }
 }
 
-const mocks = vi.hoisted(() => ({ api: vi.fn(), auth: { currentUser: null as unknown }, org: vi.fn() }))
+const mocks = vi.hoisted(() => ({ api: vi.fn(), auth: { currentUser: null as unknown }, org: vi.fn(), copy: vi.fn(), personalBilling: vi.fn() }))
 vi.mock('../composables/useAuth', () => ({
   get currentUser() { return mocks.auth.currentUser },
   getEffectiveOrgKey: mocks.org,
+  canAccessPersonalBilling: mocks.personalBilling,
 }))
 vi.mock('../lib/api', () => ({ api: mocks.api, isAbortError: (error: Error) => error.name === 'AbortError' }))
+vi.mock('../lib/clipboard', () => ({ copyTextToClipboard: mocks.copy }))
 
 function payload(user = 7, org = 'org-a'): UserUsage {
   return {
@@ -46,7 +48,10 @@ const wrappers: ReturnType<typeof mount>[] = []
 function render(props = {}) {
   const wrapper = mount(UserResourceUsage, {
     props,
-    global: { plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })] },
+    global: {
+      plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })],
+      stubs: { ElButton: { props: { tag: { default: 'button' } }, template: '<component :is="tag"><slot /></component>' } },
+    },
   })
   wrappers.push(wrapper)
   return wrapper
@@ -54,6 +59,7 @@ function render(props = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.personalBilling.mockReturnValue(false)
   mocks.auth.currentUser = user
   user.value = { id: 7, access_profile: { org_key: 'org-a' } }
   mocks.org.mockReturnValue('org-a')
@@ -62,6 +68,20 @@ beforeEach(() => {
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()) })
 
 describe('organization-user resource usage', () => {
+  it('shows personal storage and AI suspension without removing usage or exposing billing actions', async () => {
+    const data = payload()
+    data.usage_display = personalDisplay()
+    data.items.find(item => item.key === 'max_storage_bytes')!.writes_paused = true
+    Object.assign(data.items.find(item => item.key === 'ai_tokens')!, { period: 'monthly', access_paused: true })
+    mocks.api.mockResolvedValue(data)
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.get('[data-meter="max_storage_bytes"]').text()).toContain('Backups paused')
+    const ai = wrapper.get('[data-meter="ai_tokens"]')
+    expect(ai.text()).toContain('AI access paused')
+    expect(ai.get('.user-resource-usage__value').text()).toBe('2')
+    expect(wrapper.find('a[href*="subscription"]').exists()).toBe(false)
+  })
   it('renders the server-selected Personal Member cards in order without changing values', async () => {
     const data = payload()
     data.usage_display = personalDisplay()
@@ -146,7 +166,7 @@ describe('organization-user resource usage', () => {
     expect(card.get('.user-resource-usage__value').text()).toBe('—')
     expect(card.find('[role="progressbar"]').exists()).toBe(false)
     expect(card.text()).not.toContain(en.accountUsage.storageMetadataHint)
-    expect(card.find('.user-resource-usage__hint').exists()).toBe(false)
+    expect(card.get('button').text()).toBe(en.repositoriesPage.quotaUsageCopyDiagnostics)
   })
 
   it.each([undefined, 19])('shows actual usage with unconfigured limits for self/member %s', async userId => {
@@ -278,19 +298,52 @@ describe('organization-user resource usage', () => {
     await flushPromises()
     expect(wrapper.get('[data-meter="max_storage_bytes"] .user-resource-usage__value').text()).toBe('—')
     expect(wrapper.get('[data-meter="max_storage_bytes"]').text()).not.toContain(en.accountUsage.reasons.storage_attribution)
-    expect(wrapper.find('[data-meter="max_storage_bytes"] .user-resource-usage__hint').exists()).toBe(false)
+    const storage = wrapper.get('[data-meter="max_storage_bytes"]')
+    expect(storage.text()).toContain(en.repositoriesPage.quotaUsageMeasurementIncomplete)
+    expect(storage.text()).toContain(en.repositoriesPage.quotaUsageShareDiagnostics)
+    await storage.get('button').trigger('click')
+    await flushPromises()
+    expect(mocks.copy).toHaveBeenLastCalledWith(expect.stringContaining(en.repositoriesPage.quotaUsageMeasurementIncomplete))
+    expect(storage.get('[role="status"]').text()).toBe(en.common.copied)
+    expect(wrapper.find('[data-meter="ai_tokens"] button').exists()).toBe(false)
     expect(wrapper.get('[data-meter="ai_tokens"]').text()).toContain('Known usage: 123.')
   })
 
-  it('displays access denied rather than fake zero usage and supports retry', async () => {
+  it('explains how to ask for access instead of retrying a denied request', async () => {
     mocks.api.mockRejectedValueOnce({ status: 403 })
     const wrapper = render()
     await flushPromises()
     expect(wrapper.text()).toContain(en.accountUsage.denied)
+    expect(wrapper.text()).toContain(en.accountUsage.requestAccess)
     expect(wrapper.find('[data-meter]').exists()).toBe(false)
+    expect(wrapper.find('.user-resource-usage__retry').exists()).toBe(false)
+  })
+
+  it('shows the support email after retrying a personal subscriber’s usage request', async () => {
+    mocks.personalBilling.mockReturnValue(true)
+    mocks.api.mockRejectedValueOnce({ status: 503 }).mockRejectedValueOnce({ status: 503 })
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.find('a[href^="mailto:"]').exists()).toBe(false)
+    await wrapper.get('.user-resource-usage__retry').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('a[href^="mailto:"]').attributes('href')).toBe('mailto:oneprolabs@oneprocloud.com')
+    expect(wrapper.text()).not.toContain(en.accountUsage.persistentFailure)
+  })
+
+  it('suggests administrator help only after retry fails and resets after success', async () => {
+    mocks.api.mockRejectedValueOnce({ status: 503 }).mockRejectedValueOnce({ status: 503 })
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.text()).toContain(en.accountUsage.loadFailed)
+    expect(wrapper.text()).not.toContain(en.accountUsage.persistentFailure)
+    await wrapper.get('.user-resource-usage__retry').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain(en.accountUsage.persistentFailure)
     await wrapper.get('.user-resource-usage__retry').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-meter]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain(en.accountUsage.persistentFailure)
   })
 
   it('aborts and ignores stale member responses, including failures', async () => {

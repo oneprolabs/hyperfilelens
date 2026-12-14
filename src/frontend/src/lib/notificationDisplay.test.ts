@@ -25,6 +25,16 @@ const notification = (title: string, summary: string): UserNotification => ({
 })
 
 describe('notification display', () => {
+  it('localizes scheduled backup skips without changing the configuration name', () => {
+    i18n.global.locale.value = 'zh-hans'
+    expect(notificationDisplay({
+      ...notification('Scheduled backup skipped: Daily SQL', "The repository owner's subscription has expired."),
+      kind: 'scheduled_backup',
+    }, t)).toEqual({
+      title: t('notificationsPage.scheduledBackup.namedTitle', { name: 'Daily SQL' }),
+      summary: t('notificationsPage.scheduledBackup.subscriptionExpired'),
+    })
+  })
   for (const locale of ['en', 'zh-hans', 'es']) {
     it(`formats private managed storage events in ${locale}`, () => {
       i18n.global.locale.value = locale

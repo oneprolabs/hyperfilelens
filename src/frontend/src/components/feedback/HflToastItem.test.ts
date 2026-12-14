@@ -105,6 +105,25 @@ describe('HflToastItem', () => {
     expect(errorDetailsState.current?.errorCode).toBe('NETWORK.TIMEOUT')
   })
 
+  it('renders and runs an action without copy text or details', async () => {
+    const onClick = vi.fn()
+    pushToast({
+      type: 'error',
+      message: 'This personal subscription has expired.',
+      action: { label: 'View subscription', onClick },
+    })
+    const wrapper = mount(HflToastItem, {
+      props: { toast: toastState.items[0]! },
+      global: { plugins: [i18n] },
+    })
+
+    const action = wrapper.get('.hfl-toast__actions button')
+    expect(action.text()).toBe('View subscription')
+    await action.trigger('click')
+    expect(onClick).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
   it('promotes actionable details as how-to-fix guidance', () => {
     pushToast({
       type: 'error',
@@ -122,5 +141,32 @@ describe('HflToastItem', () => {
     })
     expect(wrapper.text()).toContain('How to fix')
     expect(wrapper.text()).not.toContain('View details')
+  })
+
+  it('renders both actions in order and drops a stale secondary action on dedupe', async () => {
+    const usage = vi.fn()
+    const plans = vi.fn()
+    const quotaToast = {
+      type: 'error' as const,
+      dedupeKey: 'backup-quota',
+      message: 'Backup storage is full.',
+      action: { label: 'View usage', onClick: usage },
+    }
+    pushToast({ ...quotaToast, secondaryAction: { label: 'View plans', onClick: plans } })
+    const wrapper = mount(HflToastItem, {
+      props: { toast: toastState.items[0]! },
+      global: { plugins: [i18n] },
+    })
+
+    const buttons = wrapper.findAll('.hfl-toast__actions button')
+    expect(buttons.map((button) => button.text())).toEqual(['View usage', 'View plans'])
+    for (const button of buttons) await button.trigger('click')
+    expect(usage).toHaveBeenCalledOnce()
+    expect(plans).toHaveBeenCalledOnce()
+
+    pushToast(quotaToast)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findAll('.hfl-toast__actions button').map((button) => button.text())).toEqual(['View usage'])
+    wrapper.unmount()
   })
 })

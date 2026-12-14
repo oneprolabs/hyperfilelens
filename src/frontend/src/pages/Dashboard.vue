@@ -30,7 +30,7 @@ import {
   type TaskDayBucket,
 } from '../lib/dashboardApi'
 import type { TaskRow } from '../lib/taskApi'
-import type { UserUsageItem } from '../lib/userUsageApi'
+import { isMonthlyAiUsage, userUsagePauseLabel, type UserUsageItem } from '../lib/userUsageApi'
 import { PERSONAL_USER_QUOTA_METERS } from '../lib/personalUserQuota'
 import { quotaMeterLabelKey } from '../lib/licenseQuotaDisplay'
 import { accountDashboardLink } from '@ext/platform/personal-billing/contribution'
@@ -833,7 +833,11 @@ onBeforeUnmount(() => {
                 <span>{{ t('dashboard.ribbon.used') }}</span>
                 <strong class="text-emerald-600">{{ personalUsageValue(personalStorage) }}</strong>
               </div>
-              <div>
+              <div v-if="personalStorage?.writes_paused">
+                <span>{{ t('dashboard.capacityPlanner.remaining') }}</span>
+                <strong>{{ t('dashboard.personalBackupPaused') }}</strong>
+              </div>
+              <div v-else>
                 <span>{{ t('dashboard.capacityPlanner.remaining') }}</span>
                 <strong class="text-emerald-600">{{ personalRemaining }}</strong>
               </div>
@@ -1408,7 +1412,7 @@ onBeforeUnmount(() => {
             <div v-else-if="isPersonal" class="quota-grid scrollbar">
               <div v-for="item in personalQuotaItems" :key="item.key" class="quota-item">
                 <div class="quota-item__head">
-                  <span class="quota-item__label">{{ t(quotaMeterLabelKey(item.key)) }}</span>
+                  <span class="quota-item__label">{{ t(isMonthlyAiUsage(item) ? 'licenseQuota.monthlyAiTokens' : quotaMeterLabelKey(item.key)) }}</span>
                   <span class="quota-item__nums">
                     {{ personalUsageValue(item) }}
                     <span class="quota-item__limit">/ {{ personalLimitLabel(item) }}</span>
@@ -1427,6 +1431,7 @@ onBeforeUnmount(() => {
                     :style="{ width: `${Math.min(100, personalUsagePct(item) ?? 0)}%` }"
                   />
                 </div>
+                <p v-if="userUsagePauseLabel(item)" class="personal-quota-hint">{{ t(userUsagePauseLabel(item)!) }}</p>
                 <p v-if="item.used === null" class="personal-quota-hint">{{ personalMeasurementHint(item) }}</p>
               </div>
             </div>

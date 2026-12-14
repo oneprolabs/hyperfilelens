@@ -29,6 +29,8 @@ export type StartBackupTaskResultItem = {
   error_meta?: {
     scope?: string
     quota_type?: string
+    user_id?: number
+    upgrade_available?: boolean
     blocking_repository_ids?: number[]
     blocking_repositories_truncated?: boolean
   }

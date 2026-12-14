@@ -5,6 +5,10 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { useResponsiveDrawerWidth } from '../../composables/useResponsiveDrawerWidth'
+import { canAccessPersonalBilling, getEffectiveOrgKey } from '../../composables/useAuth'
+import { PLATFORM_SUPPORT_MAILTO } from '../../lib/platformSupport'
+import { useTenantPermissions } from '../../composables/useTenantPermissions'
+import { quotaUsageRepositoryLocation } from '../../lib/protectionBackupTaskPresentation'
 import {
   closeErrorDetails,
   replaceErrorDetails,
@@ -21,9 +25,14 @@ const { t } = useI18n()
 const router = useRouter()
 const { drawerSize } = useResponsiveDrawerWidth()
 const copied = ref(false)
+const copyFailed = ref(false)
+const { has } = useTenantPermissions()
 const refreshing = ref(false)
 const details = computed(() => errorDetailsState.current)
+const usesPlatformSupport = computed(() => canAccessPersonalBilling())
 watch(() => errorDetailsState.revision, async (revision) => {
+  copied.value = false
+  copyFailed.value = false
   const snapshot = errorDetailsState.current ? sanitizeErrorDetails(errorDetailsState.current) : null
   if (!snapshot) { refreshing.value = false; return }
   refreshing.value = Boolean(snapshot.taskUuid && snapshot.taskType || snapshot.relatedTasks?.length)
@@ -63,6 +72,24 @@ const displayReasons = computed(() => {
   return [...new Set(reasons)]
 })
 const hasEntities = computed(() => (details.value?.entities?.length ?? 0) > 0)
+const isQuotaUsageUnavailable = computed(() => details.value?.errorCode === 'SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE')
+const repositoryListHref = computed(() => {
+  const org = details.value?.quotaUsageRepositoryOrg
+  if (org === undefined || org !== getEffectiveOrgKey()) return undefined
+  const destination = quotaUsageRepositoryLocation(has, org)
+  return destination && router.resolve(destination).href
+})
+
+function quotaRepositoryHref(entity: ErrorEntity) {
+  const id = Number(entity.id)
+  if (!isQuotaUsageUnavailable.value || entity.type !== 'repository' || !Number.isSafeInteger(id) || id <= 0) return undefined
+  const org = details.value?.quotaUsageRepositoryOrg
+  if (org !== undefined && org !== getEffectiveOrgKey()) return undefined
+  const destination = entity.repositoryTab
+    ? quotaUsageRepositoryLocation(has, org || '', { id, repo_type: entity.repositoryTab })
+    : { path: '/node/repositories', query: { focus: String(id) } }
+  return destination && router.resolve(destination).href
+}
 
 const taskLinks = computed(() => {
   const payload = details.value
@@ -77,9 +104,15 @@ function taskHref(taskUuid: string) {
 
 async function copyDetails() {
   if (!details.value) return
-  await copyTextToClipboard(errorDetailsCopyText(details.value))
-  copied.value = true
-  window.setTimeout(() => { copied.value = false }, 1600)
+  copyFailed.value = false
+  try {
+    await copyTextToClipboard(errorDetailsCopyText(details.value))
+    copied.value = true
+    window.setTimeout(() => { copied.value = false }, 1600)
+  } catch {
+    copied.value = false
+    copyFailed.value = true
+  }
 }
 
 function entityIcon(type: ErrorEntity['type']) {
@@ -206,9 +239,9 @@ function entityIcon(type: ErrorEntity['type']) {
               /></span>
               <div class="hfl-error-details__entity-body">
                 <a
-                  v-if="details.errorCode === 'SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE' && entity.type === 'repository' && Number.isSafeInteger(Number(entity.id)) && Number(entity.id) > 0"
+                  v-if="quotaRepositoryHref(entity)"
                   class="hfl-error-details__entity-name hfl-error-details__entity-link"
-                  :href="router.resolve({ path: '/node/repositories', query: { focus: String(entity.id) } }).href"
+                  :href="quotaRepositoryHref(entity)"
                   target="_blank"
                   rel="noopener noreferrer"
                   :aria-label="t('repositoriesPage.quotaUsageOpenRepository', { name: entity.name })"
@@ -230,6 +263,41 @@ function entityIcon(type: ErrorEntity['type']) {
               </div>
             </li>
           </ul>
+        </section>
+
+        <section
+          v-if="repositoryListHref && !hasEntities"
+          class="hfl-error-details__section"
+        >
+          <a
+            class="hfl-error-details__copy"
+            :href="repositoryListHref"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {{ t('repositoriesPage.quotaUsageViewRepositories') }}
+            <ExternalLink :size="14" aria-hidden="true" />
+          </a>
+        </section>
+
+        <section
+          v-if="isQuotaUsageUnavailable"
+          class="hfl-error-details__section hfl-error-details__handoff"
+        >
+          <h3>{{ t(usesPlatformSupport ? 'platformSupport.assistance' : 'repositoriesPage.quotaUsageAdminAssistance') }}</h3>
+          <p>{{ t(usesPlatformSupport ? 'platformSupport.shareDiagnostics' : 'repositoriesPage.quotaUsageShareDiagnostics') }}</p>
+          <div class="hfl-error-details__handoff-actions">
+            <ElButton size="small" @click="copyDetails">
+              <Copy :size="14" aria-hidden="true" class="mr-1.5" />
+              {{ t('repositoriesPage.quotaUsageCopyDiagnostics') }}
+            </ElButton>
+            <ElButton v-if="usesPlatformSupport" tag="a" size="small" :href="PLATFORM_SUPPORT_MAILTO">
+              {{ t('platformSupport.contact') }}
+            </ElButton>
+            <span v-if="copied || copyFailed" role="status">
+              {{ t(copied ? 'feedback.toast.copied' : 'common.copyFailed') }}
+            </span>
+          </div>
         </section>
 
         <section
@@ -340,6 +408,7 @@ function entityIcon(type: ErrorEntity['type']) {
     >
       <div class="el-drawer__footer-main flex-wrap">
         <button
+          v-if="!isQuotaUsageUnavailable"
           type="button"
           class="hfl-error-details__copy"
           @click="copyDetails"
@@ -354,6 +423,7 @@ function entityIcon(type: ErrorEntity['type']) {
           />
           {{ copied ? t('feedback.toast.copied') : t('feedback.errorDetails.copy') }}
         </button>
+        <span v-if="!isQuotaUsageUnavailable && copyFailed" role="status">{{ t('common.copyFailed') }}</span>
         <div class="el-drawer__footer-actions ml-auto flex-wrap justify-end">
           <a
             v-if="taskLinks.length === 1"
@@ -448,6 +518,30 @@ function entityIcon(type: ErrorEntity['type']) {
   letter-spacing: .09em;
   text-transform: uppercase;
 }
+.hfl-error-details__handoff {
+  padding: 12px 14px;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 8px;
+  background: var(--el-fill-color-lighter);
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+.hfl-error-details__handoff h3 {
+  margin-bottom: 4px;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.hfl-error-details__handoff p { margin: 0 0 10px; }
+.hfl-error-details__handoff-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.hfl-error-details__handoff-actions > :deep(.el-button + .el-button) { margin-left: 0; }
 .hfl-error-details__skipped {
   padding: 12px 14px;
   background: var(--color-warning-light);
@@ -611,6 +705,10 @@ function entityIcon(type: ErrorEntity['type']) {
 }
 .hfl-error-details__copy:hover {
   color: var(--color-primary);
+}
+.hfl-error-details__copy:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 3px;
 }
 .hfl-error-details__entities {
   display: grid;

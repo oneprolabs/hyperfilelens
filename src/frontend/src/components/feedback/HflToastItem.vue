@@ -24,7 +24,8 @@ const progress = computed(() => {
   return Math.max(0, Math.min(100, (props.toast.remainingMs / props.toast.duration) * 100))
 })
 
-const isCompact = computed(() => !props.toast.title && !props.toast.copyText && !props.toast.details && !props.toast.action)
+const actions = computed(() => [props.toast.action, props.toast.secondaryAction].filter((action) => action !== undefined))
+const isCompact = computed(() => !props.toast.title && !props.toast.copyText && !props.toast.details && !actions.value.length)
 const detailsActionLabel = computed(() => (
   props.toast.details?.resolutions?.length
     ? t('feedback.toast.howToFix')
@@ -134,7 +135,7 @@ onUnmounted(() => {
         >×{{ toast.repeatCount }}</span>
       </p>
       <div
-        v-if="toast.copyText || toast.details"
+        v-if="toast.copyText || toast.details || actions.length"
         class="hfl-toast__actions"
       >
         <button
@@ -153,11 +154,12 @@ onUnmounted(() => {
           {{ copied ? t('feedback.toast.copied') : t('feedback.toast.copy') }}
         </button>
         <button
-          v-if="toast.action"
+          v-for="action in actions"
+          :key="action.label"
           type="button"
-          @click="toast.action.onClick()"
+          @click="action.onClick()"
         >
-          {{ toast.action.label }}
+          {{ action.label }}
         </button>
         <button
           v-if="toast.details"
