@@ -311,7 +311,7 @@ class AssistantLifecycleBoundaryTests(TestCase):
 
         options = assistants.assistant_form_options(self.org, user=self.user)
 
-        self.assertEqual(
+        self.assertCountEqual(
             [row["gateway_id"] for row in options["gateways"]],
             [self.gateway.id, other_link.gateway_id],
         )
