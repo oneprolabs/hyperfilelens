@@ -24,9 +24,9 @@ from apps.node.services.internal.node_lifecycle import (
 )
 from apps.node.services.internal.node_upgrade_recovery import (
     advance_failed_upgrade_recovery,
-    project_reconnect_timeout_upgrade,
+    project_failed_upgrade_timeout,
     queue_failed_upgrade_recovery,
-    reconnect_timeout_recovery_node_ids,
+    failed_upgrade_recovery_node_ids,
     upgrade_recovery_verified,
 )
 from apps.node.services.internal.task import (
@@ -456,7 +456,7 @@ class NodeUpgradeRecoveryTests(RecoveryFixture, TestCase):
                     correlation_type=node_conf.LIFECYCLE_CORRELATION_TYPE,
                 )
                 self.assertFalse(self.advance())
-                self.assertEqual(list(reconnect_timeout_recovery_node_ids()), [])
+                self.assertEqual(list(failed_upgrade_recovery_node_ids()), [])
                 newer.delete()
 
     def test_wrong_org_deleted_node_and_actual_failure_do_not_recover(self):
@@ -497,9 +497,65 @@ class NodeUpgradeRecoveryTests(RecoveryFixture, TestCase):
         Node.objects.filter(pk=self.node.pk).update(role=NodeRole.GATEWAY)
         self.assertFalse(self.advance())
 
+    def test_verification_timeout_can_recover_from_existing_current_session_evidence(self):
+        self.task.result.update(
+            failure_code="UPGRADE_VERIFICATION_TIMEOUT",
+            host_upgrade_status="success",
+            detached_session_id="old",
+            reconnect_session_id="new",
+            inventory_session_id="new",
+            observed_agent_version="1.2.0",
+            observed_agent_commit="abc123",
+        )
+        self.task.save(update_fields=["result"])
+        self.assertIn(self.node.pk, list(failed_upgrade_recovery_node_ids()))
+        self.assertFalse(self.advance())
+        self.expire_stable_clock()
+        self.assertTrue(self.advance())
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, NodeTask.Status.FAILED)
+        self.assertEqual(self.task.result["failure_code"], "UPGRADE_VERIFICATION_TIMEOUT")
+        self.assertTrue(upgrade_recovery_verified(self.task))
+        self.node.refresh_from_db()
+        self.assertEqual(self.node.status, Node.Status.ACTIVE)
+
+    def test_gateway_verification_timeout_requires_fresh_capability_and_online_ai_engine(self):
+        from apps.lens_bridge.models import LensGatewayLink
+
+        self.node.role = NodeRole.GATEWAY
+        self.node.save(update_fields=["role"])
+        link = LensGatewayLink.objects.create(
+            organization=self.org,
+            gateway=self.node,
+            scope=LensGatewayLink.GatewayScope.ORGANIZATION,
+        )
+        self.task.result["failure_code"] = "UPGRADE_VERIFICATION_TIMEOUT"
+        self.task.save(update_fields=["result"])
+        self.success()
+        self.observe()
+        self.assertFalse(self.advance())
+        self.expire_stable_clock()
+        self.assertFalse(self.advance())
+        self.observe(inventory={
+            "agent_version": "1.2.0",
+            "agent_commit": "abc123",
+            "capabilities": ["insight_safe_restore_v1"],
+        })
+        self.assertFalse(self.advance())
+        self.expire_stable_clock()
+        self.assertFalse(self.advance())
+        link.sidecar_status = LensGatewayLink.SidecarStatus.ONLINE
+        link.save(update_fields=["sidecar_status"])
+        self.assertFalse(self.advance())
+        self.expire_stable_clock()
+        self.assertTrue(self.advance())
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.status, NodeTask.Status.FAILED)
+        self.assertTrue(upgrade_recovery_verified(self.task))
+
     def test_periodic_sweep_recovers_previously_persisted_late_result(self):
         self.ready_to_recover()
-        self.assertEqual(list(reconnect_timeout_recovery_node_ids()), [self.node.pk])
+        self.assertEqual(list(failed_upgrade_recovery_node_ids()), [self.node.pk])
 
         @contextmanager
         def lease(**kwargs):
@@ -512,13 +568,13 @@ class NodeUpgradeRecoveryTests(RecoveryFixture, TestCase):
         self.assertEqual(result["advanced"], 1)
         self.node.refresh_from_db()
         self.assertEqual(self.node.status, Node.Status.ACTIVE)
-        self.assertEqual(list(reconnect_timeout_recovery_node_ids()), [])
+        self.assertEqual(list(failed_upgrade_recovery_node_ids()), [])
 
     def test_periodic_candidates_require_success_and_latest_task(self):
         self.observe()
-        self.assertEqual(list(reconnect_timeout_recovery_node_ids()), [])
+        self.assertEqual(list(failed_upgrade_recovery_node_ids()), [])
         self.success()
-        self.assertEqual(list(reconnect_timeout_recovery_node_ids()), [self.node.pk])
+        self.assertEqual(list(failed_upgrade_recovery_node_ids()), [self.node.pk])
 
     def test_existing_lifecycle_entry_point_advances_recovery(self):
         self.ready_to_recover()
@@ -716,8 +772,8 @@ class NodeUpgradeRecoveryLockTests(RecoveryFixture, TransactionTestCase):
         ):
             with self.subTest(kind=kind, task_status=task_status):
                 with self.paused_projection(
-                    f"{_RECOVERY}.project_reconnect_timeout_upgrade",
-                    project_reconnect_timeout_upgrade,
+                    f"{_RECOVERY}.project_failed_upgrade_timeout",
+                    project_failed_upgrade_timeout,
                 ):
                     # Commit a new operation after the preliminary latest-id
                     # check, before the recovery projection acquires its fence.
@@ -757,10 +813,10 @@ class NodeUpgradeRecoveryLockTests(RecoveryFixture, TransactionTestCase):
         self.assertTrue(self.advance())
         Node.objects.filter(pk=self.node.pk).update(status=Node.Status.UPGRADE_FAILED)
         with self.locked_row(NodeTask, self.task.pk):
-            project_reconnect_timeout_upgrade(node_task=self.task)
+            project_failed_upgrade_timeout(node_task=self.task)
         self.node.refresh_from_db()
         self.assertEqual(self.node.status, Node.Status.UPGRADE_FAILED)
-        project_reconnect_timeout_upgrade(node_task=self.task)
+        project_failed_upgrade_timeout(node_task=self.task)
         self.node.refresh_from_db()
         self.assertEqual(self.node.status, Node.Status.ACTIVE)
 

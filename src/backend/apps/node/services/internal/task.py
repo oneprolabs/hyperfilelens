@@ -734,16 +734,16 @@ def project_node_lifecycle_task(
         return
     if node_task.kind == "agent.upgrade":
         from .node_upgrade_recovery import (
-            is_reconnect_timeout_upgrade,
-            project_reconnect_timeout_upgrade,
+            is_recoverable_upgrade_timeout,
+            project_failed_upgrade_timeout,
         )
 
-        if is_reconnect_timeout_upgrade(node_task):
+        if is_recoverable_upgrade_timeout(node_task):
             # The parent-task sync above owns only its own transaction when
             # this function is called standalone. Recheck under the Node fence
             # rather than relying on those already-released locks or this
             # caller's possibly stale terminal-task snapshot.
-            project_reconnect_timeout_upgrade(node_task=node_task)
+            project_failed_upgrade_timeout(node_task=node_task)
             return
         _update_node_lifecycle_status(
             node_id=node_task.node_id,
@@ -1831,11 +1831,11 @@ def complete_task(
         # diagnostics; never resurrect the audited failure.
         merged = dict(task.result or {})
         from .node_upgrade_recovery import (
-            is_reconnect_timeout_upgrade,
+            is_recoverable_upgrade_timeout,
             queue_failed_upgrade_recovery,
         )
 
-        reconnect_failure = is_reconnect_timeout_upgrade(task)
+        recoverable_timeout = is_recoverable_upgrade_timeout(task)
         previous_late = merged.get("late_result")
         previous_success = (
             isinstance(previous_late, dict)
@@ -1843,11 +1843,11 @@ def complete_task(
             and isinstance(previous_late.get("result"), dict)
             and previous_late["result"].get("host_upgrade_status") == "success"
         )
-        if not (reconnect_failure and previous_success):
+        if not (recoverable_timeout and previous_success):
             # Uplink results may contain a merge of the existing task result.
             # Never recursively embed previous late results/recovery evidence.
             late_payload = dict(incoming_result)
-            if reconnect_failure:
+            if recoverable_timeout:
                 late_payload.pop("late_result", None)
                 late_payload.pop("upgrade_recovery", None)
             merged["late_result"] = {
@@ -1863,24 +1863,9 @@ def complete_task(
         # trigger ordinary task-result follow-up for a lifecycle operation
         # that has already been durably failed by the coordinator.
         task._late_result_ignored = True
-        if reconnect_failure:
+        if recoverable_timeout:
             transaction.on_commit(
                 lambda: queue_failed_upgrade_recovery(node_id=task.node_id)
-            )
-            return task
-        try:
-            from apps.node.services.internal.node_lifecycle import (
-                heal_upgrade_failed_after_late_host_success,
-            )
-
-            node = Node.objects.filter(pk=node_id).first()
-            if node is not None:
-                heal_upgrade_failed_after_late_host_success(node=node, task=task)
-        except Exception:
-            logger.exception(
-                "late upgrade heal failed task_id=%s node_id=%s",
-                task.id,
-                node_id,
             )
         return task
     if (

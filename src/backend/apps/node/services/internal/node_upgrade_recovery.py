@@ -19,7 +19,9 @@ from apps.node.models import Node, NodeTask
 from apps.node.models.base import NodeRole
 
 _RECOVERY_KEY = "upgrade_recovery"
-_FAILURE_CODE = "AGENT_RECONNECT_TIMEOUT"
+_RECONNECT_TIMEOUT = "AGENT_RECONNECT_TIMEOUT"
+_VERIFICATION_TIMEOUT = "UPGRADE_VERIFICATION_TIMEOUT"
+_RECOVERABLE_TIMEOUTS = {_RECONNECT_TIMEOUT, _VERIFICATION_TIMEOUT}
 _SUCCESS_STATUSES = {"success", "succeeded", "ok"}
 logger = logging.getLogger(__name__)
 
@@ -32,8 +34,8 @@ def _latest_lifecycle_tasks(*, node_id: int | OuterRef) -> QuerySet[NodeTask]:
     ).order_by("-created_at", "-pk")
 
 
-def is_reconnect_timeout_upgrade(task: NodeTask) -> bool:
-    """Identify only formal detached upgrades sealed for reconnect timeout."""
+def is_recoverable_upgrade_timeout(task: NodeTask) -> bool:
+    """Identify formal detached upgrades sealed by a reconnect or verification timeout."""
     from .node_lifecycle import _is_detached_lifecycle_task
 
     return (
@@ -41,12 +43,12 @@ def is_reconnect_timeout_upgrade(task: NodeTask) -> bool:
         and task.correlation_type == node_conf.LIFECYCLE_CORRELATION_TYPE
         and task.correlation_id == f"upgrade:{task.node_id}"
         and task.status in {NodeTask.Status.FAILED, NodeTask.Status.TIMEOUT}
-        and (task.result or {}).get("failure_code") == _FAILURE_CODE
+        and (task.result or {}).get("failure_code") in _RECOVERABLE_TIMEOUTS
         and _is_detached_lifecycle_task(task)
     )
 
 
-def _host_succeeded(task: NodeTask) -> bool:
+def upgrade_host_succeeded(task: NodeTask) -> bool:
     result = task.result or {}
     late = result.get("late_result")
     if (
@@ -63,7 +65,7 @@ def upgrade_recovery_verified(task: NodeTask) -> bool:
     """A durable recovery belongs only to this task and its requested build."""
     from .node_lifecycle import _target_commit_from_task, _target_version_from_task
 
-    if not is_reconnect_timeout_upgrade(task):
+    if not is_recoverable_upgrade_timeout(task):
         return False
     recovery = (task.result or {}).get(_RECOVERY_KEY)
     if not isinstance(recovery, dict):
@@ -87,7 +89,7 @@ def upgrade_recovery_verified(task: NodeTask) -> bool:
 
 
 @transaction.atomic
-def project_reconnect_timeout_upgrade(*, node_task: NodeTask) -> None:
+def project_failed_upgrade_timeout(*, node_task: NodeTask) -> None:
     """Fence terminal recovery projections against newer lifecycle operations."""
     from .task import _update_node_lifecycle_status
 
@@ -106,7 +108,7 @@ def project_reconnect_timeout_upgrade(*, node_task: NodeTask) -> None:
         .filter(pk=node_task.pk, node_id=node.pk, organization_id=node.organization_id)
         .first()
     )
-    if task is None or not is_reconnect_timeout_upgrade(task):
+    if task is None or not is_recoverable_upgrade_timeout(task):
         return
     latest_id = (
         _latest_lifecycle_tasks(node_id=node.pk).values_list("pk", flat=True).first()
@@ -129,14 +131,18 @@ def _candidate(node: Node) -> NodeTask | None:
     if (
         node.is_deleted
         or node.status != Node.Status.UPGRADE_FAILED
-        or node.role not in {NodeRole.AGENT, NodeRole.PROXY}
+        or node.role not in {NodeRole.AGENT, NodeRole.PROXY, NodeRole.GATEWAY}
     ):
         return None
     task = _latest_lifecycle_tasks(node_id=node.pk).first()
     if (
         task is None
         or task.organization_id != node.organization_id
-        or not is_reconnect_timeout_upgrade(task)
+        or not is_recoverable_upgrade_timeout(task)
+        or (
+            node.role == NodeRole.GATEWAY
+            and (task.result or {}).get("failure_code") != _VERIFICATION_TIMEOUT
+        )
         or upgrade_recovery_verified(task)
     ):
         return None
@@ -169,7 +175,7 @@ def record_failed_upgrade_observation(
         return False
     task = NodeTask.objects.select_for_update().get(pk=candidate.pk)
     if (
-        not is_reconnect_timeout_upgrade(task)
+        not is_recoverable_upgrade_timeout(task)
         or upgrade_recovery_verified(task)
         or _latest_lifecycle_tasks(node_id=node.pk).values_list("pk", flat=True).first()
         != task.pk
@@ -210,11 +216,19 @@ def record_failed_upgrade_observation(
                 commit = recovery.get("observed_agent_commit", "")
             elif version == previous_version and not commit:
                 commit = recovery.get("observed_agent_commit", "")
-        identity = (session_id, version, commit)
+        capabilities = inventory.get("capabilities")
+        if isinstance(capabilities, (list, tuple, set, frozenset)):
+            capabilities = sorted({
+                value for raw in capabilities if (value := str(raw or "").strip())
+            })
+        else:
+            capabilities = recovery.get("observed_capabilities", []) if same_session else []
+        identity = (session_id, version, commit, capabilities)
         previous_identity = (
             recovery.get("inventory_session_id"),
             recovery.get("observed_agent_version"),
             recovery.get("observed_agent_commit"),
+            recovery.get("observed_capabilities", []),
         )
         if identity != previous_identity:
             recovery.update(
@@ -222,6 +236,7 @@ def record_failed_upgrade_observation(
                 inventory_observed_at=timezone.now().isoformat(),
                 observed_agent_version=version,
                 observed_agent_commit=commit,
+                observed_capabilities=capabilities,
             )
             recovery.pop("verify_started_at", None)
     if recovery == previous:
@@ -247,7 +262,7 @@ def advance_failed_upgrade_recovery(
             pk=node_id,
             organization_id=organization_id,
             status=Node.Status.UPGRADE_FAILED,
-            role__in=(NodeRole.AGENT, NodeRole.PROXY),
+            role__in=(NodeRole.AGENT, NodeRole.PROXY, NodeRole.GATEWAY),
         )
         .first()
     )
@@ -263,24 +278,47 @@ def advance_failed_upgrade_recovery(
     )
     if (
         task is None
-        or not is_reconnect_timeout_upgrade(task)
+        or not is_recoverable_upgrade_timeout(task)
         or upgrade_recovery_verified(task)
     ):
         return False
-    recovery = dict((task.result or {}).get(_RECOVERY_KEY) or {})
+    result = task.result or {}
+    recovery = dict(result.get(_RECOVERY_KEY) or {})
+    # An expired verification may already have a current, durable inventory
+    # observation. Seed only that exact session; never reuse pre-upgrade or
+    # prior-session build/capability evidence.
+    if not recovery and result.get("failure_code") == _VERIFICATION_TIMEOUT:
+        session = result.get("reconnect_session_id")
+        if session and result.get("inventory_session_id") == session:
+            recovery = {
+                **{key: result.get(key) for key in (
+                    "detached_session_id", "reconnect_session_id", "inventory_session_id",
+                    "inventory_observed_at", "observed_agent_version", "observed_agent_commit",
+                    "observed_capabilities",
+                )},
+                "task_id": str(task.pk),
+            }
     # Reuse the normal session/build readiness predicates, but never pass this
     # detached copy into completion or normal projection.
     evidence = copy(task)
     evidence.result = {
         **recovery,
         "mode": "local_detached",
-        "host_upgrade_status": "success" if _host_succeeded(task) else "",
+        "host_upgrade_status": "success" if upgrade_host_succeeded(task) else "",
     }
     ready = (
         recovery.get("task_id") == str(task.pk)
-        and _host_succeeded(task)
+        and upgrade_host_succeeded(task)
         and _upgrade_verify_ready(node=node, task=evidence)
     )
+    if ready and node.role == NodeRole.GATEWAY:
+        from apps.lens_bridge.models import LensGatewayLink
+
+        ready = LensGatewayLink.objects.filter(
+            gateway_id=node.pk,
+            is_deleted=False,
+            sidecar_status=LensGatewayLink.SidecarStatus.ONLINE,
+        ).exists()
     if not ready:
         if recovery.pop("verify_started_at", None):
             _save_recovery(task, recovery)
@@ -308,7 +346,7 @@ def advance_failed_upgrade_recovery(
         result=AuditResult.SUCCESS,
         metadata={
             "node_task_id": str(task.pk),
-            "failure_code": _FAILURE_CODE,
+            "failure_code": result.get("failure_code"),
             "failed_at": (task.result or {}).get("failed_at"),
             "recovered_at": recovery["verified_at"],
             "observed_agent_version": recovery["observed_agent_version"],
@@ -337,8 +375,8 @@ def queue_failed_upgrade_recovery(*, node_id: int) -> None:
         )
 
 
-def reconnect_timeout_recovery_node_ids() -> Iterator[int]:
-    """Stream only latest, success-backed reconnect failures needing recovery."""
+def failed_upgrade_recovery_node_ids() -> Iterator[int]:
+    """Stream only latest, success-backed upgrade timeouts needing recovery."""
     latest = _latest_lifecycle_tasks(node_id=OuterRef("node_id")).values("pk")[:1]
     tasks = (
         NodeTask.objects.filter(
@@ -346,11 +384,12 @@ def reconnect_timeout_recovery_node_ids() -> Iterator[int]:
             kind="agent.upgrade",
             correlation_type=node_conf.LIFECYCLE_CORRELATION_TYPE,
             status__in=(NodeTask.Status.FAILED, NodeTask.Status.TIMEOUT),
-            result__failure_code=_FAILURE_CODE,
+            result__failure_code__in=_RECOVERABLE_TIMEOUTS,
             node__is_deleted=False,
             node__status=Node.Status.UPGRADE_FAILED,
-            node__role__in=(NodeRole.AGENT, NodeRole.PROXY),
+            node__role__in=(NodeRole.AGENT, NodeRole.PROXY, NodeRole.GATEWAY),
         )
+        .exclude(node__role=NodeRole.GATEWAY, result__failure_code=_RECONNECT_TIMEOUT)
         .filter(
             Q(result__host_upgrade_status="success")
             | Q(

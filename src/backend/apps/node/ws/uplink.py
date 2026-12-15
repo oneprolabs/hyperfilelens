@@ -808,9 +808,9 @@ def _handle_task_result(
         and task.correlation_type == node_conf.LIFECYCLE_CORRELATION_TYPE
     )
     if lifecycle_upgrade:
-        # Recovery verification belongs to the control plane. Strip only the
-        # raw Agent field before merging the trusted, persisted task result.
-        incoming_result.pop("upgrade_recovery", None)
+        # Verification state belongs to the control plane, not the Agent.
+        for key in ("upgrade_recovery", "verify_grace_started_at", "verified"):
+            incoming_result.pop(key, None)
     if lifecycle_upgrade and str(incoming_status).lower() in {
         "success", "succeeded", "ok"
     }:

@@ -248,10 +248,12 @@ def _upgrade_result_payload(
         _source_version_from_task,
         _target_commit_from_task,
         _target_version_from_task,
+        upgrade_stage_results,
     )
 
     result = node_task.result if isinstance(node_task.result, dict) else {}
     payload = {
+        **upgrade_stage_results(node_task),
         "node_task_id": str(node_task.id),
         "node_id": int(node_task.node_id),
         "node": _node_snapshot(node_task.node),

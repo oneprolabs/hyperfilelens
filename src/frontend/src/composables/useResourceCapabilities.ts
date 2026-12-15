@@ -7,6 +7,7 @@ export type GovernedResourceType = 'node' | 'repository' | 'source_resource' | '
 export interface ResourceReference { resource_type: GovernedResourceType; resource_id: number | string }
 export type ResourceAction = 'view' | 'manage' | 'delete' | 'upgrade' | 'run' | 'cancel' | 'test' | 'browse_data' | 'download_data' | 'delete_data' | 'use_insights' | 'run_restore' | 'cancel_restore' | 'run_backup' | 'cancel_backup' | 'use_gateway' | 'manage_insights'
 interface ResourceCapability extends ResourceReference, Record<ResourceAction, boolean> {}
+export type ResourceActionState = 'allowed' | 'denied' | 'checking' | 'unavailable'
 export type CreatableResourceType = GovernedResourceType | 'node:agent' | 'node:proxy' | 'node:gateway' | 'repository:s3' | 'repository:nas' | 'repository:proxy_fs'
 interface CapabilityResponse { organization_key: string; resources: ResourceCapability[]; create: Partial<Record<CreatableResourceType, boolean>> }
 const key = (kind: GovernedResourceType, id: number | string) => `${kind}:${id}`
@@ -165,10 +166,18 @@ export function useResourceCapabilities(references: Ref<ResourceReference[]>, op
     }
     return load(uniqueReferences.value)
   }
+  function actionState(
+    kind: GovernedResourceType, id: number | string | null | undefined, action: ResourceAction,
+  ): ResourceActionState {
+    if (disposed || id == null || !requestedKeys.value.has(key(kind, id))) return 'unavailable'
+    if (scopeKey !== getScopeKey()) return 'checking'
+    const value = capabilities.value.get(key(kind, id))?.[action]
+    if (value === true) return 'allowed'
+    if (value === false) return 'denied'
+    return loading.value ? 'checking' : 'unavailable'
+  }
   function permitted(kind: GovernedResourceType, id: number | string | null | undefined, action: ResourceAction = 'manage') {
-    return !disposed && scopeKey === getScopeKey() && id != null
-      && requestedKeys.value.has(key(kind, id))
-      && capabilities.value.get(key(kind, id))?.[action] === true
+    return actionState(kind, id, action) === 'allowed'
   }
   const canCreate = (kind: CreatableResourceType) => !disposed && scopeKey === getScopeKey() && create.value[kind] === true
   watch([getScopeKey, getReferenceKey], () => {
@@ -193,5 +202,5 @@ export function useResourceCapabilities(references: Ref<ResourceReference[]>, op
     cancelPending()
     window.removeEventListener('focus', onFocus)
   })
-  return { permitted, canCreate, refresh, loading: computed(() => loading.value), failed: computed(() => failed.value) }
+  return { actionState, permitted, canCreate, refresh, loading: computed(() => loading.value), failed: computed(() => failed.value) }
 }

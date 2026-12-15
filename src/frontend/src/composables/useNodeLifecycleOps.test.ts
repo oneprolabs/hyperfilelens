@@ -24,6 +24,29 @@ describe('useNodeLifecycleOps batch start', () => {
     window.sessionStorage.clear()
   })
 
+  it('distinguishes AI engine work and verification from installation failure', () => {
+    let lifecycleOps!: ReturnType<typeof useNodeLifecycleOps>
+    const wrapper = mount(defineComponent({
+      setup() {
+        lifecycleOps = useNodeLifecycleOps({ role: 'gateway', t: vi.fn((key: string) => key) })
+        return () => h('div')
+      },
+    }))
+    const node: ApiNode = {
+      id: 50, organization: 1, name: 'gateway', role: 'gateway', status: 'upgrading',
+      is_deleted: false, ip_address: null,
+      lifecycle: { kind: 'upgrade', state: 'upgrading', phase: 'sidecar_upgrade' },
+    }
+    expect(lifecycleOps.resolveDisplayStatus(node).labelKey).toBe('nodeLifecycle.state.upgrading_ai_engine')
+    node.lifecycle = { kind: 'upgrade', state: 'verification_pending', verification_status: 'pending' }
+    expect(lifecycleOps.resolveDisplayStatus(node).labelKey).toBe('nodeLifecycle.state.verification_pending')
+    node.lifecycle = { kind: 'upgrade', state: 'failed', host_upgrade_status: 'success', verification_status: 'failed' }
+    expect(lifecycleOps.resolveDisplayStatus(node).labelKey).toBe('nodeLifecycle.state.upgrade_verification_failed')
+    node.lifecycle.host_upgrade_status = 'failed'
+    expect(lifecycleOps.resolveDisplayStatus(node).labelKey).toBe('nodeLifecycle.state.upgrade_failed')
+    wrapper.unmount()
+  })
+
   it('does not report success when HTTP 202 contains per-node errors', async () => {
     const node = {
       id: 21,
