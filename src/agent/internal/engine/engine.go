@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"hyperfilelens/agent/internal/infra/config"
 	"hyperfilelens/agent/internal/infra/kopialayout"
@@ -162,19 +163,31 @@ func (e *Engine) Run(ctx context.Context, cmd Command, sink ExecutionSink) (out 
 	if spec, ok, parseErr := parseRepositorySpec(p.Extra["repository"]); parseErr != nil {
 		return Result{Status: "failed", Error: parseErr.Error()}
 	} else if ok {
-		if spec.CredentialLease != nil && spec.Type == "s3" && kind == "repo.status" && stringValue(p.Extra["probe"]) == "backup_target_validation" {
-			spec.CredentialLease.checkControlClock = true
+		if kind == "repo.status" && isManagedBackupTargetProbe(spec, p) {
+			spec.CredentialLease.managedTargetValidation = true
 		}
 		leaseCtx, releaseCredentials, leaseErr := e.startRepositoryCredentialLease(ctx, spec.CredentialLease)
 		if leaseErr != nil {
+			if spec.CredentialLease != nil && spec.CredentialLease.managedTargetValidation {
+				return repositoryCredentialFailureWithCode(leaseErr, nil, managedTargetCredentialErrorCode(leaseErr))
+			}
 			return repositoryCredentialFailure(leaseErr, nil)
 		}
 		ctx = leaseCtx
 		defer releaseCredentials()
-		if spec.CredentialLease != nil && spec.CredentialLease.checkControlClock {
+		if spec.CredentialLease != nil && spec.CredentialLease.managedTargetValidation {
 			defer func() {
-				if cause := context.Cause(leaseCtx); repositoryCredentialErrorCode(cause) != "" {
-					out = repositoryCredentialFailure(cause, nil)
+				cause := context.Cause(leaseCtx)
+				if code := managedTargetCredentialErrorCode(cause); code != "" || errors.Is(cause, errRepositoryCredentialRefresh) {
+					out = repositoryCredentialFailureWithCode(cause, nil, code)
+					return
+				}
+				if out.Status == "failed" && out.Result["error_code"] == s3RequestTimeRejectedCode {
+					if estimate, ok := leaseCtx.Value(managedTargetClockEstimateKey{}).(managedTargetClockEstimate); ok {
+						if age, stable := repositoryTimeSampleElapsed(estimate.at, time.Now()); stable && age <= maxClockEstimateAge {
+							out.Result[clockEstimateField] = estimate.seconds
+						}
+					}
 				}
 			}()
 		}

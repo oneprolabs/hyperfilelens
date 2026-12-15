@@ -9,6 +9,7 @@ import {
   backupTargetValidationFailureSummary,
 } from './protectionBackupTargetValidationDetails'
 import type { BackupTargetValidationResult } from './protectionBackupTargetValidationApi'
+import { errorDetailsCopyText } from './errors/details'
 
 const messages: Record<string, string> = {
   'protection.backupsPage.targetValidationFailedSummary': 'Connection validation failed.',
@@ -226,9 +227,145 @@ describe('backup target validation failure details', () => {
       message: 'The temporary storage credentials have expired. Retry to request fresh credentials.',
       details: { stage: 'managed_storage_credentials' },
     }
-    const details = backupTargetValidationFailureDetails({ result, sourceName: 'source-1', t })
-    expect(details.issue).toBe(result.message)
-    expect(details.resolutions).toHaveLength(1)
+    const translator = createI18n({ legacy: false, locale: 'en', messages: { en } }).global.t
+    const localized = backupTargetValidationFailureDetails({ result, sourceName: 'source-1', t: translator })
+    expect(localized.issue).toBe('The temporary storage credentials have expired.')
+    expect(localized.resolutions).toEqual(['Retry validation to have the system request fresh credentials.'])
+  })
+
+  it('guides the actual executor to retry after an explicit storage time rejection without guessing an offset', () => {
+    const result: BackupTargetValidationResult = {
+      key: 'host:agent:52', status: 'failed', code: 'S3_REQUEST_TIME_REJECTED',
+      message: 'Object storage rejected the request time.',
+      details: { stage: 'managed_storage_credentials', execution_node_name: 'execution-proxy' },
+    }
+    const translate = createI18n({ legacy: false, locale: 'en', messages: { en } }).global.t
+    const details = backupTargetValidationFailureDetails({ result, sourceName: 'source-1', t: translate })
+    expect(details.summary).toBe(result.message)
+    expect(details.resolutions?.[0]).toContain('execution-proxy')
+    expect(details.resolutions?.[1]).toContain('retry the backup target validation')
+    expect(JSON.stringify(details)).not.toMatch(/120 seconds|source-1|NAS/)
+  })
+
+  it.each([['en', en], ['zh-hans', zh], ['es', es]] as const)(
+    'shows plain-language time guidance in %s and keeps technical diagnostics copyable',
+    (locale, catalog) => {
+      const result: BackupTargetValidationResult = {
+        key: 'host:agent:52', status: 'failed', code: 'REPOSITORY_CREDENTIAL_LIFETIME_OUT_OF_RANGE',
+        message: 'Unexpected credential or lease lifetime', task_id: 'validation-task-id',
+        details: { stage: 'managed_storage_credentials', execution_node_name: 'execution-proxy' },
+      }
+      const t = createI18n({ legacy: false, locale, messages: { [locale]: catalog } }).global.t
+      const input = { result, sourceName: 'source-1', t }
+      const copy = catalog.protection.backupsPage.targetValidationManaged
+      const row = backupTargetValidationFailureSummary(input)
+      const details = backupTargetValidationFailureDetails(input)
+      expect(row).toBe(copy.lifetimeOutOfRange.replace('{node}', 'execution-proxy'))
+      expect(details.title).toBe(copy.lifetimeOutOfRangeTitle)
+      expect(details.summary).toBe(copy.lifetimeOutOfRangeSummary)
+      expect(details.issue).toBe(copy.lifetimeOutOfRangeIssue)
+      expect(details.resolutions).toEqual([
+        copy.lifetimeOutOfRangeAction.replace('{node}', 'execution-proxy'),
+        copy.lifetimeOutOfRangeRetry.replace('{retryLabel}', copy.retry),
+        copy.lifetimeOutOfRangeSupport.replace('{copyLabel}', catalog.feedback.errorDetails.copy),
+      ])
+      expect(details.errorCode).toBeUndefined()
+      expect(details.reasons).toBeUndefined()
+      expect(details.taskUuid).toBeUndefined()
+      expect([row, details.title, details.summary, details.issue, ...details.resolutions!].join(' '))
+        .not.toMatch(/credential|lease|120|source-1|NAS|validation-task-id/i)
+      expect(errorDetailsCopyText(details)).toContain(result.code)
+      expect(errorDetailsCopyText(details)).toContain(result.task_id)
+    },
+  )
+
+  it.each([
+    ['REPOSITORY_CREDENTIAL_LIFETIME_OUT_OF_RANGE', -91, 'clockEstimateBehind', 'lifetimeOutOfRangeSummary'],
+    ['REPOSITORY_CREDENTIAL_LIFETIME_OUT_OF_RANGE', 91, 'clockEstimateAhead', 'lifetimeOutOfRangeSummary'],
+    ['REPOSITORY_CREDENTIAL_LIFETIME_OUT_OF_RANGE', 3600, 'clockEstimateAhead', 'lifetimeOutOfRangeSummary'],
+    ['S3_REQUEST_TIME_REJECTED', 91, 'clockEstimateAhead', 'storageTimeRejected'],
+  ] as const)('shows a localized clock estimate for %s (%s seconds)', (code, estimate, key, summaryKey) => {
+    const result: BackupTargetValidationResult = {
+      key: 'host:agent:52', status: 'failed', code, message: 'Original server prose', task_id: 'validation-task-id',
+      details: { stage: 'managed_storage_credentials', execution_node_name: 'execution-proxy', clock_offset_estimate_seconds: estimate },
+    }
+    for (const [locale, catalog] of [['en', en], ['zh-hans', zh], ['es', es]] as const) {
+      const t = createI18n({ legacy: false, locale, messages: { [locale]: catalog } }).global.t
+      const copy = catalog.protection.backupsPage.targetValidationManaged
+      const input = { result, sourceName: 'source-1', t }
+      const expected = copy[key].replace('{node}', 'execution-proxy').replace('{seconds}', String(Math.abs(estimate)))
+      expect(backupTargetValidationFailureSummary(input)).toBe(expected)
+      const details = backupTargetValidationFailureDetails(input)
+      expect(details.summary).toBe(copy[summaryKey])
+      expect(details.issue).toBe(expected)
+      expect(details.resolutions?.[1]).toContain(copy.retry)
+      expect(details.errorCode).toBeUndefined()
+      expect([details.title, details.summary, details.issue, ...details.resolutions!].join(' '))
+        .not.toMatch(/120|Original server prose|source-1/)
+      expect(details.rawDetail).toMatchObject({ clock_offset_estimate_seconds: estimate, error_code: code })
+    }
+  })
+
+  it('does not mix English into a Chinese drawer when its installed catalog predates the clock estimate', () => {
+    const managed = { ...zh.protection.backupsPage.targetValidationManaged }
+    const staleKeys = managed as Partial<typeof managed>
+    delete staleKeys.clockEstimateBehind
+    const stale = { ...zh, protection: { ...zh.protection, backupsPage: {
+      ...zh.protection.backupsPage, targetValidationManaged: staleKeys,
+    } } }
+    const composer = createI18n({ legacy: false, locale: 'zh-hans', fallbackLocale: 'en', messages: { en, 'zh-hans': stale } }).global
+    const input = {
+      result: {
+        key: 'host:agent:52', status: 'failed' as const, code: 'REPOSITORY_CREDENTIAL_LIFETIME_OUT_OF_RANGE',
+        message: 'hfl-agent3 appears to be about 91 seconds behind the control plane.',
+        details: { stage: 'managed_storage_credentials', execution_node_name: 'hfl-agent3', clock_offset_estimate_seconds: -91 },
+      },
+      sourceName: 'source-1', t: composer.t, hasTranslation: (key: string) => composer.te(key, composer.locale.value),
+    }
+    expect(backupTargetValidationFailureSummary(input))
+      .toBe(zh.protection.backupsPage.targetValidationManaged.lifetimeOutOfRange.replace('{node}', 'hfl-agent3'))
+    expect(backupTargetValidationFailureDetails(input).issue)
+      .toBe(zh.protection.backupsPage.targetValidationManaged.lifetimeOutOfRangeIssue)
+    composer.setLocaleMessage('zh-hans', zh)
+    expect(backupTargetValidationFailureDetails(input).issue)
+      .toBe(zh.protection.backupsPage.targetValidationManaged.clockEstimateBehind.replace('{node}', 'hfl-agent3').replace('{seconds}', '91'))
+  })
+
+  it('ignores an out-of-bounds estimate and does not present it on unrelated failures', () => {
+    const t = createI18n({ legacy: false, locale: 'en', messages: { en } }).global.t
+    const result: BackupTargetValidationResult = {
+      key: 'host:agent:52', status: 'failed', code: 'REPOSITORY_CREDENTIAL_LIFETIME_OUT_OF_RANGE', message: '',
+      details: { stage: 'managed_storage_credentials', execution_node_name: 'hfl-agent3', clock_offset_estimate_seconds: 100000 },
+    }
+    const input = { result, sourceName: 'source-1', t }
+    expect(backupTargetValidationFailureSummary(input)).toBe('Validation could not continue. Check the system time on hfl-agent3.')
+    const unauthorized = { ...result, code: 'REPOSITORY_CREDENTIAL_AUTHORIZATION_FAILED',
+      details: { ...result.details, clock_offset_estimate_seconds: -91 } }
+    expect(backupTargetValidationFailureSummary({ ...input, result: unauthorized }))
+      .toBe(en.protection.backupsPage.targetValidationManaged.notAuthorized)
+  })
+
+  it('shows the managed validation task and ignores stale NAS suggestions in both languages', () => {
+    const result: BackupTargetValidationResult = {
+      key: 'host:agent:52', status: 'failed', code: 'MANAGED_STORAGE_CREDENTIAL_VALIDATION_FAILED',
+      message: 'Managed storage credential validation failed. The cause could not be confirmed.',
+      task_id: 'validation-task-id', details: { stage: 'managed_storage_credentials' },
+      error_details: {
+        version: 1, severity: 'error', outcome: 'failed', task_uuid: 'validation-task-id',
+        summary: 'Repository operation failed.', reasons: [],
+        error_code: 'AGENT.TASK_FAILED',
+        suggestions: [{ code: 'review_mount', detail: 'Check the NAS address and retry.' }],
+      },
+    }
+    for (const [locale, pack] of [['en', en], ['zh-hans', zh]] as const) {
+      const translate = createI18n({ legacy: false, locale, messages: { [locale]: pack } }).global.t
+      const details = backupTargetValidationFailureDetails({ result, sourceName: 'source-1', t: translate })
+      expect(details.errorCode).toBe(result.code)
+      expect(details.reasons?.[0]).toContain('validation-task-id')
+      expect(details.taskUuid).toBeUndefined()
+      expect(JSON.stringify(details)).not.toContain('NAS')
+      expect(details.summary).toBe(pack.protection.backupsPage.targetValidationManaged.unknown)
+    }
   })
 
   it('explains a missing Proxy Repository Server address and how to configure it', () => {

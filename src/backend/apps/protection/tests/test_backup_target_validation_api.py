@@ -567,6 +567,37 @@ class BackupTargetValidationApiTests(TransactionTestCase):
                 self.assertNotIn("clock_offset_seconds", row["details"])
                 self.assertNotIn("test-secret-key", json.dumps(row))
 
+    @mock.patch("apps.protection.services.backup_target_validation._managed_validation_authority")
+    @mock.patch("apps.protection.services.backup_target_validation._execute_agent_task")
+    def test_managed_s3_legacy_failure_and_storage_time_rejection_are_distinct(self, execute, authority):
+        authority.return_value = {"repository_authority": object()}
+        for result, message, code in (
+            ({}, "temporary storage credential refresh failed before the safety deadline",
+             "MANAGED_STORAGE_CREDENTIAL_VALIDATION_FAILED"),
+            ({"error_code": "REPOSITORY_CREDENTIAL_INVALID"}, "invalid response",
+             "MANAGED_STORAGE_CREDENTIAL_VALIDATION_FAILED"),
+            ({"error_code": "REPOSITORY_CREDENTIAL_LIFETIME_OUT_OF_RANGE", "clock_offset_estimate_seconds": -91},
+             "lifetime out of range", "REPOSITORY_CREDENTIAL_LIFETIME_OUT_OF_RANGE"),
+            ({"error_code": "S3_REQUEST_TIME_REJECTED", "clock_offset_estimate_seconds": 91},
+             "denied by storage", "S3_REQUEST_TIME_REJECTED"),
+            ({"error_code": "REPOSITORY_OWNERSHIP_INVALID"}, "RequestTimeTooSkewed", "S3_REQUEST_TIME_REJECTED"),
+            ({"error_code": "REPOSITORY_CREDENTIAL_AUTHORIZATION_FAILED"}, "denied by controller",
+             "REPOSITORY_CREDENTIAL_AUTHORIZATION_FAILED"),
+        ):
+            with self.subTest(code=code, message=message):
+                execute.return_value = _AgentOutcome(
+                    ok=False, status="failed", message=message, result=result, task_id="validation-task-id",
+                    error_details={"suggestions": [{"detail": "Check NAS share permissions."}]},
+                )
+                row = validate_backup_targets(organization_id=self.org.id, sources=[self._source()])["results"][0]
+                self.assertEqual(row["code"], code)
+                self.assertEqual(row["task_id"], "validation-task-id")
+                self.assertEqual(row["details"]["execution_node_name"], self.agent.name)
+                self.assertEqual(row["details"].get("clock_offset_estimate_seconds"),
+                                 result.get("clock_offset_estimate_seconds"))
+                self.assertNotIn("clock_limit_seconds", row["details"])
+                self.assertNotIn("NAS", str(row))
+
     @mock.patch("apps.protection.services.backup_target_validation._execute_agent_task")
     def test_s3_non_clock_failure_keeps_existing_connection_error(self, execute):
         execute.return_value = _AgentOutcome(

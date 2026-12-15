@@ -36,6 +36,7 @@ export type BackupTargetValidationResult = {
     dependency?: string
     helper?: string
     execution_node_name?: string
+    clock_offset_estimate_seconds?: number
     clock_offset_seconds?: number
     clock_limit_seconds?: number
     execution_node_address?: string

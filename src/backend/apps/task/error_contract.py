@@ -7,6 +7,12 @@ from __future__ import annotations
 
 import re
 
+from .managed_storage_validation import (
+    is_managed_backup_validation_task,
+    managed_storage_failure,
+    managed_storage_ownership_failure,
+)
+
 _SECRET = r"authorization|cookie|password|passwd|secret|token|api[_-]?key|access[_-]?key|oauth[_-]?code|captcha|ciphertext"
 _KEY = re.compile(_SECRET, re.I)
 _ASSIGNMENT = re.compile(
@@ -357,8 +363,9 @@ def node_task_error_contract(task, *, timed_out=False):
         return None
     result = _record(getattr(task, "result", None))
     kind = str(getattr(task, "kind", "") or "").lower()
+    managed_validation = is_managed_backup_validation_task(task)
     repository_type = str(result.get("repository_type") or "").strip().lower()
-    is_s3_repository = repository_type == "s3"
+    is_s3_repository = repository_type == "s3" or managed_validation
     ownership_invalid = (
         result.get("error_code") == "REPOSITORY_OWNERSHIP_INVALID"
         and is_s3_repository
@@ -372,6 +379,27 @@ def node_task_error_contract(task, *, timed_out=False):
         return None
 
     raw_error = str(getattr(task, "last_error", "") or "").strip()
+    if managed_validation and (
+        not managed_storage_ownership_failure(result, raw_error) or timed_out or status != "failed"
+    ):
+        node_name = str(getattr(getattr(task, "node", None), "name", "") or "")
+        outcome = "timeout" if timed_out else status
+        code, summary, guidance, details = managed_storage_failure(
+            result, node_name=node_name, status=outcome, message=raw_error,
+        )
+        return sanitize_task_detail({
+            "version": 1,
+            "severity": "warning" if outcome in {"canceled", "cancelled", "success"} else "error",
+            "outcome": "cancelled" if outcome == "canceled" else "warning" if outcome == "success" else outcome,
+            "summary": summary,
+            "error_code": code,
+            "reasons": [{"code": code, "detail": summary}],
+            "suggestions": [{"code": code, "detail": guidance}],
+            "task_uuid": str(task.id),
+            "correlation_id": str(getattr(task, "correlation_id", "") or task.id),
+            "failed_step": "S3 repository validation",
+            "technical_detail": details,
+        })
     credential_authorization_failed = (
         status == "failed"
         and not timed_out
@@ -443,6 +471,14 @@ def node_task_error_contract(task, *, timed_out=False):
         result.get("suggestions") or result.get("resolutions"),
         "review_repository_ownership" if ownership_invalid else "review_mount",
     )
+    if managed_validation and ownership_invalid:
+        suggestions = [{
+            "code": "review_repository_ownership",
+            "detail": (
+                "Ask an administrator to check the managed S3 bucket and prefix and review options for "
+                "recovering the original repository metadata. Do not create a marker or overwrite data."
+            ),
+        }]
     if credential_authorization_failed:
         # Existing Agents return this bounded diagnostic without a structured
         # code. Do not ask users to change NAS shares or assume every 403 is
