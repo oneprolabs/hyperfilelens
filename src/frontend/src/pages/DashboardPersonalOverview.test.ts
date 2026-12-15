@@ -141,9 +141,11 @@ describe.runIf(__HFL_EXTENSIONS_FRONTEND__)('Personal Overview', () => {
     const storage = wrapper.get('.ribbon-card--emerald .ribbon-card__stats')
     expect(storage.text()).toContain('Remaining50 GB')
     expect(storage.text()).toContain('Limit50 GB')
-    const [backup, gateway] = wrapper.findAll('.cockpit-quota .quota-item__limit')
-    expect(backup!.text()).toBe('/ 50 GB')
-    expect(gateway!.text()).toBe('/ 100 MiB')
+    const meters = wrapper.findAll('.cockpit-quota .quota-item')
+    const backup = meters.find(item => item.get('.quota-item__label').text() === 'Backup Storage')
+    const gateway = meters.find(item => item.get('.quota-item__label').text() === 'Public Gateway Capacity')
+    expect(backup?.get('.quota-item__limit').text()).toBe('/ 50 GB')
+    expect(gateway?.get('.quota-item__limit').text()).toBe('/ 100 MiB')
   })
 
   it('shows the full monthly AI Token usage and limit', async () => {
@@ -152,8 +154,9 @@ describe.runIf(__HFL_EXTENSIONS_FRONTEND__)('Personal Overview', () => {
     Object.assign(tokens, { used: 322_443, known_used: 322_443, limit: 2_000_000, period: 'monthly' })
     mocks.api.mockImplementation(async path => path.includes('/my-usage/') ? data : otherEndpoint(path))
     const wrapper = await render()
-    const meter = wrapper.findAll('.cockpit-quota .quota-item')[2]!
-    expect(meter.get('.quota-item__nums').text()).toContain('322,443 / 2,000,000')
+    const meter = wrapper.findAll('.cockpit-quota .quota-item')
+      .find(item => item.get('.quota-item__label').text() === en.licenseQuota.monthlyAiTokens)
+    expect(meter?.get('.quota-item__nums').text()).toContain('322,443 / 2,000,000')
   })
 
   it('preserves small physical usage instead of rounding it to 0.0 GB', async () => {
