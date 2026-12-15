@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import queue
 import threading
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from unittest.mock import patch
 
 from django.db import close_old_connections, connection
@@ -14,6 +15,7 @@ from apps.protection.models import (
     BackupConfig,
     BackupConfigDirectory,
     BackupSourceSnapshot,
+    BackupSourceSnapshotDirectory,
 )
 from apps.protection.services.backup_task import start_backup_tasks
 from apps.protection.services.backup_config_reset import create_reset_tasks_for_sources
@@ -25,6 +27,7 @@ from apps.storage.services.internal.repository_location import (
     reserve_repository_location,
 )
 from apps.task.models import Task, TaskResource
+from apps.task.services.interface import cancel_task, finalize_task_cancellation, retry_task
 from common.errors import AppError
 
 
@@ -89,6 +92,59 @@ class BackupTaskConcurrencyTests(TransactionTestCase):
             ref_id=self.agent.id,
             step=3,
         )
+
+    def test_retry_waits_for_cancellation_and_requeues_its_directories(self):
+        with patch("apps.protection.services.backup_task._queue_backup_execution"):
+            result = start_backup_tasks(
+                organization_id=self.org.id,
+                source_ids=[f"agent:{self.agent.id}"],
+                trigger_type="manual",
+                idempotency_key="cancel-retry-race",
+            )
+        self.assertEqual(result["results"][0]["status"], "created", result)
+        task = Task.objects.get(organization_id=self.org.id, task_type=Task.Type.BACKUP)
+        snapshot = BackupSourceSnapshot.objects.get(task_id=task.id)
+        cancellation_ready = threading.Event()
+        release_cancellation = threading.Event()
+        retry_started = threading.Event()
+
+        def pause_cancellation(**kwargs):
+            cancelled = finalize_task_cancellation(**kwargs)
+            cancellation_ready.set()
+            if not release_cancellation.wait(timeout=10):
+                raise TimeoutError("Cancellation test did not release the transaction")
+            return cancelled
+
+        def run_operation(operation, started=None):
+            close_old_connections()
+            try:
+                if started is not None:
+                    started.set()
+                return operation(task_uuid=task.task_uuid, organization_id=self.org.id)
+            finally:
+                connection.close()
+
+        with (
+            patch("apps.task.services.interface.finalize_task_cancellation", side_effect=pause_cancellation),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            cancellation = executor.submit(run_operation, cancel_task)
+            try:
+                self.assertTrue(cancellation_ready.wait(timeout=5))
+                retry = executor.submit(run_operation, retry_task, retry_started)
+                self.assertTrue(retry_started.wait(timeout=5))
+                with self.assertRaises(FutureTimeout):
+                    retry.result(timeout=0.2)
+            finally:
+                release_cancellation.set()
+            self.assertEqual(cancellation.result(timeout=5).status, Task.Status.CANCELLED)
+            self.assertEqual(retry.result(timeout=5).status, Task.Status.PENDING)
+
+        snapshot.refresh_from_db()
+        directory = snapshot.directories.get()
+        self.assertEqual(snapshot.status, BackupSourceSnapshot.Status.CREATING)
+        self.assertEqual(directory.status, BackupSourceSnapshotDirectory.Status.PENDING)
+        self.assertEqual(directory.retry_count, 1)
 
     def test_direct_nas_initialization_runs_outside_quota_transaction(self):
         direct_agent = Node.objects.create(

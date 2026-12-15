@@ -219,7 +219,7 @@ func TestLateCancelPreservesSucceededResultAwaitingAck(t *testing.T) {
 	}
 }
 
-func TestRunningTaskCancelPersistsCancelledState(t *testing.T) {
+func TestBackupCancellationDoesNotPublishProvisionalResult(t *testing.T) {
 	ctx := t.Context()
 	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "agent.db"))
 	if err != nil {
@@ -242,8 +242,16 @@ func TestRunningTaskCancelPersistsCancelledState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if task.Status != model.TaskStatusCancelled || task.Error != "canceled" {
-		t.Fatalf("task = %#v, want cancelled", task)
+	if task.Status != model.TaskStatusRunning || task.Result["executor_cancel_requested"] != true {
+		t.Fatalf("task = %#v, want running with cancellation requested", task)
+	}
+	sink := &captureSender{}
+	handler.SetTaskResultAckEnabled(true)
+	if err := handler.FlushUnreportedResults(ctx, sink); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.frames) != 0 {
+		t.Fatalf("unexpected provisional result: %v", sink.frames)
 	}
 }
 

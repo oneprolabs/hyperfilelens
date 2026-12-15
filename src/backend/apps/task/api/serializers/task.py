@@ -6,7 +6,7 @@ from decimal import Decimal
 from django.core.exceptions import ObjectDoesNotExist
 from rest_framework import serializers
 
-from apps.task.constants import RESTORE_TASK_TYPES
+from apps.task.constants import CLEANUP_TASKS_WITHOUT_CANCELLATION, RESTORE_TASK_TYPES
 from apps.task.error_contract import backup_source_failure_projection, sanitize_task_detail, task_error_contract
 from apps.task.models import Task, TaskDependency, TaskEvent, TaskResource, TaskStep
 from apps.task.services.interface import create_task
@@ -281,7 +281,7 @@ class TaskSerializer(serializers.ModelSerializer):
             else (
                 obj.status in {Task.Status.PENDING, Task.Status.RUNNING}
                 and obj.task_type
-                not in {
+                not in CLEANUP_TASKS_WITHOUT_CANCELLATION | {
                     Task.Type.NODE_LIFECYCLE,
                     Task.Type.REPOSITORY_OPERATION,
                 }
@@ -293,6 +293,8 @@ class TaskSerializer(serializers.ModelSerializer):
                 not in {
                     Task.Type.NODE_LIFECYCLE,
                     Task.Type.REPOSITORY_OPERATION,
+                    Task.Type.SNAPSHOT_DELETE,
+                    Task.Type.BACKUP_CONFIG_RESET,
                 }
                 and not source_unregister_not_started
                 and not backup_config_discarded

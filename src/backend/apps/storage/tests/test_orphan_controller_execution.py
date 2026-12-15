@@ -20,6 +20,7 @@ from django.db.models import QuerySet
 from django.test import TransactionTestCase, SimpleTestCase
 from django.utils import timezone
 
+from apps.node.models import Node, NodeTask
 from apps.storage.repositories.models import (
     OrphanSnapshotDeleteAttempt, Repository, RepositoryOrphanSnapshot, RepositoryTask,
 )
@@ -31,7 +32,7 @@ from apps.storage.services.internal.orphan_delete_execution import (
 )
 from apps.storage.services.internal.kopia_cli import KopiaCliError
 from apps.storage.services.internal.orphan_reconciliation_errors import OrphanReconciliationError
-from apps.storage.services.internal.orphan_snapshot_fence import assert_no_orphan_cleanup
+from apps.storage.services.internal.orphan_snapshot_fence import assert_no_orphan_cleanup, backup_blocker
 from apps.storage.services.internal.orphan_snapshots import _finish, _record, run_orphan_reconciliation
 from apps.storage.services.internal.repository_operations import (
     create_repository_operation_task, discover_repository_execution_targets,
@@ -67,6 +68,30 @@ class ControllerRecoveryTests(TransactionTestCase):
         )
         Task.objects.filter(pk=self.rt.task_id).update(status=Task.Status.RUNNING)
         self.rt.task.refresh_from_db()
+
+    def test_snapshot_create_requires_executor_exit_before_orphan_cleanup(self):
+        parent = Task.objects.create(
+            organization_id=self.org.id, task_type=Task.Type.BACKUP,
+            status=Task.Status.FAILED, display_name="Snapshot backup",
+            request_payload={"repository_id": self.repository.id},
+        )
+        node = Node.objects.create(organization=self.org, name="snapshot-agent", role="agent")
+        child = NodeTask.objects.create(
+            organization=self.org, node=node, kind="backup.snapshot.create",
+            correlation_type="protection.backup", correlation_id=str(parent.task_uuid),
+            status=NodeTask.Status.RUNNING, delivery_attempt_count=1,
+            watchdog_deadline_at=timezone.now(),
+        )
+        self.assertTrue(backup_blocker(self.repository))
+        children = NodeTask.objects.filter(pk=child.pk)
+        children.update(status=NodeTask.Status.TIMEOUT, result={"delivery_timeout_sealed": True})
+        self.assertTrue(backup_blocker(self.repository))
+        children.update(status=NodeTask.Status.FAILED, result={})
+        self.assertTrue(backup_blocker(self.repository))
+        children.update(result={"executor_finished": True, "completion_source": "agent_host_reboot"})
+        self.assertFalse(backup_blocker(self.repository))
+        children.update(status=NodeTask.Status.CANCELED, result={}, delivery_attempt_count=0)
+        self.assertFalse(backup_blocker(self.repository))
 
     def stopped_attempt(self, *, locked=False):
         attempt = OrphanSnapshotDeleteAttempt.objects.create(

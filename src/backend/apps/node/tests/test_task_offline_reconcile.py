@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from apps.node import conf as node_conf
 from apps.iam.models import Organization
-from apps.node.models import Node
+from apps.node.models import Node, NodeTask
 from apps.node.models.base import NodeRole
 from apps.node.services.internal.task_offline_reconcile import (
     is_node_offline_stale,
@@ -18,6 +18,7 @@ from apps.node.services.internal.task_offline_reconcile import (
     task_execution_state,
 )
 from apps.restore.models import RestoreRecord
+from apps.protection.conf import BACKUP_STALL_CANCEL_KEY
 from apps.task.models import Task
 
 
@@ -51,6 +52,25 @@ class TaskExecutionStateTests(TestCase):
                 "source_ref_id": self.node.id,
             },
         )
+
+    @patch("apps.node.services.internal.task_offline_reconcile.is_node_offline_stale", return_value=True)
+    @patch("apps.node.services.internal.task_offline_reconcile.redis_store.offline_task_finalization_ready", return_value=True)
+    def test_stalled_backup_does_not_consume_offline_batch(self, _ready, _stale):
+        stalled = NodeTask.objects.create(
+            organization=self.org, node=self.node, kind="backup.run", status=NodeTask.Status.RUNNING,
+            correlation_type="protection.backup", correlation_id=str(self.task.task_uuid),
+            payload={BACKUP_STALL_CANCEL_KEY: True}, watchdog_deadline_at=timezone.now(),
+        )
+        other = NodeTask.objects.create(
+            organization=self.org, node=self.node, kind="path.info", status=NodeTask.Status.RUNNING,
+            watchdog_deadline_at=timezone.now(),
+        )
+
+        self.assertEqual(reconcile_offline_stale_node_tasks(limit=1)["node_tasks_failed"], 1)
+        stalled.refresh_from_db()
+        other.refresh_from_db()
+        self.assertEqual(stalled.status, NodeTask.Status.RUNNING)
+        self.assertEqual(other.status, NodeTask.Status.FAILED)
 
     @patch(
         "apps.node.services.internal.task_offline_reconcile.redis_store.offline_task_finalization_ready",

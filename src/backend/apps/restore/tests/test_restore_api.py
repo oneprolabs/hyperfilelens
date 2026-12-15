@@ -3484,10 +3484,11 @@ class RestoreApiTests(TestCase):
         node_task.status = NodeTask.Status.FAILED
         node_task.last_error = "open repository: repository is not connected"
         node_task.result = {"stderr": node_task.last_error}
+        node_task.delivery_attempt_count = 1
         task = Task.objects.get(id=record.task_id)
         task.progress = 37
         task.save(update_fields=["progress", "updated_at"])
-        node_task.save(update_fields=["status", "last_error", "result", "updated_at"])
+        node_task.save(update_fields=["status", "last_error", "result", "delivery_attempt_count", "updated_at"])
 
         task.refresh_from_db()
         item = record.items.get()
@@ -3495,13 +3496,19 @@ class RestoreApiTests(TestCase):
         self.assertEqual(task.status, Task.Status.FAILED)
         self.assertEqual(task.task_type, Task.Type.RESTORE)
         self.assertEqual(float(task.progress), 37)
-        self.assertFalse(
-            SnapshotUsageLease.objects.filter(
-                snapshot_id=self.snapshot.id,
-                consumer_type=SnapshotUsageLease.ConsumerType.RESTORE,
-                consumer_id=str(record.id),
-            ).exists()
+        lease = SnapshotUsageLease.objects.filter(
+            snapshot_id=self.snapshot.id,
+            consumer_type=SnapshotUsageLease.ConsumerType.RESTORE,
+            consumer_id=str(record.id),
         )
+        self.assertTrue(lease.exists())
+        reconcile_snapshot_usage_leases()
+        self.assertTrue(lease.exists())
+        NodeTask.objects.filter(pk=node_task.pk).update(result={
+            "executor_finished": True, "completion_source": "agent_executor",
+        })
+        reconcile_snapshot_usage_leases()
+        self.assertFalse(lease.exists())
         self.assertIn("repository is not connected", task.error_message)
         self.assertEqual(task.steps.get(step_name="restore").status, "failed")
         self.assertEqual(task.steps.get(step_name="finalize").status, "failed")
@@ -4134,12 +4141,11 @@ class RestoreApiTests(TestCase):
         node_task.status = NodeTask.Status.PENDING
         node_task.save(update_fields=["status", "updated_at"])
 
-        response = self.client.post(
-            f"/api/v1/restore/tasks/{record.task_uuid}/cancel/",
-            {},
-            format="json",
-            **self._headers(),
-        )
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                f"/api/v1/restore/tasks/{record.task_uuid}/cancel/",
+                {}, format="json", **self._headers(),
+            )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
         task.refresh_from_db()
@@ -4180,7 +4186,11 @@ class RestoreApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
-        cancel_agent_task.assert_called()
+        cancel_agent_task.assert_not_called()
+        restore_service.reconcile_restore_cancellations(limit=10)
+        restore_service.reconcile_restore_cancellations(limit=10)
+        self.assertEqual(cancel_agent_task.call_count, 2)
+        cancel_agent_task.assert_called_with(task_id=node_task.id, reason="Stopped from console")
         reconcile_snapshot_usage_leases()
         self.assertTrue(
             SnapshotUsageLease.objects.filter(
@@ -4309,17 +4319,22 @@ class RestoreApiTests(TestCase):
             ).exists()
         )
 
-        node_task.status = NodeTask.Status.CANCELED
-        node_task.save(update_fields=["status", "updated_at"])
-        reconcile_snapshot_usage_leases()
-
-        self.assertFalse(
-            SnapshotUsageLease.objects.filter(
-                snapshot_id=self.snapshot.id,
-                consumer_type=SnapshotUsageLease.ConsumerType.RESTORE,
-                consumer_id=str(record_id),
-            ).exists()
+        NodeTask.objects.filter(pk=node_task.pk).update(
+            status=NodeTask.Status.TIMEOUT, delivery_attempt_count=1,
+            result={"delivery_timeout_sealed": True},
         )
+        lease = SnapshotUsageLease.objects.filter(
+            snapshot_id=self.snapshot.id,
+            consumer_type=SnapshotUsageLease.ConsumerType.RESTORE,
+            consumer_id=str(record_id),
+        )
+        reconcile_snapshot_usage_leases()
+        self.assertTrue(lease.exists())
+        NodeTask.objects.filter(pk=node_task.pk).update(result={
+            "executor_finished": True, "completion_source": "agent_host_reboot",
+        })
+        reconcile_snapshot_usage_leases()
+        self.assertFalse(lease.exists())
 
     def test_cancel_restore_preserves_already_failed_item(self):
         from apps.task.services.interface import create_task
@@ -4419,10 +4434,11 @@ class RestoreApiTests(TestCase):
 
         response = self.client.post(
             f"/api/v1/restore/tasks/{record.task_uuid}/cancel/",
-            {},
-            format="json",
-            **self._headers(),
+            {}, format="json", **self._headers(),
         )
+        self.assertEqual(server_task.status, NodeTask.Status.PENDING)
+        with patch("apps.node.services.internal.task._send_cancel_command"):
+            restore_service.reconcile_restore_cancellations(limit=10)
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
         task.refresh_from_db()

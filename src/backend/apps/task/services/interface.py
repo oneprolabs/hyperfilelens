@@ -9,7 +9,7 @@ from django.db import transaction
 from django.db.models import Max
 from django.utils import timezone
 
-from apps.task.constants import RESTORE_TASK_TYPES
+from apps.task.constants import CLEANUP_TASKS_WITHOUT_CANCELLATION, RESTORE_TASK_TYPES
 from apps.task.models import Task, TaskDependency, TaskEvent, TaskResource, TaskStep
 from apps.task.trigger import task_trigger_source
 from apps.task.signals import (
@@ -385,10 +385,24 @@ def cancel_task(
         raise ValidationError(
             "Storage validation is controlled by the backup configuration workflow."
         )
+    if task.task_type in CLEANUP_TASKS_WITHOUT_CANCELLATION:
+        raise ValidationError("Snapshot deletion and backup configuration reset cannot be cancelled.")
     if task.task_type == Task.Type.NODE_LIFECYCLE:
         raise ValidationError(
             "Node lifecycle tasks are controlled by the authoritative Agent task."
         )
+
+    if task.task_type == Task.Type.BACKUP:
+        from apps.protection.models import BackupSourceSnapshot
+        from apps.protection.services.backup_orchestrator import finalize_backup_cancellation
+
+        snapshot = BackupSourceSnapshot.objects.select_for_update().filter(
+            organization_id=organization_id, task_id=task.pk,
+        ).first()
+        if snapshot is not None:
+            if not task.result_payload:
+                task.result_payload = _build_cancellation_result_payload(task)
+            finalize_backup_cancellation(task=task, source_snapshot=snapshot, reason=reason)
 
     return finalize_task_cancellation(task=task, reason=reason)
 
@@ -457,7 +471,8 @@ def finalize_task_cancellation(*, task: Task, reason: str = "") -> Task:
 
 @transaction.atomic
 def retry_task(
-    *, task_uuid: UUID | str, organization_id: int, reason: str = ""
+    *, task_uuid: UUID | str, organization_id: int, reason: str = "",
+    backup_config_dir_id: int | None = None,
 ) -> Task:
     task = (
         Task.objects.select_for_update()
@@ -483,6 +498,21 @@ def retry_task(
         raise ValidationError(
             "Only failed, timeout, or cancelled tasks can be retried."
         )
+
+    if task.task_type == Task.Type.BACKUP:
+        from apps.protection.services.backup_orchestrator import (
+            assert_backup_retry_quota,
+            finalize_backup_cancellation,
+            reset_backup_directories_for_retry,
+        )
+
+        snapshot = assert_backup_retry_quota(task=task)
+        if snapshot is not None:
+            if task.status == Task.Status.CANCELLED and snapshot.status == snapshot.Status.CREATING:
+                finalize_backup_cancellation(task=task, source_snapshot=snapshot)
+            reset_backup_directories_for_retry(
+                snapshot=snapshot, backup_config_dir_id=backup_config_dir_id,
+            )
 
     first_step = task.steps.order_by("step_index", "id").first()
     task.status = Task.Status.PENDING

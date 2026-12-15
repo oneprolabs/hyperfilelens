@@ -1,22 +1,29 @@
 from __future__ import annotations
 
 import calendar
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.utils import timezone
 
 from apps.protection.models import BackupConfig, BackupPolicy, BackupSourceSnapshot
 from apps.protection.services.backup_task import start_backup_tasks
-from apps.protection.services.snapshot_delete import create_and_queue_snapshot_delete_task
+from apps.protection.services.snapshot_delete import (
+    SnapshotCreatingConflict,
+    create_and_queue_snapshot_delete_task,
+)
 from apps.protection.services.snapshot_usage import (
     SnapshotUsageConflict,
     protected_snapshot_ids,
     reconcile_snapshot_usage_leases,
 )
 from apps.task.models import Task
+from common.errors import AppError
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -243,6 +250,67 @@ def _policy_configs() -> list[tuple[BackupConfig, BackupPolicy]]:
     ]
 
 
+_SCHEDULE_BLOCK_REASONS = {
+    "SUBSCRIPTION.QUOTA_EXCEEDED": "A subscription quota has been reached.",
+    "BACKUP.REPOSITORY_QUOTA_EXCEEDED": "The backup repository is full.",
+    "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE": "Storage usage could not be verified.",
+    "SUBSCRIPTION.RECOVERY_ONLY": "The repository owner's subscription has expired.",
+}
+
+
+def _record_schedule_block(config: BackupConfig, code: str) -> None:
+    logger.info("Scheduled backup skipped: org=%s config=%s code=%s",
+                config.organization_id, config.id, code)
+    try:
+        _upsert_schedule_block_notice(config, code)
+    except DatabaseError:
+        logger.exception("Could not record scheduled backup notice: config=%s", config.id)
+
+
+@transaction.atomic
+def _upsert_schedule_block_notice(config: BackupConfig, code: str) -> None:
+    from apps.iam.models import Membership
+    from apps.iam.resource_access import get_resource_owner_id
+    from apps.notification.models import UserNotification
+
+    owner = get_resource_owner_id(
+        organization_id=config.organization_id, resource_type="backup_config", resource_id=config.id,
+    )
+    if owner is None or not Membership.objects.filter(
+        organization_id=config.organization_id, user_id=owner, is_active=True, user__is_active=True,
+    ).exists():
+        return
+    summary = _SCHEDULE_BLOCK_REASONS[code]
+    title = f"Scheduled backup skipped: {config.name}" if config.name else "Scheduled backup skipped"
+    target_url = f"/protection/backups/{config.id}"
+    notification, created = UserNotification.objects.select_for_update().get_or_create(
+        organization_id=config.organization_id, user_id=owner,
+        source_type="scheduled_backup", source_id=str(config.id), event_type="scheduled_backup.blocked",
+        defaults={
+            "title": title,
+            "summary": summary,
+            "severity": "warning",
+            "target_url": target_url,
+        },
+    )
+    if created:
+        return
+    recovered = BackupSourceSnapshot.objects.filter(
+        organization_id=config.organization_id, backup_config_id=config.id,
+        status=BackupSourceSnapshot.Status.AVAILABLE, finished_at__gt=notification.updated_at,
+    ).exists()
+    if notification.summary != summary or recovered:
+        notification.summary = summary
+        notification.read_at = None
+        notification.title = title
+        notification.target_url = target_url
+        notification.save(update_fields=["summary", "title", "target_url", "read_at", "updated_at"])
+    elif notification.title != title or notification.target_url != target_url:
+        notification.title = title
+        notification.target_url = target_url
+        notification.save(update_fields=["title", "target_url"])
+
+
 def schedule_due_backup_tasks(*, now=None) -> dict[str, int]:
     current = _aware_minute(now)
     scheduled = 0
@@ -253,18 +321,30 @@ def schedule_due_backup_tasks(*, now=None) -> dict[str, int]:
             skipped += 1
             continue
         fire_key = _schedule_fire_key(schedule, now=current)
-        result = start_backup_tasks(
-            organization_id=config.organization_id,
-            sources=[
-                {
-                    "source_type": config.source_type,
-                    "source_ref_id": config.source_ref_id,
-                }
-            ],
-            backup_config_ids=[config.id],
-            trigger_type=BackupSourceSnapshot.TriggerType.SCHEDULE,
-            idempotency_key=f"schedule:{policy.id}:{config.id}:{fire_key}",
-        )
+        try:
+            result = start_backup_tasks(
+                organization_id=config.organization_id,
+                sources=[
+                    {
+                        "source_type": config.source_type,
+                        "source_ref_id": config.source_ref_id,
+                    }
+                ],
+                backup_config_ids=[config.id],
+                trigger_type=BackupSourceSnapshot.TriggerType.SCHEDULE,
+                idempotency_key=f"schedule:{policy.id}:{config.id}:{fire_key}",
+            )
+        except AppError as exc:
+            if exc.code not in _SCHEDULE_BLOCK_REASONS:
+                raise
+            _record_schedule_block(config, exc.code)
+            skipped += 1
+            continue
+        for item in result.get("results", []):
+            code = item.get("error_code")
+            if code in _SCHEDULE_BLOCK_REASONS:
+                _record_schedule_block(config, code)
+                break
         scheduled += int(result.get("created_count") or 0)
         skipped += int(result.get("skipped_count") or 0)
     return {"scheduled": scheduled, "skipped": skipped}
@@ -450,7 +530,7 @@ def apply_retention_policies(*, now=None, limit: int = 100) -> dict[str, int]:
                         source_snapshot=snapshot,
                         trigger_type=Task.TriggerType.SYSTEM,
                     )
-            except SnapshotUsageConflict:
+            except (SnapshotCreatingConflict, SnapshotUsageConflict):
                 skipped += 1
                 continue
             if task.status in {Task.Status.PENDING, Task.Status.RUNNING}:
@@ -468,7 +548,7 @@ def apply_retention_policies(*, now=None, limit: int = 100) -> dict[str, int]:
                         source_snapshot=snapshot,
                         trigger_type=Task.TriggerType.SYSTEM,
                     )
-            except SnapshotUsageConflict:
+            except (SnapshotCreatingConflict, SnapshotUsageConflict):
                 skipped += 1
                 continue
             if task.status in {Task.Status.PENDING, Task.Status.RUNNING}:

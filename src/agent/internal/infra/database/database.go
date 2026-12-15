@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   result_reported INTEGER NOT NULL DEFAULT 0,
-  source TEXT NOT NULL DEFAULT 'websocket'
+  source TEXT NOT NULL DEFAULT 'websocket',
+  execution_boot_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_result_reported ON tasks(result_reported);
@@ -81,9 +82,10 @@ func (d *DB) migrate(ctx context.Context) error {
 	if _, err := d.conn.ExecContext(ctx, schemaSQL); err != nil {
 		return err
 	}
-	_, err := d.conn.ExecContext(ctx, migrateSourceColumnSQL)
-	if err != nil && !isDuplicateColumn(err) {
-		return err
+	for _, migration := range []string{migrateSourceColumnSQL, `ALTER TABLE tasks ADD COLUMN execution_boot_id TEXT NOT NULL DEFAULT '';`} {
+		if _, err := d.conn.ExecContext(ctx, migration); err != nil && !isDuplicateColumn(err) {
+			return err
+		}
 	}
 	return nil
 }

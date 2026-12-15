@@ -537,7 +537,7 @@ def _finalize_record_if_done(*, record: RestoreRecord, product_task: Task) -> No
     ):
         return
     normalize_restore_task_type(record=record, task=product_task)
-    from apps.restore.services.interface import stop_restore_repository_servers
+    from apps.restore.services.interface import pending_restore_repository_stop_payload, stop_restore_repository_servers
     from apps.restore.services.direct_nas_mounts import release_for_record
 
     release_for_record(record=record)
@@ -547,6 +547,7 @@ def _finalize_record_if_done(*, record: RestoreRecord, product_task: Task) -> No
         "restore_record_id": record.id,
         "item_count": len(statuses),
         **counts,
+        **pending_restore_repository_stop_payload(product_task),
     }
     if counts["failed_item_count"] or counts["cancelled_item_count"]:
         error_message = _record_error_message(record)

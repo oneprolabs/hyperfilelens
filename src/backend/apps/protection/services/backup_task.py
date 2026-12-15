@@ -170,6 +170,8 @@ def _should_raise_backup_admission_error(
 ) -> bool:
     if not _is_global_backup_admission_error(exc):
         return False
+    if exc.code == _QUOTA_EXCEEDED_ERROR_CODE and (exc.meta or {}).get("scope") == "personal_subscription":
+        return False
     if (
         isinstance(exc, AppError)
         and exc.code == _REPOSITORY_QUOTA_EXCEEDED_ERROR_CODE
@@ -181,10 +183,16 @@ def _should_raise_backup_admission_error(
 
 
 def _backup_admission_error_meta(exc: Exception) -> dict:
-    if not isinstance(exc, AppError) or exc.code != "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE":
+    if not isinstance(exc, AppError) or exc.code not in {
+        _QUOTA_EXCEEDED_ERROR_CODE, "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE", "SUBSCRIPTION.RECOVERY_ONLY",
+    }:
         return {}
     allowed = ("scope", "quota_type")
-    if (exc.meta or {}).get("scope") == "organization":
+    if exc.code == _QUOTA_EXCEEDED_ERROR_CODE and (exc.meta or {}).get("scope") == "personal_subscription":
+        allowed += ("user_id", "upgrade_available")
+    if exc.code == "SUBSCRIPTION.RECOVERY_ONLY" and (exc.meta or {}).get("scope") == "personal_subscription":
+        allowed += ("user_id",)
+    if exc.code == "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE" and (exc.meta or {}).get("scope") == "organization":
         allowed += ("blocking_repository_ids", "blocking_repositories_truncated")
     return {"error_meta": {key: exc.meta[key] for key in allowed if key in (exc.meta or {})}}
 
@@ -550,12 +558,12 @@ def find_active_backup_task(
         product_task_is_stopping,
     )
 
-    cancelled_tasks = Task.objects.filter(
+    terminal_tasks = Task.objects.filter(
         organization_id=organization_id,
         task_type=Task.Type.BACKUP,
-        status=Task.Status.CANCELLED,
+        status__in=(Task.Status.CANCELLED, Task.Status.FAILED),
     ).order_by("-created_at", "-id")
-    for task in cancelled_tasks:
+    for task in terminal_tasks:
         payload = task.request_payload if isinstance(task.request_payload, dict) else {}
         if (
             str(payload.get("source_type") or "") == source_type
@@ -723,6 +731,14 @@ def _run_backup_task_in_thread(
         close_old_connections()
 
 
+def assert_backup_storage_admission(*, organization, repository: Repository) -> None:
+    from apps.subscription.services.interface import enforce_license_quota, enforce_repository_user_quota
+
+    enforce_license_quota(organization, "max_storage_bytes", additional=0)
+    assert_repository_quota_available(repository)
+    enforce_repository_user_quota(repository)
+
+
 def start_backup_tasks(
     *,
     organization_id: int,
@@ -735,7 +751,6 @@ def start_backup_tasks(
 ) -> dict[str, Any]:
     check_deadline = time.monotonic() + min(15, max(1, protection_conf.PROTECTION_BACKUP_REPOSITORY_CHECK_TIMEOUT_SECONDS))
     from apps.iam.models import Organization
-    from apps.subscription.services.interface import enforce_license_quota
 
     # Manual, API and scheduled backups all enter here. Resolve the organization
     # once, but defer quota admission until the idempotency and active-task
@@ -895,11 +910,8 @@ def start_backup_tasks(
                             organization_id=organization_id,
                             id=repository.id,
                         )
-                        assert_repository_quota_available(locked_repository)
-                        enforce_license_quota(
-                            organization,
-                            "max_storage_bytes",
-                            additional=0,
+                        assert_backup_storage_admission(
+                            organization=organization, repository=locked_repository,
                         )
                     ensure_direct_nas_repository_for_backup(
                         organization_id=organization_id,
@@ -1029,19 +1041,13 @@ def start_backup_tasks(
                         # consuming task/snapshot write. Replays and active-task
                         # conflicts return their existing result without being
                         # mistaken for new consumption after a quota downgrade.
-                        enforce_license_quota(
-                            organization,
-                            "max_storage_bytes",
-                            additional=0,
-                        )
                         locked_repository = Repository.objects.select_for_update().get(
                             organization_id=organization_id,
                             id=locked_config.repository_id,
                         )
-                        from apps.subscription.services.interface import enforce_repository_user_quota
-
-                        enforce_repository_user_quota(locked_repository)
-                        assert_repository_quota_available(locked_repository)
+                        assert_backup_storage_admission(
+                            organization=organization, repository=locked_repository,
+                        )
                         lock_repositories_for_workload(
                             organization_id=organization_id,
                             repository_ids=[locked_config.repository_id],

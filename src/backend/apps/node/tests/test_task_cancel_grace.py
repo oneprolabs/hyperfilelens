@@ -16,6 +16,7 @@ from apps.node.services.internal.task import (
 )
 from apps.node.ws.uplink import _handle_task_result
 from apps.node.ws.wire import ParsedUplink, WireType
+from apps.protection.services.backup_orchestrator import _reconcile_failed_repository_server_stops
 
 
 class NodeTaskCancelGraceTests(TestCase):
@@ -39,6 +40,42 @@ class NodeTaskCancelGraceTests(TestCase):
             status=status,
             watchdog_deadline_at=timezone.now() + timezone.timedelta(hours=2),
         )
+
+    def test_backup_reboot_evidence_does_not_reopen_sealed_timeout(self):
+        task = self.create_task(status=NodeTask.Status.TIMEOUT)
+        NodeTask.objects.filter(pk=task.pk).update(result={"delivery_timeout_sealed": True})
+        completed = complete_task(
+            task_id=task.pk, node_id=self.node.pk, status="failed",
+            error="agent restarted before task completed",
+            result={"executor_finished": True, "completion_source": "agent_host_reboot"},
+        )
+        self.assertEqual(completed.status, NodeTask.Status.TIMEOUT)
+        self.assertTrue(completed.result["delivery_timeout_sealed"])
+        self.assertEqual(completed.result["completion_source"], "agent_host_reboot")
+
+    def test_restore_proxy_stop_exhaustion_is_idempotent_and_late_success_resolves_it(self):
+        attempts = [NodeTask.objects.create(
+            organization=self.org, node=self.node, kind="repository.server.stop",
+            correlation_type="restore.repository_server", correlation_id="restore-task-id",
+            status=NodeTask.Status.TIMEOUT, result={"delivery_timeout_sealed": True},
+            payload={"session_id": "restore-session", "cleanup_attempt": attempt},
+            watchdog_deadline_at=timezone.now(),
+        ) for attempt in (2, 3)]
+        earlier, exhausted = attempts
+        _reconcile_failed_repository_server_stops(limit=10)
+        exhausted.refresh_from_db()
+        self.assertEqual(exhausted.result["restore_proxy_cleanup_status"], "manual_action_required")
+        marked_at = exhausted.updated_at
+        _reconcile_failed_repository_server_stops(limit=10)
+        exhausted.refresh_from_db()
+        self.assertEqual(exhausted.updated_at, marked_at)
+
+        completed = complete_task(task_id=earlier.pk, node_id=self.node.pk, status="success")
+        self.assertEqual(completed.status, NodeTask.Status.SUCCESS)
+        _reconcile_failed_repository_server_stops(limit=10)
+        exhausted.refresh_from_db()
+        self.assertEqual(exhausted.result["restore_proxy_cleanup_status"], "stopped")
+        self.assertEqual(exhausted.status, NodeTask.Status.TIMEOUT)
 
     @patch("apps.node.services.internal.task._send_cancel_command")
     def test_running_cancel_records_stable_request_time(self, _send_cancel):

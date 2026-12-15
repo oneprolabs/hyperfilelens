@@ -28,6 +28,7 @@ from apps.node.services.internal.repository_server import (
     repository_server_public_error_message,
 )
 from apps.node.services.interface import cancel_agent_task, run_agent_task_async
+from apps.node import conf as node_conf
 from apps.node.models.base import NodeRole
 from apps.node.services.internal.agent_log import (
     log_agent_dispatch,
@@ -96,6 +97,7 @@ ACTIVE_RESTORE_TASK_STATUSES = (
     Task.Status.RUNNING,
 )
 INSIGHT_SAFE_CONTENT_POLICY = "regular_files_only_v1"
+_RESTORE_PENDING_CANCEL_KEY = "pending_restore_agent_cancel_ids"
 
 logger = logging.getLogger(__name__)
 
@@ -1674,15 +1676,15 @@ def _active_restore_task_for_source(
     )
     if active is not None:
         return active
-    cancelled = Task.objects.filter(
+    terminal = Task.objects.filter(
         organization_id=organization_id,
         task_type=Task.Type.RESTORE,
-        status=Task.Status.CANCELLED,
+        status__in=RESTORE_STOPPING_PARENT_STATUSES,
         resources__resource_type=TaskResource.Type.BACKUP_SOURCE,
         resources__resource_subtype=source_type,
         resources__resource_id=source_ref_id,
     ).exclude(id__in=insight_restore_task_ids).order_by("created_at", "id")
-    for task in cancelled:
+    for task in terminal:
         if restore_task_is_stopping(task=task):
             return task
     return None
@@ -2304,19 +2306,19 @@ def _dispatch_restore_items(
                 record.task_uuid,
             )
             return
+        from apps.restore.services.direct_nas_mounts import release_for_record
+
+        release_for_record(record=record)
+        stop_restore_repository_servers(task=task)
         complete_task(
             task_uuid=task.task_uuid,
             organization_id=organization_id,
             status=Task.Status.FAILED,
             progress=45,
-            result_payload={"restore_record_id": record.id},
+            result_payload={"restore_record_id": record.id, **pending_restore_repository_stop_payload(task)},
             error_code="RESTORE_DISPATCH_FAILED",
             error_message=error_message,
         )
-        from apps.restore.services.direct_nas_mounts import release_for_record
-
-        release_for_record(record=record)
-        stop_restore_repository_servers(task=task)
         raise
 
 
@@ -2336,6 +2338,15 @@ def _restore_repository_servers(task: Task) -> list[dict[str, Any]]:
         if isinstance(servers, list)
         else []
     )
+
+
+def pending_restore_repository_stop_payload(task: Task) -> dict[str, Any]:
+    pending = [
+        {key: state.get(key) for key in ("session_id", "repository_node_id", "node_task_id", "stop_pending")}
+        for state in _restore_repository_servers(task)
+        if state.get("stop_pending") is True
+    ]
+    return {"repository_servers": pending} if pending else {}
 
 
 def _repository_public_host(*, repository: Repository, node: Node) -> tuple[str, str]:
@@ -2558,6 +2569,7 @@ def _ensure_restore_repository_server_payload(
     return None
 
 
+@transaction.atomic
 def stop_restore_repository_servers(*, task: Task) -> None:
     servers = _restore_repository_servers(task)
     if not servers:
@@ -2567,6 +2579,7 @@ def stop_restore_repository_servers(*, task: Task) -> None:
         node_id = int(state.get("repository_node_id") or 0)
         if not session_id or not node_id:
             continue
+        start_id = str(state.get("node_task_id") or "")
         # A retrying projector must not schedule duplicate cleanup commands.
         # Agent delivery itself is registered with transaction.on_commit(), so
         # a surrounding restore-finalization rollback also rolls back this
@@ -2578,21 +2591,47 @@ def stop_restore_repository_servers(*, task: Task) -> None:
             correlation_id=str(task.task_uuid),
             payload__session_id=session_id,
         ).exists():
+            if state.pop("stop_pending", None):
+                _save_task_result_payload(task, {**_task_result_payload(task), "repository_servers": servers})
             continue
+        state["stop_pending"] = True
+        _save_task_result_payload(task, {**_task_result_payload(task), "repository_servers": servers})
         try:
-            run_agent_task_async(
-                organization_id=task.organization_id,
-                node_id=node_id,
-                kind="repository.server.stop",
-                payload={"session_id": session_id},
-                correlation_type="restore.repository_server",
-                correlation_id=str(task.task_uuid),
-            )
+            with transaction.atomic():
+                run_agent_task_async(
+                    organization_id=task.organization_id,
+                    node_id=node_id,
+                    kind="repository.server.stop",
+                    payload={
+                        "session_id": session_id,
+                        "repository_start_task_id": start_id,
+                        "cleanup_attempt": 1,
+                    },
+                    correlation_type="restore.repository_server",
+                    correlation_id=str(task.task_uuid),
+                )
         except Exception:
             logger.exception(
                 "failed to dispatch restore repository server cleanup task_uuid=%s",
                 task.task_uuid,
             )
+        else:
+            state.pop("stop_pending", None)
+            _save_task_result_payload(task, {**_task_result_payload(task), "repository_servers": servers})
+
+
+def reconcile_pending_restore_repository_stops(*, limit: int) -> None:
+    pending = Task.objects.filter(
+        task_type__in=RESTORE_TASK_TYPES,
+        status__in=RESTORE_STOPPING_PARENT_STATUSES + (Task.Status.SUCCESS,),
+        result_payload__repository_servers__contains=[{"stop_pending": True}],
+    )
+    ids = list(pending.order_by("updated_at", "pk").values_list("pk", flat=True)[:limit])
+    for task_id in ids:
+        with transaction.atomic():
+            task = pending.select_for_update(skip_locked=True).filter(pk=task_id).first()
+            if task is not None:
+                stop_restore_repository_servers(task=task)
 
 
 @transaction.atomic
@@ -2649,15 +2688,6 @@ def cancel_restore(
             }:
                 continue
             previous_status = item.status
-            if item.node_task_id:
-                try:
-                    cancel_agent_task(task_id=item.node_task_id, reason=message)
-                except Exception:
-                    logger.exception(
-                        "failed to dispatch restore item cancel node_task_id=%s task_uuid=%s",
-                        item.node_task_id,
-                        task.task_uuid,
-                    )
             item.status = RestoreRecordItem.Status.CANCELLED
             item.error_code = "TASK_CANCELLED"
             item.error_message = message
@@ -2685,19 +2715,17 @@ def cancel_restore(
             node_id=record.target_execution_node_id,
             requesting_organization_id=record.requesting_organization_id,
         )
-    for node_task in NodeTask.objects.filter(
+    pending_ids = list(NodeTask.objects.filter(
         execution_owners,
         correlation_id=str(task.task_uuid),
+        correlation_type__in=("restore.record", "restore.repository_server"),
         status__in=_ACTIVE_NODE_STATUSES,
-    ):
-        try:
-            cancel_agent_task(task_id=node_task.id, reason=message)
-        except Exception:
-            logger.exception(
-                "failed to dispatch restore node cancel node_task_id=%s task_uuid=%s",
-                node_task.id,
-                task.task_uuid,
-            )
+    ).exclude(kind="repository.server.stop").order_by("id").values_list("id", flat=True))
+    if pending_ids:
+        payload = _task_result_payload(task)
+        payload[_RESTORE_PENDING_CANCEL_KEY] = list(map(str, pending_ids))
+        _save_task_result_payload(task, payload)
+        transaction.on_commit(lambda: _dispatch_restore_cancellation(task=task), robust=True)
 
     if record is not None:
         from apps.restore.services.direct_nas_mounts import release_for_record
@@ -2731,13 +2759,63 @@ def cancel_restore(
     }
 
 
+def _dispatch_restore_cancellation(*, task: Task) -> None:
+    pending = _task_result_payload(task).get(_RESTORE_PENDING_CANCEL_KEY) or []
+    cutoff = timezone.now() - timezone.timedelta(seconds=max(1, node_conf.TASK_CANCEL_GRACE_SECONDS))
+    active = NodeTask.objects.filter(
+        pk__in=pending,
+        correlation_id=str(task.task_uuid),
+        status__in=_ACTIVE_NODE_STATUSES,
+    ).filter(Q(cancel_requested_at__isnull=True) | Q(cancel_requested_at__gt=cutoff))
+    for task_id in active.values_list("id", flat=True):
+        try:
+            cancel_agent_task(task_id=task_id, reason=task.error_message or "Stopped from console")
+        except Exception:
+            logger.exception("failed to dispatch restore cancel node_task_id=%s", task_id)
+    remaining = sorted(map(str, active.values_list("id", flat=True)))
+    if remaining == pending:
+        return
+    with transaction.atomic():
+        locked = Task.objects.select_for_update().filter(pk=task.pk, status=Task.Status.CANCELLED).first()
+        if locked is None:
+            return
+        payload = _task_result_payload(locked)
+        if payload.get(_RESTORE_PENDING_CANCEL_KEY) != pending:
+            return
+        if remaining:
+            payload[_RESTORE_PENDING_CANCEL_KEY] = remaining
+        else:
+            payload.pop(_RESTORE_PENDING_CANCEL_KEY, None)
+        _save_task_result_payload(locked, payload)
+
+
+def reconcile_restore_cancellations(*, limit: int) -> None:
+    tasks = Task.objects.filter(
+        task_type__in=RESTORE_TASK_TYPES,
+        status=Task.Status.CANCELLED,
+        result_payload__has_key=_RESTORE_PENDING_CANCEL_KEY,
+    ).order_by("updated_at", "id")[:limit]
+    for task in tasks:
+        _dispatch_restore_cancellation(task=task)
+
+
+RESTORE_STOPPING_PARENT_STATUSES = (Task.Status.CANCELLED, Task.Status.FAILED, Task.Status.TIMEOUT)
+
+
 def restore_task_is_stopping(*, task: Task) -> bool:
-    if task.status != Task.Status.CANCELLED:
+    if task.status not in RESTORE_STOPPING_PARENT_STATUSES:
         return False
     record = RestoreRecord.objects.filter(
         organization_id=task.organization_id,
         task_uuid=task.task_uuid,
     ).first()
+    if record is not None:
+        from apps.restore.services.direct_nas_mounts import record_has_unconfirmed_readers
+
+        if record_has_unconfirmed_readers(record=record):
+            return True
+    if task.status != Task.Status.CANCELLED:
+        return False
     execution_owners = Q(organization_id=task.organization_id)
     if record is not None:
         execution_owners |= Q(

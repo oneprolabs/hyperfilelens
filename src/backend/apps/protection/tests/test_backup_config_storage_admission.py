@@ -1,5 +1,6 @@
 """Configuration saves must not consume or require measured backup storage."""
 
+from types import SimpleNamespace
 from unittest import skipUnless
 from unittest.mock import patch
 
@@ -12,8 +13,9 @@ from rest_framework.test import APIClient
 
 from apps.iam.models import Membership, Organization
 from apps.node.models import Node
+from apps.notification.models import UserNotification
 from apps.protection.models import BackupConfig, BackupPolicy, BackupSourceSnapshot
-from apps.protection.services.policy_execution import schedule_due_backup_tasks
+from apps.protection.services.policy_execution import run_backup_policy_maintenance, schedule_due_backup_tasks
 from apps.storage.repositories.models import Repository
 from apps.storage.services.internal.repository_location import (
     mark_repository_location_owned,
@@ -251,12 +253,67 @@ class BackupConfigStorageAdmissionMixin:
         )
         BackupConfig.objects.filter(pk=config.pk).update(backup_policy_id=policy.id)
         with self.captureOnCommitCallbacks(execute=True):
-            with self.assertRaises(AppError) as raised:
-                schedule_due_backup_tasks(now=timezone.now())
-        self.assertEqual(raised.exception.code, "SUBSCRIPTION.QUOTA_EXCEEDED")
+            summary = schedule_due_backup_tasks(now=timezone.now())
+        self.assertEqual(summary, {"scheduled": 0, "skipped": 1})
         self.assertFalse(Task.objects.filter(task_type=Task.Type.BACKUP).exists())
         self.assertFalse(BackupSourceSnapshot.objects.exists())
         queue.assert_not_called()
+
+
+class BackupPolicyQuotaIsolationTests(TestCase):
+    def test_per_source_recovery_block_reaches_only_active_owner_and_is_deduplicated(self):
+        owner = get_user_model().objects.create_user(username="scheduled-backup-owner")
+        organization = Organization.objects.create(name="Scheduled Backup", key="scheduled-backup")
+        Membership.objects.create(organization=organization, user=owner, is_active=True)
+        config = SimpleNamespace(id=10, name="Daily data", organization_id=organization.pk, source_type="agent", source_ref_id=2)
+        policy = SimpleNamespace(id=20, schedule={"enabled": True, "cron_expr": "* * * * *"})
+        service = "apps.protection.services.policy_execution"
+        with (
+            patch(f"{service}._policy_configs", return_value=[(config, policy)]),
+            patch(f"{service}.start_backup_tasks", return_value={
+                "created_count": 0, "skipped_count": 1,
+                "results": [{"error_code": "SUBSCRIPTION.RECOVERY_ONLY"}],
+            }),
+            patch("apps.iam.resource_access.get_resource_owner_id", return_value=owner.pk),
+        ):
+            self.assertEqual(schedule_due_backup_tasks(), {"scheduled": 0, "skipped": 1})
+            notice = UserNotification.objects.get()
+            UserNotification.objects.filter(pk=notice.pk).update(read_at=timezone.now())
+            self.assertEqual(schedule_due_backup_tasks(), {"scheduled": 0, "skipped": 1})
+            notice.refresh_from_db()
+            self.assertIsNotNone(notice.read_at)
+            BackupSourceSnapshot.objects.create(
+                organization_id=organization.pk, backup_config_id=config.id,
+                source_type="agent", source_ref_id=2, repository_id=2, task_id=3,
+                snapshot_uid="restored-schedule", idempotency_key="schedule-success",
+                status=BackupSourceSnapshot.Status.AVAILABLE, finished_at=timezone.now(),
+            )
+            self.assertEqual(schedule_due_backup_tasks(), {"scheduled": 0, "skipped": 1})
+        notice = UserNotification.objects.get()
+        self.assertEqual(notice.user_id, owner.pk)
+        self.assertIn("expired", notice.summary)
+        self.assertIsNone(notice.read_at)
+        self.assertEqual(notice.title, "Scheduled backup skipped: Daily data")
+        self.assertEqual(notice.target_url, "/protection/backups/10")
+
+    def test_quota_rejection_does_not_stop_next_config_or_retention(self):
+        config = SimpleNamespace(id=10, organization_id=1, source_type="agent", source_ref_id=2)
+        next_config = SimpleNamespace(id=11, organization_id=2, source_type="agent", source_ref_id=3)
+        policy = SimpleNamespace(id=20, schedule={"enabled": True, "cron_expr": "* * * * *"})
+        service = "apps.protection.services.policy_execution"
+        with (
+            patch(f"{service}._policy_configs", return_value=[(config, policy), (next_config, policy)]),
+            patch(f"{service}.start_backup_tasks", side_effect=[
+                AppError(code="SUBSCRIPTION.QUOTA_EXCEEDED", status=403), {"created_count": 1},
+            ]) as start,
+            patch(f"{service}.reconcile_snapshot_usage_leases"),
+            patch(f"{service}.apply_retention_policies", return_value={"retention_tasks": 1}) as retention,
+        ):
+            summary = run_backup_policy_maintenance(now=timezone.now())
+
+        self.assertEqual(summary, {"scheduled": 1, "skipped": 1, "retention_tasks": 1})
+        self.assertEqual([call.kwargs["backup_config_ids"] for call in start.call_args_list], [[10], [11]])
+        retention.assert_called_once()
 
 
 class CommunityBackupConfigStorageAdmissionTests(

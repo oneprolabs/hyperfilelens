@@ -13,6 +13,7 @@ from common.errors import AppError
 from apps.node import conf as node_conf
 from apps.node.models import Node, NodeTask
 from apps.node.models.base import NodeRole
+from apps.node.services.internal.executor_evidence import AGENT_RESTART_INTERRUPTION, EXECUTOR_EXIT_RESULT
 from apps.protection import conf as protection_conf
 from apps.source.constants import ResourceType
 from apps.source.models import SourceResource
@@ -36,23 +37,61 @@ _BACKUP_NODE_TASK_CORRELATION_TYPES = {
 }
 
 
-def _stopping_backup_task_uuids(*, organization_id: int) -> list[UUID]:
-    cutoff = timezone.now() - timedelta(
+def _backup_cancel_cutoff():
+    return timezone.now() - timedelta(
         seconds=max(1, int(node_conf.TASK_CANCEL_GRACE_SECONDS))
     )
-    values = NodeTask.objects.filter(
+
+
+def _active_backup_node_tasks(*, organization_id: int):
+    return NodeTask.objects.filter(
         organization_id=organization_id,
         correlation_type__in=_BACKUP_NODE_TASK_CORRELATION_TYPES,
         status__in=(NodeTask.Status.PENDING, NodeTask.Status.RUNNING),
-        cancel_requested_at__gt=cutoff,
-    ).values_list("correlation_id", flat=True)
+    )
+
+
+_STALL_CANCEL = Q(
+    correlation_type=protection_conf.PROTECTION_BACKUP_CORRELATION_TYPE,
+    **{f"payload__{protection_conf.BACKUP_STALL_CANCEL_KEY}": True},
+)
+
+
+def _stalled_backups_awaiting_exit(*, organization_id: int):
+    return NodeTask.objects.filter(_STALL_CANCEL, organization_id=organization_id).filter(
+        Q(status__in=(NodeTask.Status.PENDING, NodeTask.Status.RUNNING))
+        | Q(status=NodeTask.Status.FAILED, last_error=AGENT_RESTART_INTERRUPTION)
+    ).exclude(pk__in=NodeTask.objects.filter(EXECUTOR_EXIT_RESULT).values("pk"))
+
+
+def _correlation_uuids(node_tasks) -> list[UUID]:
     task_uuids: list[UUID] = []
-    for value in values:
+    for value in node_tasks.values_list("correlation_id", flat=True).distinct():
         try:
             task_uuids.append(UUID(str(value)))
         except (TypeError, ValueError, AttributeError):
             continue
     return task_uuids
+
+
+def _stopping_backup_task_filter(*, organization_id: int) -> Q:
+    node_tasks = _active_backup_node_tasks(organization_id=organization_id)
+    stalled_uuids = _correlation_uuids(_stalled_backups_awaiting_exit(organization_id=organization_id))
+    task_uuids = _correlation_uuids(node_tasks.filter(cancel_requested_at__gt=_backup_cancel_cutoff()))
+    task_uuids.extend(stalled_uuids)
+    queued = Task.objects.filter(
+        organization_id=organization_id,
+        task_type=Task.Type.BACKUP,
+        status=Task.Status.CANCELLED,
+        result_payload__has_key=protection_conf.BACKUP_PENDING_AGENT_CANCEL_KEY,
+    ).exclude(task_uuid__in=task_uuids)
+    task_uuids.extend(
+        task.task_uuid for task in queued
+        if product_task_is_stopping(organization_id=organization_id, task=task)
+    )
+    return Q(status=Task.Status.CANCELLED, task_uuid__in=task_uuids) | Q(
+        status=Task.Status.FAILED, task_uuid__in=stalled_uuids,
+    )
 
 
 def lock_source_identity(
@@ -114,13 +153,13 @@ def active_source_backup_task(
     The request-payload fallback preserves compatibility with historical tasks
     created before backup-source TaskResource rows were consistently attached.
     """
-    stopping_task_uuids = _stopping_backup_task_uuids(
+    stopping_tasks = _stopping_backup_task_filter(
         organization_id=organization_id
     )
     tasks = (
         Task.objects.filter(
             Q(status__in=_ACTIVE_STATUSES)
-            | Q(status=Task.Status.CANCELLED, task_uuid__in=stopping_task_uuids),
+            | stopping_tasks,
             organization_id=organization_id,
             task_type=Task.Type.BACKUP,
         )
@@ -149,18 +188,23 @@ def active_source_backup_task(
 
 
 def product_task_is_stopping(*, organization_id: int, task: Task | None) -> bool:
-    """Return whether a cancelled product task is still within cancel grace."""
-    if task is None or task.status != Task.Status.CANCELLED:
+    """Return whether a terminal backup still has cancellation work in flight."""
+    if task is None or task.status not in (Task.Status.CANCELLED, Task.Status.FAILED):
         return False
-    cutoff = timezone.now() - timedelta(
-        seconds=max(1, int(node_conf.TASK_CANCEL_GRACE_SECONDS))
-    )
-    return NodeTask.objects.filter(
-        organization_id=organization_id,
-        correlation_type__in=_BACKUP_NODE_TASK_CORRELATION_TYPES,
+    if _stalled_backups_awaiting_exit(organization_id=organization_id).filter(
         correlation_id=str(task.task_uuid),
-        status__in=(NodeTask.Status.PENDING, NodeTask.Status.RUNNING),
-        cancel_requested_at__gt=cutoff,
+    ).exists():
+        return True
+    if task.status == Task.Status.FAILED:
+        return False
+    node_tasks = _active_backup_node_tasks(organization_id=organization_id).filter(
+        correlation_id=str(task.task_uuid),
+    )
+    payload = task.result_payload if isinstance(task.result_payload, dict) else {}
+    pending_ids = payload.get(protection_conf.BACKUP_PENDING_AGENT_CANCEL_KEY) or []
+    return node_tasks.filter(
+        Q(cancel_requested_at__gt=_backup_cancel_cutoff())
+        | Q(pk__in=pending_ids, cancel_requested_at__isnull=True),
     ).exists()
 
 
@@ -191,20 +235,21 @@ def active_source_restore_task(
             for resource in task.resources.all()
         ):
             return task
-    cancelled_tasks = (
+    from apps.restore.services.interface import (
+        RESTORE_STOPPING_PARENT_STATUSES,
+        restore_task_is_stopping,
+    )
+
+    terminal_tasks = (
         Task.objects.filter(
             organization_id=organization_id,
             task_type__in=RESTORE_TASK_TYPES,
-            status=Task.Status.CANCELLED,
+            status__in=RESTORE_STOPPING_PARENT_STATUSES,
         )
         .prefetch_related("resources")
         .order_by("created_at", "id")
     )
-    from apps.restore.services.interface import restore_task_is_stopping
-
-    for task in cancelled_tasks:
-        if not restore_task_is_stopping(task=task):
-            continue
+    for task in terminal_tasks:
         if any(
             resource.resource_type == TaskResource.Type.BACKUP_SOURCE
             and int(resource.resource_id) == int(source_ref_id)
@@ -213,7 +258,7 @@ def active_source_restore_task(
                 or (source_type == "agent" and not resource.resource_subtype)
             )
             for resource in task.resources.all()
-        ):
+        ) and restore_task_is_stopping(task=task):
             return task
     return None
 

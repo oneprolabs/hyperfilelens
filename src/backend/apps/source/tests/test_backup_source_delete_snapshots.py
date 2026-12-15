@@ -21,6 +21,7 @@ from apps.node.services.internal import redis_store
 from apps.protection.models import (
     BackupConfig,
     BackupConfigDirectory,
+    BackupSourceSnapshot,
     BackupSourceSnapshotDirectory,
     SnapshotUsageLease,
 )
@@ -163,6 +164,8 @@ class BackupSourceDeleteSnapshotTaskTests(TestCase):
             task_uuid=self.backup_task.task_uuid,
             idempotency_key="nas-delete-snap",
         )
+        self.snapshot.status = BackupSourceSnapshot.Status.AVAILABLE
+        self.snapshot.save(update_fields=["status"])
         BackupSourceSnapshotDirectory.objects.create(
             source_snapshot=self.snapshot,
             organization_id=self.org.id,

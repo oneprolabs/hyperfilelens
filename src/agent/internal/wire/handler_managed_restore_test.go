@@ -10,28 +10,7 @@ import (
 	"hyperfilelens/agent/internal/model"
 )
 
-func TestIsManagedWorkspaceRestoreCommand(t *testing.T) {
-	managed := &TaskCommand{
-		Kind: "restore.run",
-		Payload: map[string]any{
-			"path":                   "/workspace/org-1/data/ks-1",
-			"workspace_kind":         "managed_restore",
-			"workspace_uid":          "8f65d43a-09fd-4ae7-b5f1-159352838a23",
-			"managed_workspace_path": "/workspace/org-1/data/ks-1",
-		},
-	}
-	if !isManagedWorkspaceRestoreCommand(managed) {
-		t.Fatal("managed workspace restore was not recognized")
-	}
-
-	ordinary := *managed
-	ordinary.Payload = map[string]any{"path": "/restore", "workspace_kind": "user_data"}
-	if isManagedWorkspaceRestoreCommand(&ordinary) {
-		t.Fatal("ordinary restore must not receive managed executor evidence")
-	}
-}
-
-func TestManagedRestoreCancelledBeforeTrackerRegistrationDoesNotExecute(t *testing.T) {
+func TestRestoreCancelledBeforeTrackerRegistrationReportsExecutorExit(t *testing.T) {
 	ctx := t.Context()
 	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "agent.db"))
 	if err != nil {
@@ -40,13 +19,10 @@ func TestManagedRestoreCancelledBeforeTrackerRegistrationDoesNotExecute(t *testi
 	defer db.Close()
 	repo := database.NewTaskRepo(db)
 	cmd := &TaskCommand{
-		TaskID: "managed-restore-pre-cancelled",
+		TaskID: "restore-pre-cancelled",
 		Kind:   "restore.run",
 		Payload: map[string]any{
-			"path":                   "/workspace/org-1/data/ks-1",
-			"workspace_kind":         "managed_restore",
-			"workspace_uid":          "8f65d43a-09fd-4ae7-b5f1-159352838a23",
-			"managed_workspace_path": "/workspace/org-1/data/ks-1",
+			"path": "/restore",
 		},
 	}
 	if err := repo.RecordCommand(ctx, database.RecordInput{
@@ -56,8 +32,8 @@ func TestManagedRestoreCancelledBeforeTrackerRegistrationDoesNotExecute(t *testi
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if status, changed, err := repo.MarkCancelledIfActive(ctx, cmd.TaskID); err != nil || !changed || status != model.TaskStatusCancelled {
-		t.Fatalf("pre-cancel status=%q changed=%v err=%v", status, changed, err)
+	if requested, err := repo.RequestExecutorCancellation(ctx, cmd.TaskID); err != nil || !requested {
+		t.Fatalf("pre-cancel requested=%v err=%v", requested, err)
 	}
 
 	handler := NewHandler(nil, controller.NewTracker(), repo)

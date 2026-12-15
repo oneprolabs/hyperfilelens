@@ -143,6 +143,8 @@ def persist_task_execution_state(*, task: Task, node: Node | None) -> None:
 
 @transaction.atomic
 def fail_node_task_offline(*, node_task: NodeTask, reason: str | None = None) -> bool:
+    from apps.protection.conf import BACKUP_STALL_CANCEL_KEY, PROTECTION_BACKUP_CORRELATION_TYPE
+
     if not redis_store.offline_task_finalization_ready():
         logger.info(
             "node task offline finalization held node_task_id=%s node_id=%s",
@@ -164,6 +166,8 @@ def fail_node_task_offline(*, node_task: NodeTask, reason: str | None = None) ->
     if task.status == NodeTask.Status.SUCCESS:
         sync_platform_tasks_for_node_task(node_task=task)
         return False
+    if task.correlation_type == PROTECTION_BACKUP_CORRELATION_TYPE and task.payload.get(BACKUP_STALL_CANCEL_KEY):
+        return False
     message = (reason or _AGENT_OFFLINE_REASON)[:2000]
     task.status = NodeTask.Status.FAILED
     task.last_error = message
@@ -182,6 +186,8 @@ def fail_node_task_offline(*, node_task: NodeTask, reason: str | None = None) ->
 
 def reconcile_offline_stale_node_tasks(*, limit: int = 100) -> dict[str, int]:
     """Fail active node tasks on offline-stale agent/proxy nodes and advance platform tasks."""
+    from apps.protection.conf import BACKUP_STALL_CANCEL_KEY, PROTECTION_BACKUP_CORRELATION_TYPE
+
     if not redis_store.offline_task_finalization_ready():
         return {
             "nodes_checked": 0,
@@ -212,7 +218,11 @@ def reconcile_offline_stale_node_tasks(*, limit: int = 100) -> dict[str, int]:
         active_tasks = NodeTask.objects.filter(
             node_id=node.id,
             status__in=_ACTIVE_NODE_TASK,
-        ).order_by("updated_at", "id")[: max(1, int(limit))]
+        ).exclude(pk__in=NodeTask.objects.filter(
+            node_id=node.id,
+            correlation_type=PROTECTION_BACKUP_CORRELATION_TYPE,
+            **{f"payload__{BACKUP_STALL_CANCEL_KEY}": True},
+        ).values("pk")).order_by("updated_at", "id")[: max(1, int(limit))]
         for node_task in active_tasks:
             if fail_node_task_offline(node_task=node_task):
                 node_tasks_failed += 1

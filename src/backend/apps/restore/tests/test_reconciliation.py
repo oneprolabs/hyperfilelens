@@ -18,6 +18,14 @@ from apps.task.models import Task
 
 
 class RestoreProjectionReconciliationTests(SimpleTestCase):
+    def setUp(self):
+        self.reconcile_stops = self.enterContext(patch(
+            "apps.restore.services.interface.reconcile_pending_restore_repository_stops"
+        ))
+        self.reconcile_cancellations = self.enterContext(patch(
+            "apps.restore.services.interface.reconcile_restore_cancellations"
+        ))
+
     @patch("apps.restore.signals._project_cancelled_restore_item")
     @patch("apps.restore.signals._sync_restore_item")
     @patch("apps.restore.signals.Task.objects")
@@ -170,6 +178,8 @@ class RestoreProjectionReconciliationTests(SimpleTestCase):
         )
         classify.assert_called_once_with(limit=20)
         resume_insight.assert_called_once_with(limit=20)
+        self.reconcile_stops.assert_called_once_with(limit=20)
+        self.reconcile_cancellations.assert_called_once_with(limit=20)
         self.assertEqual(projector.call_args_list, [call(NodeTask, first)])
 
     @patch("apps.restore.services.reconciliation._resume_stranded_restore_items")

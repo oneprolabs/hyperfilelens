@@ -254,6 +254,20 @@ func (h *Handler) Handle(ctx context.Context, raw []byte, sink Sender) error {
 		}
 		logging.InfoTask(ctx, "task.cancel received", dl.TaskCancel.NodeID, dl.TaskCancel.TaskID, "cancel")
 		if h.tasks != nil {
+			persisted, readErr := h.tasks.Get(ctx, dl.TaskCancel.TaskID)
+			if readErr != nil {
+				slog.Warn("load task for cancellation failed", "task_id", dl.TaskCancel.TaskID, "err", readErr)
+				return nil
+			}
+			if waitsForExecutorOnCancel(persisted.Kind) {
+				requested, requestErr := h.tasks.RequestExecutorCancellation(ctx, persisted.ID)
+				if requestErr != nil {
+					slog.Warn("persist executor cancellation failed", "task_id", persisted.ID, "err", requestErr)
+				} else if requested {
+					_ = h.tracker.Cancel(ctx, persisted.ID)
+				}
+				return nil
+			}
 			status, changed, cancelErr := h.tasks.MarkCancelledIfActive(ctx, dl.TaskCancel.TaskID)
 			if cancelErr != nil {
 				slog.Warn("persist task cancellation failed", "task_id", dl.TaskCancel.TaskID, "err", cancelErr)
@@ -288,6 +302,25 @@ func (h *Handler) Handle(ctx context.Context, raw []byte, sink Sender) error {
 		}
 		return nil
 	}
+}
+
+func waitsForExecutorOnCancel(kind string) bool {
+	switch engine.NormalizeKind(kind) {
+	case "backup", "backup.snapshot.create", "restore", "repository.server.start":
+		return true
+	default:
+		return false
+	}
+}
+
+func executorExitResult(result map[string]any) map[string]any {
+	if result == nil {
+		result = make(map[string]any)
+	}
+	result["executor_finished"] = true
+	result["completion_source"] = "agent_executor"
+	result["executor_finished_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+	return result
 }
 
 // FlushUnreportedResults sends terminal task.result frames pending upstream acknowledgement.
@@ -398,7 +431,7 @@ func (h *Handler) runTask(ctx context.Context, sink Sender, cmd *TaskCommand) {
 		} else if engine.NormalizeKind(cmd.Kind) == "agent.upgrade" && persisted.Status != model.TaskStatusRunning && persisted.Status != model.TaskStatusPending {
 			// A delayed scheduling goroutine cannot launch a terminal upgrade.
 			return
-		} else if persisted.Status == model.TaskStatusCancelled {
+		} else if persisted.Status == model.TaskStatusCancelled || persisted.Result["executor_cancel_requested"] == true {
 			// task.cancel can arrive after the durable command acceptance but
 			// before this goroutine registers with the in-memory tracker. Close
 			// that window before entering Engine.Run; later cancels are handled
@@ -427,12 +460,14 @@ func (h *Handler) runTask(ctx context.Context, sink Sender, cmd *TaskCommand) {
 			releaseSlot, acquireErr = h.snapshotScheduler.Acquire(taskCtx)
 			if acquireErr != nil {
 				persistCtx := context.WithoutCancel(ctx)
+				result := executorExitResult(nil)
 				if h.tasks != nil {
-					_ = h.tasks.Finish(
-						persistCtx, cmd.TaskID, model.TaskStatusCancelled, nil, "canceled",
-					)
+					stored, err := h.tasks.FinishIfActive(persistCtx, cmd.TaskID, model.TaskStatusCancelled, result, "canceled")
+					if err != nil || !stored {
+						return
+					}
 				}
-				_ = h.sendLiveTaskResult(persistCtx, sink, cmd.TaskID, "failed", nil, "canceled")
+				_ = h.sendLiveTaskResult(persistCtx, sink, cmd.TaskID, "failed", result, "canceled")
 				return
 			}
 			logging.InfoTask(
@@ -510,17 +545,9 @@ func (h *Handler) runTask(ctx context.Context, sink Sender, cmd *TaskCommand) {
 		Payload: cmd.Payload,
 		Source:  engine.SourceWebSocket,
 	}, wsSink)
-	managedWorkspaceRestore := isManagedWorkspaceRestoreCommand(cmd)
-	if managedWorkspaceRestore {
-		if out.Result == nil {
-			out.Result = map[string]any{}
-		}
-		// Engine.Run returns only after the Kopia process group has been waited
-		// for. This is intentionally stronger evidence than the local cancelled
-		// state persisted when task.cancel first arrives.
-		out.Result["executor_finished"] = true
-		out.Result["completion_source"] = "agent_executor"
-		out.Result["executor_finished_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+	trackExecutorExit := waitsForExecutorOnCancel(cmd.Kind)
+	if trackExecutorExit {
+		out.Result = executorExitResult(out.Result)
 	}
 
 	status := out.Status
@@ -568,7 +595,7 @@ func (h *Handler) runTask(ctx context.Context, sink Sender, cmd *TaskCommand) {
 			return
 		}
 		initiallyStored := stored
-		if !stored && managedWorkspaceRestore {
+		if !stored && engine.NormalizeKind(cmd.Kind) == "restore" {
 			stored, err = h.tasks.SealCancelledExecutorResult(
 				persistCtx,
 				cmd.TaskID,
@@ -600,17 +627,6 @@ func (h *Handler) runTask(ctx context.Context, sink Sender, cmd *TaskCommand) {
 	if err := h.sendLiveTaskResult(persistCtx, sink, cmd.TaskID, status, result, errMsg); err != nil {
 		slog.Warn("send task.result failed", "task_id", cmd.TaskID, "err", err)
 	}
-}
-
-func isManagedWorkspaceRestoreCommand(cmd *TaskCommand) bool {
-	if cmd == nil || engine.NormalizeKind(cmd.Kind) != "restore" || cmd.Payload == nil {
-		return false
-	}
-	payload := engine.ParsePayload(cmd.Payload)
-	return payloadString(cmd.Payload["workspace_kind"]) == "managed_restore" &&
-		payloadString(cmd.Payload["workspace_uid"]) != "" &&
-		payloadString(cmd.Payload["managed_workspace_path"]) != "" &&
-		payload.Path != ""
 }
 
 func payloadString(value any) string {

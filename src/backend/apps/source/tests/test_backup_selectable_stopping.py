@@ -9,6 +9,9 @@ from common.errors import AppError
 from apps.iam.models import Organization
 from apps.node.models import Node, NodeTask
 from apps.node.models.base import NodeRole
+from apps.node.services.internal.executor_evidence import AGENT_RESTART_INTERRUPTION
+from apps.node.services.internal.task import complete_task
+from apps.protection.conf import BACKUP_STALL_CANCEL_KEY
 from apps.source.services.internal.source_operation_fence import (
     assert_no_active_backup_for_source,
     product_task_is_stopping,
@@ -113,4 +116,47 @@ class ProductTaskStoppingTests(TestCase):
             organization_id=self.org.id,
             source_type="agent",
             source_ref_id=self.node.id,
+        )
+
+    def test_failed_stall_fences_source_beyond_cancel_grace(self):
+        self.task.status = Task.Status.FAILED
+        self.task.save(update_fields=["status"])
+        node_task = self.create_node_task(age_seconds=3600)
+        node_task.payload = {BACKUP_STALL_CANCEL_KEY: True}
+        node_task.save(update_fields=["payload"])
+
+        with self.assertRaises(AppError) as raised:
+            assert_no_active_backup_for_source(
+                organization_id=self.org.id, source_type="agent", source_ref_id=self.node.id,
+            )
+        self.assertEqual(raised.exception.meta["status"], "stopping")
+        node_task.status = NodeTask.Status.CANCELED
+        node_task.save(update_fields=["status"])
+        assert_no_active_backup_for_source(
+            organization_id=self.org.id, source_type="agent", source_ref_id=self.node.id,
+        )
+
+    def test_stalled_backup_restart_failure_waits_for_late_exit_proof(self):
+        self.task.status = Task.Status.FAILED
+        self.task.save(update_fields=["status"])
+        node_task = self.create_node_task(age_seconds=3600)
+        node_task.payload = {BACKUP_STALL_CANCEL_KEY: True}
+        node_task.save(update_fields=["payload"])
+
+        complete_task(task_id=node_task.id, node_id=self.node.id, status="failed", error=AGENT_RESTART_INTERRUPTION)
+        complete_task(task_id=node_task.id, node_id=self.node.id, status="failed", error="canceled")
+        node_task.refresh_from_db()
+        self.assertEqual(node_task.status, NodeTask.Status.FAILED)
+        self.assertEqual(node_task.last_error, AGENT_RESTART_INTERRUPTION)
+        with self.assertRaises(AppError):
+            assert_no_active_backup_for_source(
+                organization_id=self.org.id, source_type="agent", source_ref_id=self.node.id,
+            )
+
+        complete_task(
+            task_id=node_task.id, node_id=self.node.id, status="failed", error="canceled",
+            result={"executor_finished": True, "completion_source": "agent_executor"},
+        )
+        assert_no_active_backup_for_source(
+            organization_id=self.org.id, source_type="agent", source_ref_id=self.node.id,
         )

@@ -27,6 +27,7 @@ from apps.node.models import Node, NodeTask
 from apps.node.models.base import NodeRole
 from apps.node.services.internal import redis_store
 from apps.node.services.internal.agent_log import task_log_context
+from apps.node.services.internal.executor_evidence import has_executor_exit_result, restart_exit_unconfirmed
 from apps.node.services.internal.repository_cache_policy import (
     attach_node_kopia_cache_policy,
 )
@@ -66,10 +67,14 @@ _DOWNLINK_ERRORS = (
     InvalidChannelLayerError,
     MessageTooLarge,
 )
+_DURABLE_REPOSITORY_STOP_CORRELATIONS = (
+    "protection.backup", "restore.repository_server", "protection.target_validation",
+)
 _ACK_DURABLE_TASKS = frozenset(
     {
         ("protection.backup", "backup.run"),
         ("protection.backup", "backup.snapshot.create"),
+        *((correlation, "repository.server.stop") for correlation in _DURABLE_REPOSITORY_STOP_CORRELATIONS),
         ("protection.backup.policy_prepare", "repository.policy.apply"),
         ("protection.snapshot_delete", "snapshot.delete"),
         ("protection.backup_config_reset", "snapshot.delete"),
@@ -275,7 +280,12 @@ def _persist_delivery_protocol(*, task: NodeTask) -> bool:
         )
         task.status = locked.status
         task.accepted_at = locked.accepted_at
-        if locked.status != NodeTask.Status.PENDING or locked.accepted_at is not None:
+        task.cancel_requested_at = locked.cancel_requested_at
+        if (
+            locked.status != NodeTask.Status.PENDING
+            or locked.accepted_at is not None
+            or locked.cancel_requested_at is not None
+        ):
             task.result = locked.result
             return False
         result = dict(locked.result or {})
@@ -288,7 +298,7 @@ def _persist_delivery_protocol(*, task: NodeTask) -> bool:
             selected = _DELIVERY_PROTOCOL_ACK if uses_ack else _DELIVERY_PROTOCOL_LEGACY
             result[_DELIVERY_PROTOCOL_KEY] = selected
             locked.result = result
-            if uses_ack:
+            if uses_ack or _is_durable_repository_stop(locked):
                 locked.watchdog_deadline_at = timezone.now() + timezone.timedelta(
                     seconds=max(1, node_conf.TASK_COMMAND_ACK_MAX_AGE_SECONDS)
                 )
@@ -850,7 +860,7 @@ def _mark_task_reconnecting(*, task: NodeTask) -> NodeTask:
     result = dict(task.result or {})
     result["diagnostic_error_code"] = "AGENT_CONNECTION_UNSTABLE"
     updated = NodeTask.objects.filter(
-        pk=task.pk, status=NodeTask.Status.PENDING
+        pk=task.pk, status=NodeTask.Status.PENDING, cancel_requested_at__isnull=True,
     ).update(
         last_error="agent websocket is reconnecting",
         result=result,
@@ -866,7 +876,7 @@ def _mark_task_reconnecting(*, task: NodeTask) -> NodeTask:
     # amplify a flapping Agent into avoidable broker traffic. Legacy commands
     # still need the one-shot chain because they are not reconciliation
     # candidates.
-    if not task_uses_command_ack(task):
+    if not task_uses_command_ack(task) and not _is_durable_repository_stop(task):
         try:
             _schedule_agent_task_redelivery(task=task)
         except Exception:
@@ -886,14 +896,21 @@ def _mark_task_reconnecting(*, task: NodeTask) -> NodeTask:
 
 def _fail_task_delivery(
     *, task: NodeTask, reason: str, error_code: str = "",
+    unsent_only: bool = False, error_meta: dict | None = None,
 ) -> NodeTask:
     result = _without_delivery_runtime_state(task.result)
     result["diagnostic_error_code"] = error_code or _delivery_diagnostic_error_code(reason)
-    updated = NodeTask.objects.filter(
+    if error_meta:
+        result["error_meta"] = error_meta
+    pending = NodeTask.objects.filter(
         pk=task.pk,
         status=NodeTask.Status.PENDING,
         accepted_at__isnull=True,
-    ).update(
+        cancel_requested_at__isnull=True,
+    )
+    if unsent_only:
+        pending = pending.filter(delivery_attempt_count=0, dispatched_at__isnull=True)
+    updated = pending.update(
         status=NodeTask.Status.FAILED,
         last_error=reason[:2000],
         result=result,
@@ -910,7 +927,7 @@ def _fail_task_delivery(
         task_id=str(task.id),
         message=_terminal_stream_message(task),
     )
-    if error_code == "AGENT_UPGRADE_REQUIRED" or task.correlation_type in {
+    if error_code in {"AGENT_UPGRADE_REQUIRED", "SUBSCRIPTION.RECOVERY_ONLY"} or task.correlation_type in {
         "source.connection_probe",
         "storage.repository_health",
         "protection.snapshot_delete",
@@ -1018,19 +1035,44 @@ def _is_managed_workspace_restore_task(task: NodeTask) -> bool:
     )
 
 
+def _is_durable_repository_stop(task: NodeTask) -> bool:
+    return (
+        task.kind == "repository.server.stop"
+        and task.correlation_type in _DURABLE_REPOSITORY_STOP_CORRELATIONS
+    )
+
+
+def _tracks_workflow_cancellation(task: NodeTask) -> bool:
+    return task.correlation_type in {
+        "protection.backup", "protection.backup.policy_prepare",
+        "restore.record", "restore.repository_server",
+    } and not _is_durable_repository_stop(task)
+
+
+def _repository_start_is_active(task: NodeTask) -> bool:
+    if not _is_durable_repository_stop(task):
+        return False
+    payload = task.payload or {}
+    start_task_id = payload.get("repository_start_task_id") or payload.get("backup_start_task_id")
+    return bool(start_task_id) and NodeTask.objects.filter(
+        pk=start_task_id,
+        organization_id=task.organization_id,
+        node_id=task.node_id,
+        kind="repository.server.start",
+        correlation_type=task.correlation_type,
+        correlation_id=task.correlation_id,
+        status__in=_ACTIVE_STATUSES,
+    ).exists()
+
+
 def deliver_agent_task(
     *,
     task: NodeTask,
     delivery_payload: dict | None = None,
     allow_ack_redelivery: bool = False,
 ) -> NodeTask:
-    """Serialize managed restore delivery against workspace cancellation."""
-
+    """Serialize managed restore delivery against workspace teardown."""
     if _is_managed_workspace_restore_task(task):
-        # A pending managed restore is the only command that can race Chat
-        # teardown and later write the same workspace. Hold its row lock across
-        # downlink publication so cancellation either wins before publication
-        # or follows the command and waits for executor-stop evidence.
         with transaction.atomic():
             locked = (
                 NodeTask.objects.select_for_update(of=("self",))
@@ -1061,7 +1103,12 @@ def _deliver_agent_task(
     rejected by default so only the bounded PostgreSQL reconciliation sweep
     can opt into redelivery.
     """
-    if task.status != NodeTask.Status.PENDING or task.accepted_at is not None:
+    if (
+        task.status != NodeTask.Status.PENDING
+        or task.accepted_at is not None
+        or task.cancel_requested_at is not None
+        or _repository_start_is_active(task)
+    ):
         return task
     ctx = task_log_context(
         node_id=task.node_id,
@@ -1071,7 +1118,11 @@ def _deliver_agent_task(
         correlation_id=task.correlation_id,
     )
     uses_ack = _persist_delivery_protocol(task=task)
-    if task.status != NodeTask.Status.PENDING or task.accepted_at is not None:
+    if (
+        task.status != NodeTask.Status.PENDING
+        or task.accepted_at is not None
+        or task.cancel_requested_at is not None
+    ):
         return task
     if uses_ack and task.delivery_attempt_count > 0 and not allow_ack_redelivery:
         # ACK retries have one owner: the bounded PostgreSQL reconciliation
@@ -1174,7 +1225,13 @@ def _deliver_agent_task(
             return task
         logger.info("agent task dispatching %s", ctx)
         dispatched_at = timezone.now()
-        if uses_ack or managed_validation:
+        claim_before_send = (
+            uses_ack
+            or managed_validation
+            or _tracks_workflow_cancellation(task)
+            or _is_durable_repository_stop(task)
+        )
+        if claim_before_send:
             delivery_updates: dict[str, Any] = {
                 "last_delivery_at": dispatched_at,
                 "delivery_attempt_count": F("delivery_attempt_count") + 1,
@@ -1186,6 +1243,7 @@ def _deliver_agent_task(
                 pk=task.pk,
                 status=NodeTask.Status.PENDING,
                 accepted_at__isnull=True,
+                cancel_requested_at__isnull=True,
                 delivery_attempt_count=task.delivery_attempt_count,
             )
             if managed_validation:
@@ -1193,7 +1251,7 @@ def _deliver_agent_task(
                 # Record its one attempt before publication without claiming
                 # that the Agent has accepted or started it.
                 delivery_claim = delivery_claim.filter(
-                    delivery_attempt_count=0, cancel_requested_at__isnull=True,
+                    delivery_attempt_count=0,
                 )
             delivery_claimed = delivery_claim.update(**delivery_updates)
             if delivery_claimed == 0:
@@ -1224,7 +1282,7 @@ def _deliver_agent_task(
                 ),
                 "result": completed_delivery_result,
             }
-            if not managed_validation:
+            if not claim_before_send:
                 legacy_updates.update(
                     dispatched_at=dispatched_at,
                     last_delivery_at=dispatched_at,
@@ -1234,6 +1292,7 @@ def _deliver_agent_task(
                 pk=task.pk,
                 status=NodeTask.Status.PENDING,
                 accepted_at__isnull=True,
+                cancel_requested_at__isnull=True,
             ).update(**legacy_updates)
         task.refresh_from_db()
         _sync_task_info(task)
@@ -1246,15 +1305,22 @@ def _deliver_agent_task(
             task=task, reason=exc.message, error_code=exc.code,
         )
     except _DOWNLINK_ERRORS as exc:
+        if isinstance(exc, AppError) and exc.code == "SUBSCRIPTION.RECOVERY_ONLY" and _tracks_workflow_cancellation(task):
+            return _fail_task_delivery(
+                task=task, reason=exc.title, error_code=exc.code, unsent_only=True,
+                error_meta={key: exc.meta[key] for key in ("scope", "quota_type", "user_id") if key in (exc.meta or {})},
+            )
         logger.warning(
             "agent task dispatch failed %s error=%s",
             ctx,
             str(exc)[:500],
         )
-        if uses_ack:
+        if uses_ack or _is_durable_repository_stop(task):
             result = dict(task.result or {})
             result["diagnostic_error_code"] = _delivery_diagnostic_error_code(str(exc))
-            NodeTask.objects.filter(pk=task.pk, status=NodeTask.Status.PENDING).update(
+            NodeTask.objects.filter(
+                pk=task.pk, status=NodeTask.Status.PENDING, cancel_requested_at__isnull=True,
+            ).update(
                 last_error=str(exc)[:2000],
                 result=result,
                 updated_at=timezone.now(),
@@ -1342,7 +1408,8 @@ def _timeout_unaccepted_task(
         task = (
             NodeTask.objects.select_for_update()
             .filter(
-                pk=task_id, status=NodeTask.Status.PENDING, accepted_at__isnull=True
+                pk=task_id, status=NodeTask.Status.PENDING, accepted_at__isnull=True,
+                cancel_requested_at__isnull=True,
             )
             .first()
         )
@@ -1396,11 +1463,13 @@ def reconcile_unaccepted_agent_tasks(*, limit: int = 200) -> dict[str, int | boo
         ack_task_filter,
         status=NodeTask.Status.PENDING,
         accepted_at__isnull=True,
+        cancel_requested_at__isnull=True,
     ).filter(
         # Keep only an explicit legacy selection out of later ACK sweeps.
         # Missing or unknown values must be reclassified so malformed or
         # future metadata cannot leave a capable task pending forever.
         ~Q(result__has_key=_DELIVERY_PROTOCOL_KEY)
+        | Q(correlation_type__in=_DURABLE_REPOSITORY_STOP_CORRELATIONS, kind="repository.server.stop")
         | (
             Q(result__has_key=_DELIVERY_PROTOCOL_KEY)
             & ~Q(**{protocol_lookup: _DELIVERY_PROTOCOL_LEGACY})
@@ -1439,7 +1508,8 @@ def reconcile_unaccepted_agent_tasks(*, limit: int = 200) -> dict[str, int | boo
     timed_out = 0
     considered = 0
     for task in candidates:
-        if not _persist_delivery_protocol(task=task):
+        uses_ack = _persist_delivery_protocol(task=task)
+        if not uses_ack and not _is_durable_repository_stop(task):
             continue
         considered += 1
         route_state = _node_route_state(task=task)
@@ -1774,16 +1844,58 @@ def complete_task(
 
     incoming_result = dict(result or {})
     incoming_terminal_status = _incoming_terminal_status(incoming)
-    executor_stop_evidence = (
-        task.status == NodeTask.Status.CANCELED
-        and _is_managed_workspace_restore_task(task)
-        and incoming_result.get("executor_finished") is True
-        and incoming_result.get("completion_source") == "agent_executor"
+    from apps.protection.conf import BACKUP_STALL_CANCEL_KEY
+
+    if (
+        task.kind == "repository.server.start"
+        and (
+            task.correlation_type == "restore.repository_server"
+            or (
+                task.correlation_type == "protection.target_validation"
+                and "validation_cleanup_pending" in task.payload
+            )
+        )
+        and task.status in {NodeTask.Status.CANCELED, NodeTask.Status.TIMEOUT, NodeTask.Status.FAILED}
+        and incoming_terminal_status == NodeTask.Status.SUCCESS
+        and not task.payload.get("validation_cleanup_after_late_start")
+        and not (task.result or {}).get("late_validation_start_seen")
+    ):
+        task.payload = {
+            **task.payload,
+            "validation_cleanup_pending": True,
+            "validation_cleanup_after_late_start": True,
+        }
+        task.result = {**(task.result or {}), "late_validation_start_seen": True}
+        task.save(update_fields=["payload", "result", "updated_at"])
+        task._late_result_ignored = True
+        return task
+    executor_finished = (
+        incoming_terminal_status is not None
+        and has_executor_exit_result(incoming_result)
+    )
+    executor_stop_evidence = executor_finished and _is_restore_task(
+        correlation_type=task.correlation_type, kind=task.kind,
+    )
+    restore_proxy_stopped = (
+        _is_durable_repository_stop(task)
+        and task.correlation_type == "restore.repository_server"
+        and incoming_terminal_status == NodeTask.Status.SUCCESS
     )
     failed_wire_cancel = incoming_terminal_status == NodeTask.Status.FAILED and str(
         error or ""
     ).strip().lower() in {"canceled", "cancelled"}
-    if executor_stop_evidence and (
+    if _is_protection_backup_task(task) and (
+        task.payload.get(BACKUP_STALL_CANCEL_KEY)
+        and (
+            incoming_terminal_status == NodeTask.Status.CANCELED
+            or failed_wire_cancel
+            or (incoming_terminal_status != NodeTask.Status.SUCCESS and restart_exit_unconfirmed(task))
+        )
+        and not executor_finished
+    ):
+        task._late_result_ignored = True
+        return task
+    if executor_stop_evidence and task.status == NodeTask.Status.CANCELED and (
         incoming_terminal_status == NodeTask.Status.CANCELED or failed_wire_cancel
     ):
         # Cancellation grace may seal the control-plane row before the Agent's
@@ -1885,7 +1997,29 @@ def complete_task(
         return task
 
     if task.status in _TERMINAL_STATUSES:
-        if isinstance(task.result, dict) and task.result.get("delivery_timeout_sealed"):
+        backup_stop_evidence = executor_finished and _is_protection_backup_task(task)
+        reboot_exit = incoming_result.get("completion_source") == "agent_host_reboot"
+        unsealed_cancellation = (
+            task.status == NodeTask.Status.CANCELED
+            and incoming_terminal_status != NodeTask.Status.CANCELED
+            and (reboot_exit or not _is_managed_workspace_restore_task(task))
+        )
+        if (executor_stop_evidence or backup_stop_evidence) and (
+            (task.result or {}).get("delivery_timeout_sealed")
+            or unsealed_cancellation
+        ):
+            evidence = {
+                key: incoming_result[key]
+                for key in ("executor_finished", "completion_source", "executor_finished_at")
+                if key in incoming_result
+            }
+            merged = {**(task.result or {}), **evidence}
+            if merged != task.result:
+                task.result = merged
+                task.save(update_fields=["result", "updated_at"])
+            task._late_result_ignored = True
+            return task
+        if (task.result or {}).get("delivery_timeout_sealed") and not restore_proxy_stopped:
             return task
         if task.status == NodeTask.Status.SUCCESS and incoming not in (
             "success",
@@ -1893,7 +2027,7 @@ def complete_task(
             "ok",
         ):
             return task
-        if task.status == NodeTask.Status.CANCELED and incoming not in (
+        if task.status == NodeTask.Status.CANCELED and not restore_proxy_stopped and incoming not in (
             "canceled",
             "cancelled",
         ):
@@ -1953,9 +2087,16 @@ def complete_task(
         task.last_error = (error or terminal)[:2000]
 
     if incoming_result:
+        if _is_durable_repository_stop(task):
+            for key in ("cleanup_replacement_id", "restore_proxy_cleanup_status"):
+                if key in (task.result or {}):
+                    incoming_result[key] = task.result[key]
         task.result = incoming_result
     else:
         task.result = _without_delivery_runtime_state(task.result)
+    if restore_proxy_stopped:
+        task.result.pop("restore_proxy_cleanup_status", None)
+        task.result.pop("delivery_timeout_sealed", None)
     if _is_lifecycle_correlated_task(task) and task.kind in {
         "agent.upgrade",
         "agent.uninstall",
@@ -2028,7 +2169,8 @@ def cancel_task(
         return task
 
     task.last_error = reason[:2000]
-    if task.status == NodeTask.Status.PENDING:
+    may_be_executing = _tracks_workflow_cancellation(task) and task.delivery_attempt_count > 0
+    if task.status == NodeTask.Status.PENDING and not may_be_executing:
         task.status = NodeTask.Status.CANCELED
         task.save(update_fields=["status", "last_error", "updated_at"])
         _send_cancel_command(task=task)
@@ -2087,8 +2229,14 @@ def sweep_cancel_grace_expired(*, limit: int = 500) -> int:
     cutoff = now - timezone.timedelta(
         seconds=max(1, int(node_conf.TASK_CANCEL_GRACE_SECONDS))
     )
+    from apps.protection.conf import BACKUP_STALL_CANCEL_KEY, PROTECTION_BACKUP_CORRELATION_TYPE
+
+    waiting_for_stalled_executor = Q(
+        correlation_type=PROTECTION_BACKUP_CORRELATION_TYPE,
+        payload__has_key=BACKUP_STALL_CANCEL_KEY,
+    )
     ids = list(
-        NodeTask.objects.filter(
+        NodeTask.objects.exclude(waiting_for_stalled_executor).filter(
             status__in=_ACTIVE_STATUSES,
             cancel_requested_at__isnull=False,
             cancel_requested_at__lte=cutoff,
@@ -2101,7 +2249,7 @@ def sweep_cancel_grace_expired(*, limit: int = 500) -> int:
     for pk in ids:
         with transaction.atomic():
             task = (
-                NodeTask.objects.select_for_update()
+                NodeTask.objects.select_for_update().exclude(waiting_for_stalled_executor)
                 .filter(
                     pk=pk,
                     status__in=_ACTIVE_STATUSES,
@@ -2187,6 +2335,12 @@ def sweep_watchdog_timeouts(
     *, queryset: QuerySet[NodeTask] | None = None, limit: int = 500
 ) -> int:
     now = timezone.now()
+    from apps.protection.conf import BACKUP_STALL_CANCEL_KEY, PROTECTION_BACKUP_CORRELATION_TYPE
+
+    stalled = Q(
+        correlation_type=PROTECTION_BACKUP_CORRELATION_TYPE,
+        **{f"payload__{BACKUP_STALL_CANCEL_KEY}": True},
+    )
     qs = queryset
     if qs is None:
         qs = NodeTask.objects.filter(
@@ -2205,7 +2359,8 @@ def sweep_watchdog_timeouts(
             )
         )
     ids = list(
-        qs.order_by("watchdog_deadline_at", "pk").values_list("pk", flat=True)[
+        qs.exclude(pk__in=NodeTask.objects.filter(stalled).values("pk"))
+        .order_by("watchdog_deadline_at", "pk").values_list("pk", flat=True)[
             : int(limit)
         ]
     )
@@ -2227,6 +2382,10 @@ def sweep_watchdog_timeouts(
             )
             if task is None:
                 continue
+            if task.correlation_type == PROTECTION_BACKUP_CORRELATION_TYPE and task.payload.get(BACKUP_STALL_CANCEL_KEY):
+                continue
+            if _tracks_workflow_cancellation(task) and task.cancel_requested_at is not None:
+                continue
             if _task_has_detached_marker(task):
                 # Detached upgrade/uninstall has an independent durable
                 # lifecycle deadline and coordinator. The generic execution
@@ -2239,7 +2398,11 @@ def sweep_watchdog_timeouts(
             if (
                 task.status == NodeTask.Status.PENDING
                 and task.accepted_at is None
-                and (task.delivery_attempt_count > 0 or task_uses_command_ack(task))
+                and (
+                    task.delivery_attempt_count > 0
+                    or task_uses_command_ack(task)
+                    or _is_durable_repository_stop(task)
+                )
             ):
                 continue
             uplink_activity = uplink_activities.get(str(task.id))

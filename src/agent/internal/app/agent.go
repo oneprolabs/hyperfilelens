@@ -143,6 +143,9 @@ func (a *Agent) Startup(ctx context.Context) error {
 	if _, err := a.repairRunning(ctx); err != nil {
 		return startupError("HFL-STARTUP-004", "runtime recovery", err)
 	}
+	if err := repo.ReconcileHostReboot(ctx); err != nil {
+		return startupError("HFL-STARTUP-004", "runtime recovery", err)
+	}
 
 	wss := strings.TrimSpace(cfg.WSSURL)
 	slog.Info("agent starting",
