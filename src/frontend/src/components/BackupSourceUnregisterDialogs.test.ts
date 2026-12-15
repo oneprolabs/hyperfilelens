@@ -3,7 +3,7 @@
 import { defineComponent, nextTick } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { en } from '../locales/en'
 import BackupSourceDeleteDialog from './BackupSourceDeleteDialog.vue'
 import BackupSourceStep3DeleteDialog from './BackupSourceStep3DeleteDialog.vue'
@@ -98,7 +98,7 @@ const BodyStub = defineComponent({
 
 type DialogComponent = typeof BackupSourceDeleteDialog | typeof BackupSourceStep3DeleteDialog
 
-function mountDialog(component: DialogComponent, sourceIds = ['agent:25']) {
+function mountDialog(component: DialogComponent, sourceIds = ['agent:25'], realBody = false) {
   return mount(component, {
     props: {
       modelValue: true,
@@ -106,10 +106,13 @@ function mountDialog(component: DialogComponent, sourceIds = ['agent:25']) {
     },
     global: {
       plugins: [i18n],
+      directives: { 'table-overflow-title': () => {} },
       stubs: {
         ElDialog: ElDialogStub,
         ElButton: ElButtonStub,
-        BackupSourceUnregisterDialogBody: BodyStub,
+        BackupSourceUnregisterDialogBody: realBody ? false : BodyStub,
+        ElTable: true,
+        ElTableColumn: true,
       },
     },
   })
@@ -128,6 +131,13 @@ const successfulPreflight: BackupSourceDeletePreflight = {
   blocking: [],
   strict_may_fail: false,
   delete_disabled: false,
+}
+
+const pendingAgentPreflight: BackupSourceDeletePreflight = {
+  risks: [],
+  blocking: [{ code: 'agent_capabilities_not_ready', detail: 'Raw capability reason' }],
+  strict_may_fail: true,
+  delete_disabled: true,
 }
 
 const riskyPreflight: BackupSourceDeletePreflight = {
@@ -151,6 +161,98 @@ describe.each([
     latestUnregisterFailure.mockReset()
     latestUnregisterFailure.mockResolvedValue(null)
     sessionStorage.clear()
+  })
+
+  afterEach(() => vi.useRealTimers())
+
+  it('automatically rechecks Agent readiness without clearing confirmation or submitting', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    preflightDeleteBackupSources
+      .mockResolvedValueOnce(pendingAgentPreflight)
+      .mockResolvedValueOnce(successfulPreflight)
+    const wrapper = mountDialog(component, ['agent:25'], true)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain(en.protection.backupsPage.deleteAgentCheckPending)
+    expect(wrapper.text()).not.toContain('Raw capability reason')
+    const input = wrapper.get<HTMLInputElement>('input[placeholder="DEREGISTER"]')
+    const submit = wrapper.get('[data-test="confirm-delete"]')
+    await input.setValue('DEREGISTER')
+    await input.trigger('keyup.enter')
+    expect(submit.attributes('disabled')).toBeDefined()
+
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(preflightDeleteBackupSources).toHaveBeenNthCalledWith(2, ['agent:25'], false, { signal: expect.any(AbortSignal) })
+    expect(wrapper.text()).not.toContain(en.protection.backupsPage.deleteAgentCheckPending)
+    expect(input.element.value).toBe('DEREGISTER')
+    expect(submit.attributes('disabled')).toBeUndefined()
+    expect(bulkDeleteBackupSources).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('stops automatic checks and lets the user check again without hiding other blockers', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const otherBlocker = { code: 'running_tasks', detail: 'Running tasks', source_name: 'Another source' }
+    const otherBlockerLabel = 'Another source has running backup or restore tasks.'
+    preflightDeleteBackupSources.mockResolvedValue({
+      ...pendingAgentPreflight,
+      blocking: [...pendingAgentPreflight.blocking, otherBlocker],
+    })
+    const wrapper = mountDialog(component, ['agent:25'], true)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(preflightDeleteBackupSources).toHaveBeenCalledTimes(5)
+    expect(wrapper.text()).toContain(en.protection.backupsPage.deleteAgentCheckTimedOut)
+    expect(wrapper.text()).toContain(otherBlockerLabel)
+    const checkAgain = wrapper.findAll('button').find(button =>
+      button.text() === en.protection.backupsPage.deleteAgentCheckAgain,
+    )
+    expect(checkAgain).toBeDefined()
+    preflightDeleteBackupSources.mockResolvedValueOnce({
+      ...pendingAgentPreflight, blocking: [otherBlocker],
+    })
+    await checkAgain?.trigger('click')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(preflightDeleteBackupSources).toHaveBeenCalledTimes(6)
+    expect(wrapper.text()).not.toContain(en.protection.backupsPage.deleteAgentCheckTimedOut)
+    expect(wrapper.text()).toContain(otherBlockerLabel)
+    expect(wrapper.get('[data-test="confirm-delete"]').attributes('disabled')).toBeDefined()
+    expect(bulkDeleteBackupSources).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('times out a slow recheck without allowing submission', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const slowResponse = deferred<BackupSourceDeletePreflight>()
+    preflightDeleteBackupSources
+      .mockResolvedValueOnce(pendingAgentPreflight)
+      .mockReturnValueOnce(slowResponse.promise)
+    const wrapper = mountDialog(component, ['agent:25'], true)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(10_000)
+
+    const signal = preflightDeleteBackupSources.mock.calls[1]?.[2].signal
+    expect(signal?.aborted).toBe(true)
+    expect(wrapper.text()).toContain(en.protection.backupsPage.deleteAgentCheckTimedOut)
+    slowResponse.resolve(successfulPreflight)
+    await flushPromises()
+    expect(wrapper.get('[data-test="confirm-delete"]').attributes('disabled')).toBeDefined()
+    expect(bulkDeleteBackupSources).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('cancels a scheduled Agent readiness check when the dialog closes', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    preflightDeleteBackupSources.mockResolvedValue(pendingAgentPreflight)
+    const wrapper = mountDialog(component)
+    await flushPromises()
+    await wrapper.setProps({ modelValue: false })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(preflightDeleteBackupSources).toHaveBeenCalledOnce()
+    wrapper.unmount()
   })
 
   it('restores the previous failure banner from the backend without session storage', async () => {
@@ -214,7 +316,7 @@ describe.each([
     await nextTick()
 
     expect(preflightDeleteBackupSources).toHaveBeenCalledOnce()
-    expect(preflightDeleteBackupSources).toHaveBeenCalledWith(['agent:25'], false)
+    expect(preflightDeleteBackupSources).toHaveBeenCalledWith(['agent:25'], false, { signal: expect.any(AbortSignal) })
     expect(wrapper.get('[data-test="preflight-loading"]').text()).toBe('true')
     expect(wrapper.get('[data-test="confirm-delete"]').attributes('disabled')).toBeDefined()
 
@@ -264,7 +366,7 @@ describe.each([
     })
     await flushPromises()
     expect(wrapper.get('[data-test="preflight-disabled"]').text()).toBe('false')
-    expect(preflightDeleteBackupSources).toHaveBeenNthCalledWith(2, ['nas:31'], false)
+    expect(preflightDeleteBackupSources).toHaveBeenNthCalledWith(2, ['nas:31'], false, { signal: expect.any(AbortSignal) })
     wrapper.unmount()
   })
 
@@ -282,7 +384,7 @@ describe.each([
     await flushPromises()
 
     await wrapper.get('[data-test="select-force"]').trigger('click')
-    await nextTick()
+    await flushPromises()
     await wrapper.get('[data-test="force-confirmation"]').trigger('click')
     await nextTick()
     expect(wrapper.get('[data-test="confirm-delete"]').attributes('disabled')).toBeUndefined()

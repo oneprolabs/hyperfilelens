@@ -7,6 +7,10 @@ import DangerForceOption from './DangerForceOption.vue'
 import DangerAdvancedOptions from './DangerAdvancedOptions.vue'
 import ExactKeywordConfirmInput from './ExactKeywordConfirmInput.vue'
 import {
+  AGENT_CAPABILITIES_NOT_READY,
+  type UnregisterCapabilityCheck,
+} from '../composables/useBackupSourceUnregisterPreflight'
+import {
   buildUnregisterImpactItems,
   unregisterReasonLabel,
   type BackupSourceUnregisterDisplayRow,
@@ -31,6 +35,7 @@ const props = withDefaults(defineProps<{
   displayRisks?: BackupSourceDeleteReason[]
   preflightLoading?: boolean
   preflightError?: boolean
+  capabilityCheck?: UnregisterCapabilityCheck | null
   loading?: boolean
   previousFailureTitle?: string
   previousFailureSummary?: string
@@ -44,6 +49,7 @@ const props = withDefaults(defineProps<{
   displayRisks: () => [],
   preflightLoading: false,
   preflightError: false,
+  capabilityCheck: null,
   loading: false,
   previousFailureTitle: '',
   previousFailureSummary: '',
@@ -115,6 +121,10 @@ const displayRisks = computed(() => {
   if (props.displayRisks?.length) return props.displayRisks
   return props.preflight?.risks || []
 })
+
+const blockingReasons = computed(() => (props.preflight?.blocking || []).filter(
+  reason => !props.capabilityCheck || reason.code !== AGENT_CAPABILITIES_NOT_READY,
+))
 
 function reasonLabel(reason: Parameters<typeof unregisterReasonLabel>[0]) {
   return unregisterReasonLabel(reason, t)
@@ -284,8 +294,30 @@ function reasonLabel(reason: Parameters<typeof unregisterReasonLabel>[0]) {
         </ElTable>
       </section>
 
+      <ElAlert
+        v-if="capabilityCheck"
+        :type="capabilityCheck === 'checking' ? 'info' : 'warning'"
+        :closable="false"
+        show-icon
+      >
+        <div class="hfl-flow-action-dialog__preflight-error-content">
+          <span>{{ t(capabilityCheck === 'checking'
+            ? 'protection.backupsPage.deleteAgentCheckPending'
+            : 'protection.backupsPage.deleteAgentCheckTimedOut') }}</span>
+          <ElButton
+            v-if="capabilityCheck === 'timed-out'"
+            type="primary"
+            link
+            :disabled="loading || preflightLoading"
+            @click="emit('retry-preflight')"
+          >
+            {{ t('protection.backupsPage.deleteAgentCheckAgain') }}
+          </ElButton>
+        </div>
+      </ElAlert>
+
       <div
-        v-if="preflight?.blocking?.length"
+        v-if="blockingReasons.length"
         class="hfl-flow-action-dialog__risks"
       >
         <p class="hfl-flow-action-dialog__risks-title">
@@ -293,14 +325,14 @@ function reasonLabel(reason: Parameters<typeof unregisterReasonLabel>[0]) {
         </p>
         <ul>
           <li
-            v-for="(row, idx) in preflight.blocking"
+            v-for="(row, idx) in blockingReasons"
             :key="`b-${idx}`"
           >
             {{ reasonLabel(row) }}
           </li>
         </ul>
         <p class="hfl-flow-action-dialog__risks-hint">
-          {{ preflight.blocking.some(reason => reason.code === 'snapshot_in_use')
+          {{ blockingReasons.some(reason => reason.code === 'snapshot_in_use')
             ? t('ops.task.failureDetails.suggestion.resolve_snapshot_usage')
             : t('protection.backupsPage.deleteBlockingHint') }}
         </p>

@@ -585,9 +585,12 @@ export type BackupSourceDeleteResult = {
   rejected?: Array<{ source_id: string; reasons: BackupSourceDeleteReason[] }>
 }
 
-export async function preflightDeleteBackupSources(ids: string[], force = false) {
+export async function preflightDeleteBackupSources(
+  ids: string[], force = false, options?: { signal?: AbortSignal },
+) {
   return unwrapApiPayload<BackupSourceDeletePreflight>(
     await api<unknown>(`${backupSelectableBase}/delete-preflight/`, {
+      signal: options?.signal,
       method: 'POST',
       body: JSON.stringify({ ids, force }),
       headers: orgHeaders(),

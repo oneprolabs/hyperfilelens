@@ -12,10 +12,8 @@ import { toApiError } from '../lib/errors/normalizer'
 import {
   bulkDeleteBackupSources,
   parseBackupSourceDeleteError,
-  preflightDeleteBackupSources,
   SOURCE_DEREGISTER_CONFIRMATION,
   SOURCE_FORCE_DEREGISTER_CONFIRMATION,
-  type BackupSourceDeletePreflight,
   type BackupSourceDeleteReason,
   type BackupSourceDeleteResult,
 } from '../lib/sourceApi'
@@ -27,6 +25,7 @@ import {
   unregisterFailureToErrorDetails,
   unregisterSyncFailuresBySource,
 } from '../lib/unregisterFailureDetails'
+import { useBackupSourceUnregisterPreflight } from '../composables/useBackupSourceUnregisterPreflight'
 import { useUnregisterFailureHistory } from '../composables/useUnregisterFailureHistory'
 import './backupSourceFlowActionDialog.css'
 
@@ -59,16 +58,12 @@ const { t } = useI18n()
 const advancedExpanded = ref(false)
 const force = ref(false)
 const loading = ref(false)
-const preflightLoading = ref(false)
-const preflight = ref<BackupSourceDeletePreflight | null>(null)
-const preflightError = ref(false)
 const submitErrorReasons = ref<BackupSourceDeleteReason[]>([])
 const lastFailureDetails = ref<ErrorDetailsPayload | null>(null)
 const confirmText = ref('')
 const idempotencyKey = ref('')
 const frozenSourceIds = ref<string[]>([])
 const frozenSources = ref<BackupSourceUnregisterDisplayRow[]>([])
-let preflightRequestSeq = 0
 const confirmationKeyword = computed(() => force.value
   ? SOURCE_FORCE_DEREGISTER_CONFIRMATION
   : SOURCE_DEREGISTER_CONFIRMATION)
@@ -79,6 +74,12 @@ const visible = computed({
 })
 const dialogSourceIds = computed(() => frozenSourceIds.value)
 const dialogSources = computed(() => frozenSources.value)
+const { preflight, preflightLoading, preflightError, capabilityCheck, loadPreflight, resetPreflight } =
+  useBackupSourceUnregisterPreflight({
+    sourceIds: () => dialogSourceIds.value,
+    force: () => force.value,
+    onLoaded: () => { submitErrorReasons.value = [] },
+  })
 
 const title = computed(() =>
   dialogSourceIds.value.length > 1
@@ -120,40 +121,12 @@ const deleteDisabled = computed(() => {
   return false
 })
 
-async function loadPreflight() {
-  const requestSeq = ++preflightRequestSeq
-  const sourceIds = [...dialogSourceIds.value]
-  if (!sourceIds.length) {
-    preflight.value = null
-    preflightError.value = false
-    preflightLoading.value = false
-    return
-  }
-  preflightError.value = false
-  preflightLoading.value = true
-  try {
-    const result = await preflightDeleteBackupSources(sourceIds, force.value)
-    if (requestSeq !== preflightRequestSeq) return
-    preflight.value = result
-    submitErrorReasons.value = []
-  } catch {
-    if (requestSeq !== preflightRequestSeq) return
-    preflight.value = null
-    preflightError.value = true
-  } finally {
-    if (requestSeq === preflightRequestSeq) preflightLoading.value = false
-  }
-}
-
 function resetDialogState() {
   advancedExpanded.value = false
-  preflightRequestSeq += 1
+  resetPreflight()
   force.value = false
   confirmText.value = ''
   idempotencyKey.value = ''
-  preflight.value = null
-  preflightError.value = false
-  preflightLoading.value = false
   submitErrorReasons.value = []
   lastFailureDetails.value = null
 }
@@ -184,6 +157,7 @@ watch(
 )
 
 watch(force, () => {
+  if (!props.modelValue) return
   confirmText.value = ''
   idempotencyKey.value = ''
   void loadPreflight()
@@ -290,6 +264,7 @@ async function confirmDelete() {
       :display-risks="displayRisks"
       :preflight-loading="preflightLoading"
       :preflight-error="preflightError"
+      :capability-check="capabilityCheck"
       :loading="loading"
       :previous-failure-loading="failureHistoryLoading"
       :previous-failure-error="failureHistoryFailed"
