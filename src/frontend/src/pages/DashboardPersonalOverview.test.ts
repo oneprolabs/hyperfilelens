@@ -126,7 +126,7 @@ describe.runIf(__HFL_EXTENSIONS_FRONTEND__)('Personal Overview', () => {
     const quota = wrapper.get('.cockpit-quota')
     expect(quota.get('.panel-link').attributes('href')).toBe('/account/usage')
     expect(quota.findAll('.quota-item__label').map(item => item.text()))
-      .toEqual(['Backup Storage', 'Public Gateway Capacity', 'AI Tokens'])
+      .toEqual(['Backup Storage', 'AI Tokens', 'Public Gateway Capacity'])
     expect(quota.findAll('.quota-item')).toHaveLength(3)
     expect(quota.text()).toContain('1,000,000')
     expect(mocks.api.mock.calls.filter(([path]) => path.includes('/my-usage/'))).toHaveLength(1)
