@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from django.db import connection, transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
 
@@ -224,13 +224,13 @@ MESSAGES = {
 }
 
 
-def _error(reason: str, *, status: int = 409) -> AppError:
+def _error(reason: str, *, status: int = 409, limit_scope: str | None = None) -> AppError:
     return AppError(
         code=f"STORAGE.WRITE_BUDGET_{reason}",
         status=status,
         title=ERROR_MESSAGE,
         diagnostic=MESSAGES.get(reason, f"Repository write budget: {reason}."),
-        meta={"reason": reason},
+        meta={"reason": reason, **({"limit_scope": limit_scope} if limit_scope else {})},
     )
 
 
@@ -608,13 +608,33 @@ def open_prepared_execution(repository, *, node_task=None):
         budget = RepositoryWriteBudget.objects.get(repository=repository)
         if not budget.ready:
             raise _error("RECONCILING")
+        first_backup_delivery = node_task is not None and (
+            node_task.correlation_type, node_task.kind
+        ) in {
+            ("protection.backup", "backup.run"),
+            ("protection.backup", "backup.snapshot.create"),
+            ("protection.backup.policy_prepare", "repository.policy.apply"),
+        } and node_task.delivery_attempt_count == 0 and node_task.dispatched_at is None
+        pool = personal_pool(repository) if first_backup_delivery else None
+        if pool is not None and pool.get("writes_paused"):
+            from apps.iam.resource_access import get_resource_owner_id
+
+            owner = get_resource_owner_id(
+                organization_id=repository.organization_id, resource_type="repository", resource_id=repository.pk,
+            )
+            raise AppError(
+                code="SUBSCRIPTION.RECOVERY_ONLY", status=403,
+                title="New personal backups are paused while the subscription is expired.",
+                meta={"scope": "personal_subscription", "quota_type": "max_storage_bytes", "user_id": owner},
+            )
         if node_task is not None:
             old = budget.executions.filter(node_task_id=node_task.pk).first()
             if old is not None:
                 if old.state != "open":
                     raise _error("EXECUTION_CLOSED", status=403)
                 return old, _execution_token(old.pk)
-        pool = personal_pool(repository)
+        if not first_backup_delivery:
+            pool = personal_pool(repository)
         recovery_maintenance = (node_task.kind == "snapshot.delete" if node_task is not None else (
             _snapshot_cleanup_repository.get() == repository.pk
             or _preparing_controller_operation_id(repository) is not None
@@ -701,25 +721,48 @@ def reserve(
         else:
             raise _error("EXECUTION_CLOSED", status=403)
     headroom = 0 if control_write else FINALIZATION_BYTES
+    repository_shortfall = 0
+    owner_shortfall = 0
+    limit_scope = None
     if cap:
-        available = min(available, cap - _exposure(budget) - headroom)
+        repository_available = cap - _exposure(budget) - headroom
+        repository_shortfall = max(0, minimum - repository_available)
+        if repository_shortfall:
+            limit_scope = "repository"
+        available = min(available, repository_available)
     if pool is not None:
-        available = min(
-            available, pool_limit - _pool_exposure(pool) - headroom
-        )
+        owner_available = pool_limit - _pool_exposure(pool) - headroom
+        owner_shortfall = max(0, minimum - owner_available)
+        if owner_shortfall:
+            limit_scope = "repository_and_owner" if limit_scope else "repository_owner"
+        available = min(available, owner_available)
     if available < minimum:
-        scopes = pool["repository_ids"] if pool is not None else [repository.pk]
-        if RepositoryWriteExecution.objects.filter(
+        scopes = pool["repository_ids"] if owner_shortfall else [repository.pk]
+        competing = RepositoryWriteExecution.objects.filter(
             budget__repository_id__in=scopes,
-            state="uncertain",
             accounted_bytes__gt=0,
-        ).exists():
-            raise _error("UNSETTLED")
-        pending = (
-            budget.executions.filter(state="open").exclude(pk=execution.pk).exists()
+            state__in=(RepositoryWriteExecution.State.OPEN, RepositoryWriteExecution.State.UNCERTAIN),
+        ).exclude(pk=execution.pk).exclude(
+            budget__repository__status=Repository.Status.REMOVED,
+            budget__repository__cleanup_result=Repository.CleanupResult.DELETED,
         )
+        held = {row["state"]: row for row in competing.values("state").annotate(
+            owner=Sum("accounted_bytes"),
+            repository=Sum("accounted_bytes", filter=Q(budget_id=budget.pk)),
+        )}
+        waiting = held.get(RepositoryWriteExecution.State.OPEN, {})
+        uncertain = held.get(RepositoryWriteExecution.State.UNCERTAIN, {})
+        open_repository = waiting.get("repository") or 0
+        open_owner = waiting.get("owner") or 0
+        pending = bool(limit_scope) and repository_shortfall <= open_repository and owner_shortfall <= open_owner
+        if not pending and limit_scope and (
+            repository_shortfall <= open_repository + (uncertain.get("repository") or 0)
+            and owner_shortfall <= open_owner + (uncertain.get("owner") or 0)
+        ):
+            raise _error("UNSETTLED")
         raise _error(
-            "RESERVED" if pending else "EXCEEDED", status=409 if pending else 403
+            "RESERVED" if pending else "EXCEEDED", status=409 if pending else 403,
+            limit_scope=None if pending else limit_scope,
         )
     batch = 64 * 1024 if control_write else BATCH_BYTES
     amount = min(available, max(batch, minimum))

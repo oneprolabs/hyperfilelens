@@ -36,7 +36,13 @@ class RepositoryWriteBudgetView(APIView):
             result = self._post(request, execution_id)
             response = Response(result)
         except AppError as exc:
-            response = Response({"code": exc.code}, status=exc.status)
+            payload = {"code": exc.code}
+            limit_scope = exc.meta.get("limit_scope")
+            if exc.code == "STORAGE.WRITE_BUDGET_EXCEEDED" and limit_scope in (
+                "repository", "repository_owner", "repository_and_owner",
+            ):
+                payload["limit_scope"] = limit_scope
+            response = Response(payload, status=exc.status)
         response["Cache-Control"] = "no-store"
         return response
 
