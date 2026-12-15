@@ -2,7 +2,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18n, normalizeStoredLocale, unregisterLocale } from '../i18n'
-import { installedLangPacks, loadInstalledLangPacks } from './langPacks'
+import { installedLangPacks, loadInstalledLangPacks, refreshInstalledLocaleMessages } from './langPacks'
 
 const zhPack = {
   schema: 2,
@@ -49,6 +49,26 @@ describe('loadInstalledLangPacks', () => {
     expect(installedLangPacks.value).toHaveLength(1)
     expect(installedLangPacks.value[0]?.component_messages).toEqual({ name: 'zh-cn' })
     expect(normalizeStoredLocale('zh-Hant')).toBe('en')
+  })
+
+  it('refreshes a stale installed message catalog without unloading the selected locale', async () => {
+    const catalog = { nav: { home: 'Updated translation' } }
+    let shouldFail = false
+    const fetchMock = vi.fn(async () => jsonResponse(catalog, shouldFail ? 404 : 200))
+    vi.stubGlobal('fetch', fetchMock)
+    installedLangPacks.value = [{ ...zhPack, component_messages: { name: 'zh-cn' } }]
+    i18n.global.setLocaleMessage('zh-hans', { nav: { home: 'Old translation' } })
+    const first = refreshInstalledLocaleMessages('zh-hans')
+    expect(refreshInstalledLocaleMessages('zh-hans')).toBe(first)
+    expect(i18n.global.getLocaleMessage('zh-hans')).toHaveProperty('nav.home', 'Old translation')
+    await first
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledWith('/locales/zh-hans/frontend/messages.json', expect.objectContaining({ cache: 'reload' }))
+    expect(i18n.global.getLocaleMessage('zh-hans')).toMatchObject(catalog)
+    shouldFail = true
+    await refreshInstalledLocaleMessages('zh-hans')
+    expect(i18n.global.getLocaleMessage('zh-hans')).toMatchObject(catalog)
+    expect(installedLangPacks.value[0]?.component_messages).toEqual({ name: 'zh-cn' })
   })
 
   it('maps the backend language identity to the frontend locale', async () => {

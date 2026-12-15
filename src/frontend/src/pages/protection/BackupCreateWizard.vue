@@ -65,6 +65,7 @@ import { backupPathAccessSummaryKey } from '../../lib/backupPathAccessError'
 import { createSourcePathRequests, SOURCE_PATH_WAIT_SECONDS } from '../../lib/sourcePathRequests'
 import { currentUser, getEffectiveOrgKey } from '../../composables/useAuth'
 import { organizationCapabilityAvailable } from '../../lib/organizationCapabilities'
+import { refreshInstalledLocaleMessages } from '../../lib/langPacks'
 import { openErrorDetails } from '../../lib/errors/details'
 import { notifyError, notifySuccess } from '../../lib/notify'
 import { logger } from '../../lib/logger'
@@ -90,6 +91,8 @@ import {
 import {
   backupTargetValidationFailureDetails,
   backupTargetValidationFailureSummary,
+  isManagedStorageValidationFailure,
+  managedClockEstimateTranslationKey,
 } from '../../lib/protectionBackupTargetValidationDetails'
 import {
   createSourceResource,
@@ -237,7 +240,7 @@ function goToStorageRepositoryPage() {
   window.open(href, '_blank', 'noopener,noreferrer')
 }
 
-const { t, locale } = useI18n()
+const { t, te, locale } = useI18n()
 const { has: hasTenantPermission } = useTenantPermissions()
 const bindProxyLeadItems = computed(() => [
   t('addNasRepo.bindProxyLeadItemRecommend'),
@@ -5156,6 +5159,13 @@ const targetValidationCounts = computed(() => {
 })
 
 const targetValidationHasFailures = computed(() => targetValidationCounts.value.failed > 0)
+const hasManagedStorageValidationFailure = computed(() =>
+  Object.values(targetConnectionResults.value).some(isManagedStorageValidationFailure),
+)
+
+function hasActiveTranslation(key: string) {
+  return te(key, locale.value)
+}
 
 function targetConnectionFailureSummary(group: WizardSourceGroup) {
   const result = targetConnectionResult(group.key)
@@ -5164,16 +5174,23 @@ function targetConnectionFailureSummary(group: WizardSourceGroup) {
     result,
     sourceName: group.sourceName,
     t,
+    hasTranslation: hasActiveTranslation,
   })
 }
 
-function showTargetConnectionFailureDetails(group: WizardSourceGroup) {
+async function showTargetConnectionFailureDetails(group: WizardSourceGroup) {
   const result = targetConnectionResult(group.key)
   if (!result || result.status !== 'failed') return
+  const key = managedClockEstimateTranslationKey(result)
+  if (key && !hasActiveTranslation(key)) {
+    await refreshInstalledLocaleMessages(locale.value)
+    if (targetConnectionResult(group.key) !== result) return
+  }
   openErrorDetails(backupTargetValidationFailureDetails({
     result,
     sourceName: group.sourceName,
     t,
+    hasTranslation: hasActiveTranslation,
   }))
 }
 
@@ -5221,6 +5238,12 @@ async function validateCurrentBackupTargets() {
       }
     }
     targetConnectionResults.value = mapped
+    if (response.results.some((result) => {
+      const key = managedClockEstimateTranslationKey(result)
+      return key && !hasActiveTranslation(key)
+    })) {
+      void refreshInstalledLocaleMessages(locale.value)
+    }
     const failed = groups.some((group) => mapped[group.key]?.status !== 'success')
     if (failed) {
       await focusFirstFailedTargetGroup(mapped)
@@ -6414,7 +6437,9 @@ function preserveShallowestPathOrder(paths: string[]) {
       :animated="!embedded"
       :cancel-label="t('protection.backupsPage.btnCancel')"
       :prev-label="t('protection.backupsPage.btnPrev')"
-      :next-label="t('protection.backupsPage.btnNext')"
+      :next-label="createStep === 2 && hasManagedStorageValidationFailure
+        ? t('protection.backupsPage.targetValidationManaged.retry')
+        : t('protection.backupsPage.btnNext')"
       :confirm-label="hasEditRequest ? t('protection.backupsPage.btnSave') : t('protection.backupsPage.btnConfirmCreate')"
       @close="closeCreate"
       @prev="prevCreate"
@@ -8517,7 +8542,9 @@ function preserveShallowestPathOrder(paths: string[]) {
                         class="target-connection-result__details"
                         @click.stop="showTargetConnectionFailureDetails(group)"
                       >
-                        {{ t('feedback.toast.viewDetails') }}
+                        {{ isManagedStorageValidationFailure(targetConnectionResult(group.key)) && targetConnectionResult(group.key)?.task_id
+                          ? t('protection.backupsPage.targetValidationManaged.viewTask')
+                          : t('feedback.toast.viewDetails') }}
                       </button>
                     </div>
                   </div>
@@ -14868,6 +14895,7 @@ function preserveShallowestPathOrder(paths: string[]) {
 .target-connection-result {
   display: flex;
   flex: 0 0 100%;
+  min-width: 0;
   align-items: flex-start;
   gap: 5px;
   font-size: 12px;
@@ -14920,7 +14948,23 @@ function preserveShallowestPathOrder(paths: string[]) {
 }
 
 .target-connection-result--failed {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 5px;
   color: var(--color-error-text);
+}
+
+.target-connection-result--failed .target-connection-result__summary {
+  overflow: visible;
+  white-space: normal;
+}
+
+.target-connection-result--failed .target-connection-result__details {
+  grid-column: 2;
+  justify-self: start;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .target-assignment-issue {

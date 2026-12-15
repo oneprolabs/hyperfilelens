@@ -727,6 +727,10 @@ func (e *Engine) prepareManagedRepositoryLocked(
 		}
 		if ownershipErr != nil {
 			result["error_code"] = "REPOSITORY_OWNERSHIP_INVALID"
+			if mode == repositoryPrepareConnect && isManagedBackupTargetProbe(spec, p) && isS3RequestTimeRejection(ownershipErr) {
+				result["error_code"] = s3RequestTimeRejectedCode
+				return "", nil, result, spec, "object storage rejected the request time"
+			}
 			return "", nil, result, spec, ownershipErr.Error()
 		}
 		result["ownership_verified"] = true
@@ -975,6 +979,11 @@ func (e *Engine) runManagedRepositoryStatus(
 		}
 		if spec.Type != "" {
 			result["repository_type"] = spec.Type
+		}
+		if isManagedBackupTargetProbe(spec, p) && result["error_code"] == nil &&
+			strings.Contains(strings.ToLower(errMsg), "requesttimetooskewed") {
+			result["error_code"] = s3RequestTimeRejectedCode
+			return "failed", result, "object storage rejected the request time"
 		}
 		setRepositoryOwnershipErrorCode(result, errMsg)
 		return "failed", result, errMsg

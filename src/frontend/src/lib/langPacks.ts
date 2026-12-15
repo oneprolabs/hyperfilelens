@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import { i18n, registerLocale, unregisterLocale } from '../i18n'
+import { i18n, normalizeStoredLocale, registerLocale, unregisterLocale } from '../i18n'
 
 export type InstalledLangPack = {
   schema?: number
@@ -55,6 +55,34 @@ function isInstalledLangPack(value: unknown): value is InstalledLangPack {
 
 function isMessageCatalog(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+const messageRefreshes = new Map<InstalledLangPack, Promise<void>>()
+
+// An open page can outlive a language-pack update. Refresh only its installed
+// message catalog, without unregistering the locale or restarting the wizard.
+export function refreshInstalledLocaleMessages(locale: string): Promise<void> {
+  const code = normalizeStoredLocale(locale)
+  const pack = installedLangPacks.value.find(item => item.frontend_code === code)
+  if (!pack) return Promise.resolve()
+  const current = messageRefreshes.get(pack)
+  if (current) return current
+  const refresh = (async () => {
+    try {
+      const response = await fetch(`/locales/${encodeURIComponent(pack.id)}/frontend/messages.json`, {
+        cache: 'reload', signal: AbortSignal.timeout(2500),
+      })
+      if (!response.ok) return
+      const messages: unknown = await response.json()
+      if (isMessageCatalog(messages) && installedLangPacks.value.includes(pack)) {
+        registerLocale(code, messages, [...new Set([pack.backend_code, ...(pack.aliases ?? [])])])
+      }
+    } catch {
+      // Keep the existing translated guidance if the updated pack is unavailable.
+    }
+  })().finally(() => messageRefreshes.delete(pack))
+  messageRefreshes.set(pack, refresh)
+  return refresh
 }
 
 export async function loadInstalledLangPacks(): Promise<void> {
