@@ -2,6 +2,7 @@ import { reactive, readonly } from 'vue'
 import type { ErrorDetailsPayload } from '../errors/details'
 
 export type ToastType = 'success' | 'info' | 'warning' | 'error'
+type ToastAction = { label: string; onClick: () => void | Promise<void> }
 
 export type ToastOptions = {
   type: ToastType
@@ -11,7 +12,8 @@ export type ToastOptions = {
   duration?: number
   copyText?: string
   details?: ErrorDetailsPayload
-  action?: { label: string; onClick: () => void | Promise<void> }
+  action?: ToastAction
+  secondaryAction?: ToastAction
   onClose?: () => void
 }
 
@@ -93,6 +95,7 @@ export function pushToast(options: ToastOptions) {
     existing.copyText = options.copyText
     existing.details = options.details
     existing.action = options.action
+    existing.secondaryAction = options.secondaryAction
     existing.duration = duration
     existing.remainingMs = duration
     existing.repeatCount += 1

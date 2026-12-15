@@ -231,6 +231,23 @@
     "installationContextBanner": "Administrador de la instalación · {org}. Los nuevos recursos pertenecen al propietario activo de esta organización; usted figura como su creador."
   },
   "errors": {
+    "quotaGuidance": {
+      "backupNotStarted": "La copia de seguridad no se inició.",
+      "backupNotCompleted": "La copia de seguridad no se completó.",
+      "messageNotSent": "No se envió el mensaje.",
+      "clarificationNotSent": "No se envió la aclaración.",
+      "chatNotReady": "No se pudo preparar el chat.",
+      "chatNotUpdated": "No se actualizaron los datos del chat.",
+      "updateCapacity": "La instantánea supera la capacidad disponible de la puerta de enlace o una cuota. Los datos anteriores siguen disponibles. Comprueba la capacidad o consulta al administrador antes de reintentar.",
+      "contactOwner": "El almacenamiento del propietario está lleno. Pídele que libere espacio antes de reintentar.",
+      "storage": "Tu almacenamiento de copias está lleno. Libera espacio y vuelve a intentarlo cuando el uso baje del límite.",
+      "storageWithUpgrade": "Tu almacenamiento de copias está lleno. Libera espacio y espera a que baje el uso, o cambia a un plan con más almacenamiento.",
+      "tokens": "Agotaste tu cuota mensual de tokens de IA. Consulta el uso y vuelve a intentarlo tras el restablecimiento.",
+      "tokensWithUpgrade": "Agotaste tu cuota mensual de tokens de IA. Consulta el uso para ver el restablecimiento o cambia a un plan con más tokens.",
+      "assignedTokens": "Alcanzaste el límite de tokens de IA. Consulta el uso o pregunta al administrador.",
+      "gatewayUsage": "Los datos seleccionados superan la capacidad disponible. Consulta tu uso, selecciona menos datos o espera a que haya capacidad.",
+      "sharedGateway": "La puerta de enlace compartida no tiene capacidad suficiente. Espera a que haya capacidad o contacta al administrador."
+    },
     "pageLoad": {
       "update": {
         "title": "Una versión más nueva está lista",
@@ -324,7 +341,20 @@
       "backupAlreadyRunning": "Una copia de seguridad está empezando o funcionando para esta fuente. Detenga o espere a que termine antes de continuar.",
       "restoreAlreadyRunning": "Una tarea de restauración ya se está ejecutando para esta fuente.",
       "notificationFeishuRejected": "Feishu no aceptó el mensaje de prueba. Compruebe la configuración del robot.",
-      "subscriptionQuotaRequestAction": "Solicitar aumento de cuota"
+      "subscriptionQuotaRequestAction": "Solicitar aumento de cuota",
+      "personalMonthlyTokensFull": "Has agotado tu cuota mensual de tokens de IA. Consulta el uso de tu suscripción para ver la fecha de restablecimiento.",
+      "personalBackupStorageFull": "El almacenamiento personal de copias de seguridad del propietario del repositorio está lleno.",
+      "personalQuotaViewPlans": "Ver planes",
+      "personalQuotaViewUsage": "Ver uso",
+      "personalSubscriptionExpired": "Esta suscripción personal ha caducado.",
+      "personalBackupBlocked": "La suscripción personal ha caducado y la copia de seguridad no se ha iniciado.",
+      "personalBackupBlockedReview": "La suscripción personal ha caducado y la copia de seguridad no se ha iniciado. Puedes consultar las opciones disponibles en la página de suscripción.",
+      "personalBackupQuotaContactOwner": "La copia de seguridad no se ha iniciado porque la cuota de almacenamiento del propietario del repositorio está agotada. Pídele al propietario que resuelva el problema y vuelve a intentarlo.",
+      "personalBackupQuotaUpgrade": "La copia de seguridad no se ha iniciado porque tu cuota de almacenamiento está agotada. Libera espacio y vuelve a intentarlo cuando el uso registrado esté por debajo del límite, o cambia a un plan con más almacenamiento.",
+      "personalBackupQuotaFreeSpace": "La copia de seguridad no se ha iniciado porque tu cuota de almacenamiento está agotada. Libera espacio de almacenamiento y vuelve a intentarlo cuando el uso registrado esté por debajo del límite.",
+      "personalRestoreWindowEnded": "El plazo para restaurar las copias de seguridad personales ha terminado.",
+      "personalRestorePaymentPending": "Espera a que se confirme el pago antes de volver a intentar la restauración.",
+      "personalRecoveryViewSubscription": "Ver suscripción"
     }
   },
   "feedback": {
@@ -486,6 +516,14 @@
     "switchOrganizationFailed": "No se pudo cambiar de organización. Sigues en la organización actual. Actualiza la lista de organizaciones e inténtalo de nuevo."
   },
   "notificationsPage": {
+    "scheduledBackup": {
+      "title": "Copia de seguridad programada omitida",
+      "namedTitle": "Copia de seguridad programada omitida: {name}",
+      "quotaReached": "Se ha alcanzado una cuota de la suscripción.",
+      "repositoryFull": "El repositorio de copias de seguridad está lleno.",
+      "usageUnavailable": "No se pudo verificar el uso del almacenamiento.",
+      "subscriptionExpired": "La suscripción del propietario del repositorio ha caducado."
+    },
     "title": "Notificaciones",
     "subtitle": "Mensajes y actualizaciones enviados a usted en esta organización.",
     "notification": "Notificación",
@@ -518,6 +556,7 @@
     "publicGatewayCapacity": "Capacidad de acceso público",
     "aiRequests": "Uso de IA",
     "aiTokens": "Tokens de IA",
+    "monthlyAiTokens": "Tokens de IA mensuales",
     "aiTokensHint": "Uso acumulado; no se restablece cada mes.",
     "sourceHosts": "Hosts de origen",
     "sourceNas": "Orígenes NAS",
@@ -596,6 +635,8 @@
     "quotaTitle": "Límites de recursos",
     "personalPipelineSubtitle": "Origen de producción → Almacenamiento de copias de seguridad → Simulacro de recuperación",
     "personalStorageLimit": "Límite",
+    "personalBackupPaused": "Copias de seguridad en pausa",
+    "personalAiPaused": "Acceso a la IA en pausa",
     "quotaAllUnlimited": "Todos los límites actuales de recursos son ilimitados.",
     "quotaUnavailable": "La información de cuotas no está disponible temporalmente.",
     "taskStatisticsUnavailable": "Las estadísticas de tareas no están disponibles temporalmente. Actualice la página para volver a intentarlo.",
@@ -5489,14 +5530,21 @@
     "metricsPending": "Esperando la primera sincronización",
     "metricsUnavailable": "No se pudieron recuperar los datos de capacidad del repositorio",
     "refreshUsage": "Actualizar uso",
-    "quotaUsageOrganization": "El uso de almacenamiento de la organización está incompleto. No se puede iniciar la copia de seguridad.",
+    "quotaUsageOrganization": "La copia de seguridad no se inició porque el uso del almacenamiento de la organización está incompleto.",
     "quotaUsageOpenRepository": "Abrir el repositorio {name} en una pestaña nueva",
-    "quotaUsageInstance": "El uso de almacenamiento de la instancia está incompleto. Contacte con el administrador de la plataforma.",
-    "quotaUsageUnknownScope": "El uso de la cuota de almacenamiento está incompleto. No se pudo identificar el ámbito afectado.",
+    "quotaUsageInstance": "La copia de seguridad no se inició porque el uso del almacenamiento de la instancia está incompleto.",
+    "quotaUsageUnknownScope": "La copia de seguridad no se inició porque el uso del almacenamiento está incompleto. No se pudo identificar el ámbito de la cuota afectada.",
+    "quotaUsageOrganizationUser": "La copia de seguridad no se inició porque no se pudo verificar el uso del almacenamiento del propietario del repositorio.",
+    "quotaUsageViewRepository": "Ver repositorio",
+    "quotaUsageViewRepositories": "Ver repositorios de almacenamiento",
+    "quotaUsageCopyDiagnostics": "Copiar información de diagnóstico",
+    "quotaUsageAdminAssistance": "¿Necesita ayuda de su administrador?",
+    "quotaUsageShareDiagnostics": "Copie la información de diagnóstico y envíela a su administrador para que pueda investigar.",
+    "quotaUsageMeasurementIncomplete": "No se pudo medir por completo el uso del almacenamiento de copias de seguridad.",
     "quotaUsageTargetNotEnough": "El repositorio de destino puede haberse medido correctamente mientras otros repositorios del ámbito de la cuota siguen sin medir. Esto no confirma que se haya superado el límite de capacidad.",
     "quotaUsageRepositoryRecovery": "Abrir repositorios: Pulse los nombres de los repositorios indicados abajo para abrir sus detalles.",
     "quotaUsageRefreshStep": "Actualizar uso: Pulse «Actualizar uso» y espere a que «Estado del cálculo de uso» muestre «Disponible».",
-    "quotaUsageTroubleshootStep": "Si el cálculo falla: Compruebe la conexión del repositorio, las credenciales, los permisos y, cuando corresponda, el host Proxy responsable. Contacte con el administrador si el problema persiste.",
+    "quotaUsageTroubleshootStep": "Si el cálculo falla: Compruebe la conexión del repositorio, las credenciales, los permisos y, cuando corresponda, el host Proxy responsable.",
     "quotaUsageRetryStep": "Reintentar la copia: Espere a que se restablezca el cálculo de uso de todos los repositorios afectados y vuelva a pulsar «Crear copia ahora».",
     "quotaUsageContactAdmin": "Solicite al administrador de la organización o de la plataforma que identifique los repositorios con uso incompleto y restaure su recopilación. Compruebe la cuota global antes de reintentar; actualizar solo el repositorio de destino puede no resolver este error.",
     "usageRefreshQueued": "La medición del uso se puso en cola.",
@@ -10872,12 +10920,20 @@
     "unavailable": "La creación de organizaciones está deshabilitada o se alcanzó el límite de tu cuenta.",
     "failed": "No se pudo crear la organización."
   },
+  "platformSupport": {
+    "assistance": "¿Necesita ayuda del equipo de soporte de HyperFileLens?",
+    "shareDiagnostics": "Copie la información de diagnóstico y envíela al equipo de soporte de HyperFileLens para que pueda investigar.",
+    "contact": "Contactar con soporte",
+    "storageEscalation": "Contacte con el equipo de soporte de HyperFileLens para investigar los datos de uso de almacenamiento que faltan antes de reintentar la copia de seguridad."
+  },
   "accountUsage": {
     "title": "Uso de recursos",
     "resources": "Uso de recursos",
     "general": "General",
     "loadFailed": "No se pudo cargar el uso de recursos. Inténtalo de nuevo.",
     "denied": "No tienes permiso para consultar este uso de recursos.",
+    "requestAccess": "Solicite a su administrador permiso para ver el uso de recursos.",
+    "persistentFailure": "Si el uso de recursos sigue sin cargarse, pida ayuda a su administrador.",
     "knownUsage": "Uso confirmado: {value}.",
     "limitNotConfigured": "Sin configurar",
     "storageMetadataHint": "Incluye los metadatos del repositorio.",

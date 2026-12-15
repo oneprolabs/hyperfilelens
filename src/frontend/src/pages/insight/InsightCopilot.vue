@@ -6,6 +6,7 @@ import { ElMessage } from 'element-plus'
 
 defineOptions({ name: 'InsightCopilot' })
 import { apiErrorMessage, type ApiError } from '../../lib/api'
+import { presentError, resolveChatUpdateCapacityGuidance, resolveErrorCode } from '../../lib/errors'
 import { normalizeThrownError } from '../../lib/errors'
 import {
   beginSessionRunSubmission,
@@ -439,6 +440,7 @@ const copilotReadiness = computed((): CopilotReadiness => {
 })
 
 const showActiveChat = computed(() => activeSession.value != null)
+const dataUpdateQuotaNotice = computed(() => resolveChatUpdateCapacityGuidance(activeSession.value?.data_update, t))
 
 function sessionCleanupInProgress(session: LensSessionLink | SessionRow) {
   return session.lifecycle_status === 'failed'
@@ -704,7 +706,7 @@ async function retryProvision(row: SessionRow) {
       void pollSessionLifecycle(row.id)
     }
   } catch (err) {
-    ElMessage.error({ message: apiErrorMessage(err, t('errors.generic.requestFailed')), grouping: true })
+    presentError(err, { kind: 'mutation', operation: 'copilot-create' }, t, t('errors.generic.requestFailed'))
   }
 }
 
@@ -746,7 +748,7 @@ async function newChatFromSession(row: SessionRow) {
     if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
       reuseRequestKeys.delete(row.id)
     }
-    ElMessage.error({ message: apiErrorMessage(err, t('insight.copilot.startChatFailed')), grouping: true })
+    presentError(err, { kind: 'mutation', operation: 'copilot-create' }, t, t('insight.copilot.startChatFailed'))
   } finally {
     reuseSubmittingId.value = null
   }
@@ -958,7 +960,11 @@ async function submitClarification(runUuid: string, requestId: string, answer: s
     )
   } catch (error) {
     clarificationResetToken.value += 1
-    ElMessage.error({ message: apiErrorMessage(error, t('insight.copilot.clarificationFailed')), grouping: true })
+    if (['SUBSCRIPTION.QUOTA_EXCEEDED', 'SUBSCRIPTION.RECOVERY_ONLY'].includes(resolveErrorCode(error))) {
+      presentError(error, { kind: 'mutation', operation: 'copilot-clarify' }, t, t('insight.copilot.clarificationFailed'))
+    } else {
+      ElMessage.error({ message: apiErrorMessage(error, t('insight.copilot.clarificationFailed')), grouping: true })
+    }
   }
 }
 
@@ -1271,8 +1277,12 @@ async function submitQuestion(
         ).catch(() => undefined)
       }
     }
-    const message = apiErrorMessage(err, t('errors.generic.requestFailed'))
-    ElMessage.error({ message, grouping: true })
+    if (['SUBSCRIPTION.QUOTA_EXCEEDED', 'SUBSCRIPTION.RECOVERY_ONLY'].includes(resolveErrorCode(err))) {
+      presentError(err, { kind: 'mutation', operation: 'copilot-send' }, t, t('errors.generic.requestFailed'))
+    } else {
+      const message = apiErrorMessage(err, t('errors.generic.requestFailed'))
+      ElMessage.error({ message, grouping: true })
+    }
     await copilotStore.syncSession(sessionId, syncHandlers, activeSessionId.value).catch(() => undefined)
   }
 }
@@ -1479,7 +1489,15 @@ onUnmounted(() => {
           class="chat-data-update-note"
           role="status"
         >
-          {{ t('insight.copilot.dataUpdateFailedNotice') }}
+          {{ dataUpdateQuotaNotice ?? t('insight.copilot.dataUpdateFailedNotice') }}
+          <button
+            v-if="dataUpdateQuotaNotice && canUseChat && activeSession?.lifecycle_status === 'ready' && activeSession.knowledge_source != null"
+            type="button"
+            class="ml-2 underline"
+            @click="openChatDataUpdate(activeSession)"
+          >
+            {{ t('insight.copilot.updateChatData') }}
+          </button>
         </p>
         <p
           v-else-if="['pending', 'running'].includes(activeSession?.data_update?.status || '')"

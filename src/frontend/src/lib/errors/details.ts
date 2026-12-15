@@ -6,6 +6,7 @@ export type ErrorEntity = {
   id: string | number
   name: string
   type: 'source' | 'repository' | 'node' | 'child_task'
+  repositoryTab?: string
   error?: string
 }
 
@@ -30,6 +31,7 @@ export type ErrorDetailsPayload = {
   taskType?: string
   /** R7 — per-source / repository / node / child-task detail */
   entities?: ErrorEntity[]
+  quotaUsageRepositoryOrg?: string
   /** R4 — which step failed */
   failedStep?: string
   /** R4 — partial / warning residue details */

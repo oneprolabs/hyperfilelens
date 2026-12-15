@@ -174,7 +174,8 @@ import {
   cancelProtectionBackupTask,
   type StartBackupTaskResultItem,
 } from '../../lib/protectionBackupTaskApi'
-import { backupQuotaUsageDetails, backupStartResultMessage } from '../../lib/protectionBackupTaskPresentation'
+import { backupQuotaUsageDetails, backupStartResultMessage, quotaUsageRepositoryLocation, selectBackupStartFailure } from '../../lib/protectionBackupTaskPresentation'
+import { canAccessPersonalBilling, currentUser, getEffectiveOrgKey } from '../../composables/useAuth'
 import { cancelProtectionRestoreTask } from '../../lib/protectionRestoreTaskApi'
 import {
   type ProtectionStopConfirmItem,
@@ -212,6 +213,7 @@ import {
 } from '../../lib/restoreApi'
 import { apiErrorMessage, apiErrorMessageI18n } from '../../lib/api'
 import { toApiError } from '../../lib/errors/normalizer'
+import { presentError, resolveErrorCode, resolvePersonalBillingAction } from '../../lib/errors'
 import {
   backupTargetValidationFailureDetails,
   backupTargetValidationFailureSummary,
@@ -5473,21 +5475,53 @@ function onBackupTaskSelection(rows: FlowSourceRow[]) {
 }
 
 async function showBackupStartFailure(result: StartBackupTaskResultItem) {
+  if (result.error_code === 'SUBSCRIPTION.QUOTA_EXCEEDED' || result.error_code === 'SUBSCRIPTION.RECOVERY_ONLY') {
+    presentError({ status: 403, errorCode: result.error_code, message: result.message, meta: result.error_meta },
+      { kind: 'mutation', operation: 'backup-start' }, t, t('errors.generic.requestFailed'))
+    return
+  }
   if (result.error_code !== 'SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE') {
     ElMessage.warning({ message: backupStartResultMessage(result, t), grouping: true })
     return
   }
+  await showBackupQuotaUsageUnavailable(result.error_meta)
+}
+
+async function showBackupQuotaUsageUnavailable(meta?: Record<string, unknown>, traceId?: string) {
+  const accountId = currentUser.value?.id
+  const org = getEffectiveOrgKey()
+  const isCurrent = () => !flowDisposed && accountId !== undefined && currentUser.value?.id === accountId && getEffectiveOrgKey() === org
+  if (!isCurrent()) return
+  const scope = typeof meta?.scope === 'string' ? meta.scope : undefined
+  const ids = Array.isArray(meta?.blocking_repository_ids)
+    ? [...new Set(meta.blocking_repository_ids.filter((id): id is number => Number.isSafeInteger(id) && id > 0))]
+    : []
+  const list = quotaUsageRepositoryLocation(hasTenantPermission, org)
   let repositories: StorageRepository[] = []
-  if (result.error_meta?.scope === 'organization' && result.error_meta.blocking_repository_ids?.length) {
-    const ids = [...new Set(result.error_meta.blocking_repository_ids)]
+  if (scope === 'organization' && list && ids.length) {
     const resolved = await Promise.allSettled(ids.map((id) => getStorageRepository(id)))
-    repositories = resolved.flatMap((item) => item.status === 'fulfilled' ? [item.value] : [])
+    if (!isCurrent()) return
+    repositories = resolved.flatMap((item) => item.status === 'fulfilled'
+      && quotaUsageRepositoryLocation(hasTenantPermission, org, item.value) ? [item.value] : [])
   }
-  const details = backupQuotaUsageDetails(result, repositories, t)
+  const details = backupQuotaUsageDetails({ error_meta: {
+    scope, blocking_repository_ids: ids, blocking_repositories_truncated: meta?.blocking_repositories_truncated === true,
+  } }, repositories, t, canAccessPersonalBilling())
+  details.traceId = traceId
+  const repositoryList = scope === 'instance' || scope === 'organization_user' ? undefined : list
+  if (repositoryList) details.quotaUsageRepositoryOrg = org
+  const focused = details.entities?.length === 1
+    ? quotaUsageRepositoryLocation(hasTenantPermission, org, { id: Number(details.entities[0].id), repo_type: details.entities[0].repositoryTab || '' })
+    : undefined
+  const destination = focused || repositoryList
   notifyWarning({
     message: details.summary,
     details,
     showDetails: true,
+    action: destination ? {
+      label: t(focused ? 'repositoriesPage.quotaUsageViewRepository' : 'repositoriesPage.quotaUsageViewRepositories'),
+      onClick: async () => { if (isCurrent()) await router.push(destination) },
+    } : undefined,
     dedupeKey: 'backup-start:quota-usage-unavailable',
   })
 }
@@ -5515,9 +5549,13 @@ async function startSelectedBackupTasks() {
   if (startBackupSubmitting.value) {
     return
   }
+  const accountId = currentUser.value?.id
+  const org = getEffectiveOrgKey()
+  const isCurrent = () => !flowDisposed && accountId !== undefined && currentUser.value?.id === accountId && getEffectiveOrgKey() === org
   startBackupSubmitting.value = true
   try {
     await refreshStep3State(sources.map((source) => source.id))
+    if (!isCurrent()) return
     if (sources.some((source) => sourceRuntimeHasActiveBackup(source.id))) {
       ElMessage.info({ message: t('protection.backupsPage.msgBackupActiveBlocksActions'), grouping: true })
       return
@@ -5528,39 +5566,51 @@ async function startSelectedBackupTasks() {
       return
     }
     const result = await startProtectionBackupTasks(startBackupTaskPayloadForSources(runnableSources))
+    if (!isCurrent()) return
     markBackupStartAwaitingRuntime(result.results)
+    const failed = selectBackupStartFailure(result.results)
     try {
       await refreshStep3State(runnableSources.map((source) => source.id))
     } catch {
+      if (!isCurrent()) return
       ElMessage.warning({
         message: t('protection.backupsPage.msgStartBackupAcceptedRefreshFailed'),
         grouping: true,
       })
+      if (failed) await showBackupStartFailure(failed)
       return
     }
+    if (!isCurrent()) return
     if (result.created_count > 0) {
       ElMessage.success({
         message: t('protection.backupsPage.msgStartBackupIncrementalHint'),
         grouping: true,
       })
-      const failed = result.results.find((item) => item.status === 'failed' || item.status === 'skipped')
-      if (failed?.message) {
+      if (failed) {
         await showBackupStartFailure(failed)
       }
+      return
+    }
+    if (failed) {
+      await showBackupStartFailure(failed)
       return
     }
     if (result.results.some((item) => item.status === 'conflict')) {
       ElMessage.info({ message: t('protection.backupsPage.msgStartBackupAllRunning'), grouping: true })
       return
     }
-    const failed = result.results.find((item) => item.status === 'failed' || item.status === 'skipped')
-    if (failed?.message) {
-      await showBackupStartFailure(failed)
-      return
-    }
     ElMessage.warning({ message: t('protection.backupsPage.msgSourceNoBackupConfig'), grouping: true })
   } catch (err) {
-    showApiErrorI18n(err, t('errors.generic.requestFailed'))
+    if (!isCurrent()) return
+    const code = resolveErrorCode(err)
+    if (code === 'SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE') {
+      const error = toApiError(err)
+      await showBackupQuotaUsageUnavailable(error.meta, error.traceId)
+    } else if (['SUBSCRIPTION.QUOTA_EXCEEDED', 'SUBSCRIPTION.RECOVERY_ONLY'].includes(code)) {
+      presentError(err, { kind: 'mutation', operation: 'backup-start' }, t, t('errors.generic.requestFailed'))
+    } else {
+      showApiErrorI18n(err, t('errors.generic.requestFailed'))
+    }
   } finally {
     startBackupSubmitting.value = false
   }
@@ -10423,14 +10473,38 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
         error,
         () => refreshRecoverySourceRuntime(sourceIds),
       )) return
-      showApiErrorI18n(error, t('errors.generic.requestFailed'))
+      presentError(error, { kind: 'mutation' }, t, t('errors.generic.requestFailed'))
       return
     }
 
     const submittedSourceIds = normalizeSourceIdList(outcome.succeeded.map((item) => item.sourceId))
+    if (outcome.failed.length) {
+      const summary = t('protection.backupsPage.msgRecoveryPartialSubmitted', {
+        done: outcome.succeeded.length,
+        failed: outcome.failed.length,
+      })
+      const billingAction = outcome.failed.map(({ error }) => resolvePersonalBillingAction(error, t)).find(Boolean)
+      notifyWarning({
+        message: summary,
+        dedupeKey: `restore-partial:${submittedSourceIds.join(',')}`,
+        showDetails: true,
+        details: {
+          title: summary,
+          summary,
+          severity: 'warning',
+          entities: outcome.failed.map(({ sourceId, error }) => ({
+            id: sourceId,
+            name: flowRowFromSourceId(sourceId)?.name || sourceId,
+            type: 'source',
+            error: apiErrorMessageI18n(error, t, t('errors.generic.requestFailed')),
+          })),
+        },
+        action: billingAction ? { label: billingAction.label, onClick: async () => { await router.push(billingAction.location) } } : undefined,
+      })
+    }
     if (isFixedSnapshotRestore.value) {
       fixedRestoreDirty.value = false
-      notifySuccess({
+      if (!outcome.failed.length) notifySuccess({
         message: t('protection.backupsPage.msgRecoverySubmitted'),
         dedupeKey: `restore-submitted:${submittedSourceIds.join(',')}`,
       })
@@ -10438,15 +10512,7 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
       return
     }
     recOpen.value = false
-    if (outcome.failed.length) {
-      notifyWarning({
-        message: t('protection.backupsPage.msgRecoveryPartialSubmitted', {
-          done: outcome.succeeded.length,
-          failed: outcome.failed.length,
-        }),
-        dedupeKey: `restore-partial:${submittedSourceIds.join(',')}`,
-      })
-    } else {
+    if (!outcome.failed.length) {
       notifySuccess({
         message: mode === 'plan'
           ? t('protection.backupsPage.msgRecoveryPlanSubmitted')
@@ -10462,7 +10528,7 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
     })
   } catch (error) {
     if (toApiError(error).status === 403) void resourcePermissions.refresh({ invalidate: true })
-    showApiErrorI18n(error, t('errors.generic.requestFailed'))
+    presentError(error, { kind: 'mutation' }, t, t('errors.generic.requestFailed'))
   } finally {
     recSubmitting.value = false
   }

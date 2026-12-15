@@ -27,6 +27,7 @@ import { useTenantPermissions } from '../../composables/useTenantPermissions'
 import { currentUser, getEffectiveOrgKey } from '../../composables/useAuth'
 import { useKnowledgeSourceForm, type BackupScopePickerNode, type KnowledgeSourceType } from '../../composables/useKnowledgeSourceForm'
 import { apiErrorMessage } from '../../lib/api'
+import { presentError, resolveQuotaGuidance } from '../../lib/errors'
 import { isManagedChatGatewayReselectionError } from '../../lib/managedChatGateway'
 import { formatBytes } from '../../lib/kopiaProgress'
 import { snapshotOptionLabel } from '../../lib/snapshotPicker'
@@ -382,7 +383,7 @@ const submitBlocker = computed<SubmitBlocker | null>(() => {
   if (reasons.includes('capacity_exceeded')) {
     return {
       code: 'selection_preview',
-      message: t('insight.copilot.capacityExceeded'),
+      message: capacityGuidance.value?.message ?? t('insight.copilot.capacityExceeded'),
     }
   }
   if (reasons.includes('capacity_unavailable')) {
@@ -395,6 +396,11 @@ const submitBlocker = computed<SubmitBlocker | null>(() => {
   }
   return null
 })
+const capacityGuidance = computed(() => currentUser.value?.access_profile?.organization_mode === 'personal'
+  && selectionAdmission.value?.admission.reasons.includes('capacity_exceeded')
+  ? resolveQuotaGuidance({ status: 403, errorCode: 'SUBSCRIPTION.QUOTA_EXCEEDED',
+    meta: { scope: selectionAdmission.value.capacity.scope, quota_type: 'max_public_gateway_capacity_bytes' } }, 'copilot-create', t)
+  : null)
 const footerSubmitBlockReason = computed(() => (
   submitBlocker.value?.code === 'backup_source'
     || submitBlocker.value?.code === 'public_gateway'
@@ -625,7 +631,7 @@ async function createChat() {
       createIdempotencyKey = null
       createRequestFingerprint = ''
     }
-    ElMessage.error({ message: apiErrorMessage(error, t('insight.copilot.startChatFailed')), grouping: true })
+    presentError(error, { kind: 'mutation', operation: 'copilot-create' }, t, t('insight.copilot.startChatFailed'))
   } finally {
     submitting.value = false
   }
@@ -1364,6 +1370,9 @@ onBeforeUnmount(() => {
           class="form-submit-hint"
         >
           {{ footerSubmitBlockReason }}
+          <RouterLink v-for="action in capacityGuidance?.actions" :key="action.location" :to="action.location" class="ml-2 underline">
+            {{ action.label }}
+          </RouterLink>
         </p>
         <ElButton @click="router.push('/insight/copilot')">
           {{ t('common.cancel') }}

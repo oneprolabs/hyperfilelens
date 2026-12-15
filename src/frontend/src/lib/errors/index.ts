@@ -15,5 +15,5 @@ export {
   resolveErrorMessageI18n,
   type TranslateFn,
 } from './resolver'
-export { presentError } from './presenter'
+export { presentError, resolveChatUpdateCapacityGuidance, resolvePersonalBillingAction, resolveQuotaGuidance } from './presenter'
 export { resolveQuotaIncreaseRequestPath } from './resolver'

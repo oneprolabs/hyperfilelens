@@ -231,6 +231,23 @@
     "installationContextBanner": "安装管理员 · {org}。新资源由该组织的有效所有者持有，创建者仍记录为您。"
   },
   "errors": {
+    "quotaGuidance": {
+      "backupNotStarted": "备份未启动。",
+      "backupNotCompleted": "备份未完成。",
+      "messageNotSent": "消息未发送。",
+      "clarificationNotSent": "补充答复未提交。",
+      "chatNotReady": "对话未能创建完成。",
+      "chatNotUpdated": "对话数据未更新。",
+      "updateCapacity": "快照超出网关可用容量或额度，仍可使用之前的数据。请先确认可用容量，或联系管理员后再试。",
+      "contactOwner": "仓库所有者的备份存储额度已满。请联系所有者释放空间后再试。",
+      "storage": "你的备份存储额度已满。请释放空间，待用量低于上限后再试。",
+      "storageWithUpgrade": "你的备份存储额度已满。释放空间并等用量低于上限后再试，或升级到存储额度更高的套餐。",
+      "tokens": "本月 AI Token 已用完。请查看用量确认重置日期，重置后再试。",
+      "tokensWithUpgrade": "本月 AI Token 已用完。请查看用量并在额度重置后再试，或升级到 AI Token 额度更高的套餐。",
+      "assignedTokens": "你的 AI Token 已达到限额。请查看用量，或联系管理员确认额度。",
+      "gatewayUsage": "所选数据超出公共数据网关当前可用容量。请查看资源用量，减少所选数据，或待容量可用后再试。",
+      "sharedGateway": "共享数据网关容量不足。请等容量可用后再试，或联系管理员。"
+    },
     "pageLoad": {
       "update": {
         "title": "新版本已准备就绪",
@@ -324,7 +341,20 @@
       "backupAlreadyRunning": "该备份源的备份正在启动或运行。请先停止备份或等待其完成，再继续操作。",
       "restoreAlreadyRunning": "该备份源已有恢复任务正在运行",
       "notificationFeishuRejected": "飞书未接受测试消息，请检查机器人设置。",
-      "subscriptionQuotaRequestAction": "申请提额"
+      "subscriptionQuotaRequestAction": "申请提额",
+      "personalMonthlyTokensFull": "你的本月 AI Token 额度已用完。请在订阅用量中查看重置日期。",
+      "personalBackupStorageFull": "仓库所有者的个人备份存储额度已满。",
+      "personalQuotaViewPlans": "查看套餐",
+      "personalQuotaViewUsage": "查看用量",
+      "personalSubscriptionExpired": "此个人订阅已过期。",
+      "personalBackupBlocked": "个人订阅已过期，备份未启动。",
+      "personalBackupBlockedReview": "个人订阅已过期，备份未启动。你可以在订阅页查看后续选项。",
+      "personalBackupQuotaContactOwner": "备份未启动：仓库所有者的备份存储额度已满。请联系仓库所有者处理后再试。",
+      "personalBackupQuotaUpgrade": "备份未启动：你的备份存储额度已满。你可以释放备份存储空间，待用量更新并低于上限后再试；也可以升级到存储额度更高的套餐。",
+      "personalBackupQuotaFreeSpace": "备份未启动：你的备份存储额度已满。请释放备份存储空间，待用量更新并低于上限后再试。",
+      "personalRestoreWindowEnded": "个人备份的恢复窗口已结束。",
+      "personalRestorePaymentPending": "请等待付款确认后再重试恢复。",
+      "personalRecoveryViewSubscription": "查看订阅"
     }
   },
   "feedback": {
@@ -486,6 +516,14 @@
     "switchOrganizationFailed": "无法切换组织，当前组织未改变。请刷新组织列表后重试。"
   },
   "notificationsPage": {
+    "scheduledBackup": {
+      "title": "定时备份已跳过",
+      "namedTitle": "定时备份已跳过：{name}",
+      "quotaReached": "已达到订阅配额。",
+      "repositoryFull": "备份仓库已满。",
+      "usageUnavailable": "无法核验存储用量。",
+      "subscriptionExpired": "仓库所有者的订阅已过期。"
+    },
     "title": "通知",
     "subtitle": "此组织中发送给您的消息和更新。",
     "notification": "通知",
@@ -518,6 +556,7 @@
     "publicGatewayCapacity": "公共网关容量",
     "aiRequests": "AI 用量",
     "aiTokens": "AI Token",
+    "monthlyAiTokens": "每月 AI Token",
     "aiTokensHint": "按累计用量统计，不按月重置。",
     "sourceHosts": "源端主机",
     "sourceNas": "源端 NAS",
@@ -596,6 +635,8 @@
     "quotaTitle": "资源限制",
     "personalPipelineSubtitle": "生产源 → 备份存储 → 恢复演练",
     "personalStorageLimit": "限额",
+    "personalBackupPaused": "备份已暂停",
+    "personalAiPaused": "AI 使用已暂停",
     "quotaAllUnlimited": "当前资源均不设上限。",
     "quotaUnavailable": "暂时无法获取额度信息。",
     "taskStatisticsUnavailable": "暂时无法获取任务统计，请刷新重试。",
@@ -5489,14 +5530,21 @@
     "metricsPending": "等待第一次同步",
     "metricsUnavailable": "无法检索存储仓库容量数据",
     "refreshUsage": "刷新用量",
-    "quotaUsageOrganization": "组织存储用量统计不完整，暂时无法启动备份。",
+    "quotaUsageOrganization": "备份未启动：组织存储用量统计不完整。",
     "quotaUsageOpenRepository": "在新标签页打开仓库 {name}",
-    "quotaUsageInstance": "实例存储用量统计不完整，请联系平台管理员处理。",
-    "quotaUsageUnknownScope": "存储配额用量统计不完整，暂时无法确定受影响的配额范围。",
+    "quotaUsageInstance": "备份未启动：实例存储用量统计不完整。",
+    "quotaUsageUnknownScope": "备份未启动：存储用量统计不完整，暂时无法确定受影响的配额范围。",
+    "quotaUsageOrganizationUser": "备份未启动：暂时无法确认仓库所有者的存储用量。",
+    "quotaUsageViewRepository": "查看仓库",
+    "quotaUsageViewRepositories": "查看存储仓库",
+    "quotaUsageCopyDiagnostics": "复制诊断信息",
+    "quotaUsageAdminAssistance": "需要管理员协助？",
+    "quotaUsageShareDiagnostics": "请复制诊断信息并转交管理员，以便排查。",
+    "quotaUsageMeasurementIncomplete": "备份存储用量统计不完整。",
     "quotaUsageTargetNotEnough": "目标仓库测量成功，不代表配额范围内所有仓库均已完成测量；其他仓库用量未知时仍可能阻止备份。这不表示容量已超限。",
     "quotaUsageRepositoryRecovery": "打开仓库：点击下方仓库名称，进入详情。",
     "quotaUsageRefreshStep": "刷新用量：点击“刷新用量”，等待“用量统计状态”显示“可用”。",
-    "quotaUsageTroubleshootStep": "若统计失败：检查仓库连接、凭据、权限及所属代理主机（如适用）；仍失败时联系管理员。",
+    "quotaUsageTroubleshootStep": "若统计失败：检查仓库连接、凭据、权限及所属代理主机（如适用）。",
     "quotaUsageRetryStep": "重试备份：确认所有受影响仓库的用量统计恢复后，再点击“立即备份”。",
     "quotaUsageContactAdmin": "请联系组织或平台管理员，定位配额范围内用量统计不完整的仓库并恢复采集，确认整体配额可用后再重试备份。仅刷新目标仓库可能无法解决此问题。",
     "usageRefreshQueued": "用量测量已排队。",
@@ -10872,12 +10920,20 @@
     "unavailable": "创建组织功能已关闭，或已达到账号的组织数量限制。",
     "failed": "无法创建组织。"
   },
+  "platformSupport": {
+    "assistance": "需要 HyperFileLens 支持协助？",
+    "shareDiagnostics": "请复制诊断信息并发给 HyperFileLens 支持团队，以便排查。",
+    "contact": "联系支持",
+    "storageEscalation": "请联系 HyperFileLens 支持团队排查缺失的存储用量统计，再重试备份。"
+  },
   "accountUsage": {
     "title": "资源用量",
     "resources": "资源用量",
     "general": "常规",
     "loadFailed": "无法加载资源用量，请重试。",
     "denied": "你没有查看此资源用量的权限。",
+    "requestAccess": "请向管理员申请查看资源用量的权限。",
+    "persistentFailure": "如果重试后仍无法获取用量，请联系管理员协助排查。",
     "knownUsage": "已确认用量：{value}。",
     "limitNotConfigured": "未配置",
     "storageMetadataHint": "包含仓库元数据。",

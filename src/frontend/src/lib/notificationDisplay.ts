@@ -12,9 +12,24 @@ const quotaOutcomes: Record<string, Outcome> = {
   'Quota request cancelled': 'cancelled',
 }
 
+const scheduledBackupReasons: Record<string, string> = {
+  'A subscription quota has been reached.': 'quotaReached',
+  'The backup repository is full.': 'repositoryFull',
+  'Storage usage could not be verified.': 'usageUnavailable',
+  "The repository owner's subscription has expired.": 'subscriptionExpired',
+}
+
 /** Format known generated text; preserve unfamiliar messages and administrator notes. */
 export function notificationDisplay(notification: UserNotification, t: Translate) {
   const fallback = taskAlertNotificationDisplay(notification, t)
+  if (notification.kind === 'scheduled_backup') {
+    const name = /^Scheduled backup skipped: (.+)$/s.exec(notification.title)?.[1]
+    const reason = scheduledBackupReasons[notification.summary || '']
+    return {
+      title: name ? t('notificationsPage.scheduledBackup.namedTitle', { name }) : t('notificationsPage.scheduledBackup.title'),
+      summary: reason ? t(`notificationsPage.scheduledBackup.${reason}`) : fallback.summary,
+    }
+  }
   if (['managed_storage_owner', 'managed_storage_admin'].includes(notification.kind)) {
     const key = notification.title === 'Backup Storage Preparation Failed' ? 'failed'
       : notification.title === 'Backup Storage Ready' ? 'ready' : undefined

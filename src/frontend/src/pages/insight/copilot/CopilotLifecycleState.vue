@@ -8,6 +8,7 @@ import {
   conversionWarningsForDisplay,
 } from '../../../lib/conversionSummary'
 import { apiErrorMessageI18n } from '../../../lib/api'
+import { resolveQuotaGuidance } from '../../../lib/errors'
 import { copilotWarningLabel } from '../../../lib/copilotDisplay'
 import type { LensSessionLink } from '../../../lib/lensApi'
 import { formatBytes } from '../../../lib/kopiaProgress'
@@ -152,7 +153,10 @@ const showFailedConversionPanel = computed(() => Boolean(
   && (countsLabel.value || problemItems.value.length || conversion.value.error || conversionWarnings.value.length),
 ))
 const genericLifecycleError = computed(() => t('insight.copilot.genericLifecycleError'))
+const quotaGuidance = computed(() => resolveQuotaGuidance({ status: 403,
+  errorCode: props.session.lifecycle_error_code, meta: props.session.lifecycle_error_meta }, 'copilot-create', t))
 const lifecycleErrorMessage = computed(() => {
+  if (quotaGuidance.value) return quotaGuidance.value.message
   const message = props.session.lifecycle_error_message?.trim() || genericLifecycleError.value
   const errorCode = props.session.lifecycle_error_code?.trim()
   if (!errorCode) return message
@@ -358,6 +362,9 @@ function stepLabel(index: number) {
       <span class="copilot-lifecycle-icon is-failed"><AlertCircle :size="30" /></span>
       <h2>{{ t('insight.copilot.couldNotPrepareChat') }}</h2>
       <p>{{ lifecycleErrorMessage }}</p>
+      <RouterLink v-for="action in quotaGuidance?.actions" :key="action.location" :to="action.location" class="underline">
+        {{ action.label }}
+      </RouterLink>
       <p v-if="session.cleanup_intent === 'none' && session.knowledge_source">
         {{ t(conversionRecoveryPaused ? 'insight.copilot.retainedConversionRetryHint' : 'insight.copilot.retainedRetryHint') }}
       </p>

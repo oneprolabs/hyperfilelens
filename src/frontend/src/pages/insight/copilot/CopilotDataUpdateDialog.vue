@@ -7,6 +7,7 @@ import DangerConfirmDialog from '../../../components/DangerConfirmDialog.vue'
 import '../../../components/backupSourceFlowActionDialog.css'
 import '../../../styles/snapshot-picker.css'
 import { apiErrorMessage } from '../../../lib/api'
+import { presentError, resolveChatUpdateCapacityGuidance } from '../../../lib/errors'
 import { compareSnapshotsNewestFirst, isNewerSnapshot, snapshotOptionLabel } from '../../../lib/snapshotPicker'
 import { lifecycleStatusTagAttrs } from '../../../lib/statusTag'
 import {
@@ -227,7 +228,7 @@ async function submit() {
     emit('update:modelValue', false)
     ElMessage.success(t('insight.copilot.dataUpdateQueued'))
   } catch (error) {
-    ElMessage.error(apiErrorMessage(error, t('errors.generic.requestFailed')))
+    presentError(error, { kind: 'mutation', operation: 'copilot-update' }, t, t('errors.generic.requestFailed'))
   } finally {
     saving.value = false
   }
@@ -276,7 +277,7 @@ async function confirmAbandon() {
         class="chat-update-error"
         role="alert"
       >
-        {{ session.data_update.error }}
+        {{ resolveChatUpdateCapacityGuidance(session.data_update, t) ?? session.data_update.error }}
       </p>
       <div class="chat-update-field">
         <label

@@ -2,8 +2,16 @@ import type { StartBackupTaskResultItem } from './protectionBackupTaskApi'
 import type { StorageRepository } from './storageRepositoryApi'
 import type { ErrorDetailsPayload } from './errors/details'
 import { resolveErrorMessageI18n } from './errors/resolver'
+import { protectionPages, type ProtectionPermissionCheck } from './protectionAccess'
 
 type Translate = (key: string) => string
+
+export function selectBackupStartFailure(results: StartBackupTaskResultItem[]) {
+  const failures = results.filter(item => (item.status === 'failed' || item.status === 'skipped')
+    && (item.error_code || item.message))
+  return failures.find(item => item.error_code === 'SUBSCRIPTION.QUOTA_EXCEEDED'
+    || item.error_code === 'SUBSCRIPTION.RECOVERY_ONLY') ?? failures[0]
+}
 
 const validationErrorLocaleKeys: Record<string, string> = {
   AGENT_UPGRADE_REQUIRED: 'protection.backupsPage.provisionStatusUpgradeRequired',
@@ -32,16 +40,19 @@ export function backupStartResultMessage(
 }
 
 export function backupQuotaUsageDetails(
-  result: StartBackupTaskResultItem,
+  result: Pick<StartBackupTaskResultItem, 'error_meta'>,
   repositories: StorageRepository[],
   t: Translate,
+  usesPlatformSupport = false,
 ): ErrorDetailsPayload {
+  const escalation = t(usesPlatformSupport
+    ? 'platformSupport.storageEscalation' : 'repositoriesPage.quotaUsageContactAdmin')
   if (result.error_meta?.scope === 'organization_user') {
-    const summary = t('personalUserLimits.storageUnavailable')
+    const summary = t('repositoriesPage.quotaUsageOrganizationUser')
     return {
       title: summary, summary, severity: 'warning',
       errorCode: 'SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE',
-      reasons: [], resolutions: [t('repositoriesPage.quotaUsageContactAdmin')],
+      reasons: [], resolutions: [escalation],
       entities: [],
     }
   }
@@ -68,15 +79,31 @@ export function backupQuotaUsageDetails(
             'repositoriesPage.quotaUsageTroubleshootStep',
             'repositoriesPage.quotaUsageRetryStep',
           ].map(t)
-        : [t('repositoriesPage.quotaUsageContactAdmin')]),
+        : [escalation]),
       ...(visible.length < ids.size || result.error_meta?.blocking_repositories_truncated
-        ? [t('repositoriesPage.quotaUsageContactAdmin')]
+        ? [escalation]
         : []),
     ].filter((value, index, values) => values.indexOf(value) === index),
     entities: visible.map((repository) => ({
       id: repository.id,
       name: repository.name,
       type: 'repository',
+      repositoryTab: repository.repo_type,
     })),
   }
+}
+
+export function quotaUsageRepositoryLocation(
+  has: ProtectionPermissionCheck, org: string, repository?: Pick<StorageRepository, 'id' | 'repo_type'>,
+) {
+  const path = '/node/repositories'
+  const entry = protectionPages.find(page => page.to.startsWith(`${path}?tab=`)
+    && (!repository || page.to === `${path}?tab=${repository.repo_type}`)
+    && has(page.permission, false, page.capability))
+  if (!entry) return undefined
+  return { path, query: {
+    tab: entry.to.split('=')[1],
+    ...(org ? { org } : {}),
+    ...(repository ? { focus: String(repository.id) } : {}),
+  } }
 }

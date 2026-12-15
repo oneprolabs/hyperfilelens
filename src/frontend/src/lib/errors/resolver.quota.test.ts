@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   resolveErrorMessage,
   resolveErrorMessageI18n,
+  resolvePersonalQuotaAction,
+  resolvePersonalRecoveryPath,
   resolveQuotaIncreaseRequestPath,
 } from './resolver'
 
@@ -34,6 +36,23 @@ function t(key: string, params?: Record<string, unknown>) {
 }
 
 describe('subscription quota error messages', () => {
+  it('offers subscription review for the affected restore owner, but not during pending payment', () => {
+    const meta = { scope: 'personal_subscription', user_id: 17 }
+    const ended = { status: 403, errorCode: 'SUBSCRIPTION.RESTORE_WINDOW_ENDED', meta }
+    const pending = { status: 409, errorCode: 'SUBSCRIPTION.PAYMENT_CONFIRMATION_PENDING', meta }
+    expect(resolveErrorMessage(ended)).toContain('restore window has ended')
+    expect(resolvePersonalRecoveryPath(ended, 17)).toBe('/account/subscription')
+    expect(resolvePersonalRecoveryPath(ended, 18)).toBeNull()
+    expect(resolveErrorMessage(pending)).toContain('Wait for payment confirmation')
+    expect(resolvePersonalRecoveryPath(pending, 17)).toBeNull()
+  })
+  it('directs only the affected owner to the current subscription during recovery', () => {
+    const error = { status: 403, errorCode: 'SUBSCRIPTION.RECOVERY_ONLY', meta: { scope: 'personal_subscription', user_id: 17 } }
+    expect(resolveErrorMessage(error)).toContain('expired')
+    expect(resolvePersonalRecoveryPath(error, 17)).toBe('/account/subscription')
+    expect(resolvePersonalRecoveryPath(error, 18)).toBeNull()
+    expect(resolvePersonalQuotaAction(error, 17)).toBeNull()
+  })
   it('identifies user limits without offering an organization quota increase', () => {
     const error = {
       status: 403, errorCode: 'SUBSCRIPTION.QUOTA_EXCEEDED',
@@ -150,5 +169,18 @@ describe('subscription quota error messages', () => {
         meta: { quota_type: 'max_users', scope: 'instance' },
       }),
     ).toBeNull()
+  })
+
+  it('uses monthly personal token copy and only offers a purchasable upgrade to its owner', () => {
+    const meta = { scope: 'personal_subscription', quota_type: 'ai_tokens', user_id: 17, upgrade_available: true }
+    const error = { status: 403, errorCode: 'SUBSCRIPTION.QUOTA_EXCEEDED', meta }
+    expect(resolveErrorMessage(error)).toContain('monthly AI Token')
+    expect(resolveQuotaIncreaseRequestPath(error)).toBeNull()
+    expect(resolvePersonalQuotaAction(error, 17)).toBe('plans')
+    expect(resolvePersonalQuotaAction(error, 18)).toBeNull()
+    expect(resolvePersonalQuotaAction(error, undefined)).toBeNull()
+    expect(resolvePersonalQuotaAction({ ...error, meta: { ...meta, upgrade_available: false } }, 17)).toBe('usage')
+    expect(resolvePersonalQuotaAction({ ...error, meta: { ...meta, quota_type: 'max_public_gateway_capacity_bytes' } }, 17)).toBeNull()
+    expect(resolveQuotaIncreaseRequestPath({ ...error, meta: { quota_type: 'ai_tokens' } })).toBeNull()
   })
 })
