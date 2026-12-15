@@ -13,6 +13,8 @@ from django.urls import reverse
 from rest_framework.exceptions import NotFound
 from rest_framework.test import APIClient
 
+from common.errors import AppError
+
 from apps.iam.services.registration_service import provision_registered_user_tenant
 from apps.lens_bridge.api.serializers import (
     LensRunCreateSerializer,
@@ -1345,7 +1347,8 @@ class CopilotSessionApiTests(TestCase):
 
     @patch("apps.lens_bridge.services.usage.register_usage_run")
     @patch("apps.lens_bridge.api.views.sl_client.request_json")
-    def test_clarification_binds_the_continuation_run(self, request_json, register_usage):
+    @patch("apps.lens_bridge.services.copilot.enforce_copilot_token_quota")
+    def test_clarification_binds_the_continuation_run(self, check_quota, request_json, register_usage):
         self._mark_session_ready()
         parent_uuid = uuid.uuid4()
         continuation_uuid = uuid.uuid4()
@@ -1381,21 +1384,66 @@ class CopilotSessionApiTests(TestCase):
         )
         register_usage.assert_called_once()
 
-        duplicate = self.client.post(
-            reverse(
-                "lens-copilot-session-clarification",
-                kwargs={"pk": self.session.pk, "run_uuid": parent_uuid},
-            ),
-            {"request_id": "clarification-1", "answer": "Use the API service."},
-            format="json",
-            HTTP_X_ORG_KEY=self.org.key,
-        )
+        with patch("apps.lens_bridge.services.maintenance.sourcelens_maintenance_active", return_value=True):
+            duplicate = self.client.post(
+                reverse(
+                    "lens-copilot-session-clarification",
+                    kwargs={"pk": self.session.pk, "run_uuid": parent_uuid},
+                ),
+                {"request_id": "clarification-1", "answer": "Use the API service."},
+                format="json",
+                HTTP_X_ORG_KEY=self.org.key,
+            )
 
         self.assertEqual(duplicate.status_code, 201)
         duplicate_payload = duplicate.json().get("data", duplicate.json())
         self.assertEqual(duplicate_payload["uuid"], str(continuation_uuid))
         self.assertEqual(request_json.call_count, 2)
         register_usage.assert_called_once()
+        check_quota.assert_called_once()
+
+    @patch("apps.lens_bridge.api.views.sl_client.request_json")
+    @patch("apps.subscription.services.interface.enforce_user_quota")
+    def test_clarification_does_not_create_continuation_after_quota_rejection(self, check_quota, request_json):
+        self._mark_session_ready()
+        parent_uuid = uuid.uuid4()
+        self.session.active_run_uuid = parent_uuid
+        self.session.active_run_status = "awaiting_user_input"
+        self.session.save(update_fields=["active_run_uuid", "active_run_status", "updated_at"])
+        request_json.return_value = {"uuid": str(parent_uuid), "status": "awaiting_user_input"}
+        check_quota.side_effect = AppError(
+            code="SUBSCRIPTION.QUOTA_EXCEEDED", status=403,
+            meta={"scope": "personal_subscription", "quota_type": "ai_tokens"},
+        )
+        response = self.client.post(
+            reverse("lens-copilot-session-clarification", kwargs={"pk": self.session.pk, "run_uuid": parent_uuid}),
+            {"request_id": "clarification-quota", "answer": "Continue"},
+            format="json", HTTP_X_ORG_KEY=self.org.key,
+        )
+        self.assertEqual(response.status_code, 403, response.content)
+        problem = response.json()["data"]
+        self.assertEqual(problem["code"], "SUBSCRIPTION.QUOTA_EXCEEDED")
+        self.assertEqual(problem["meta"]["scope"], "personal_subscription")
+        request_json.assert_called_once()
+        self.assertEqual(request_json.call_args.args[0], "GET")
+        self.assertFalse(LensRunSubmission.objects.filter(session_link=self.session).exists())
+
+    @patch("apps.lens_bridge.services.maintenance.sourcelens_maintenance_active", return_value=True)
+    @patch("apps.lens_bridge.api.views.sl_client.request_json")
+    def test_new_clarification_is_blocked_during_maintenance(self, request_json, _maintenance):
+        self._mark_session_ready()
+        parent_uuid = uuid.uuid4()
+        self.session.active_run_uuid = parent_uuid
+        self.session.active_run_status = "awaiting_user_input"
+        self.session.save(update_fields=["active_run_uuid", "active_run_status", "updated_at"])
+        response = self.client.post(
+            reverse("lens-copilot-session-clarification", kwargs={"pk": self.session.pk, "run_uuid": parent_uuid}),
+            {"request_id": "maintenance", "answer": "Continue"},
+            format="json", HTTP_X_ORG_KEY=self.org.key,
+        )
+        self.assertEqual(response.status_code, 503, response.content)
+        request_json.assert_not_called()
+        self.assertFalse(LensRunSubmission.objects.filter(session_link=self.session).exists())
 
     @patch("apps.lens_bridge.api.views.sl_client.stream_binary")
     @patch("apps.lens_bridge.api.views.sl_client.request_json")
