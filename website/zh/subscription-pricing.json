@@ -3,7 +3,7 @@
   "chooseInProduct": "登录后，可在产品内查看和选择套餐。",
   "nav": "套餐与定价",
   "title": "个人版套餐",
-  "intro": "比较个人版各套餐的备份存储、公共网关容量和 AI Token 配额。",
+  "intro": "比较个人版各套餐的备份存储、AI Token 和公共网关容量配额。",
   "cycle": "计费周期",
   "monthly": "月付",
   "yearly": "年付",

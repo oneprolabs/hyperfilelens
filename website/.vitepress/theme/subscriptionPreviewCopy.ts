@@ -5,7 +5,7 @@ export const subscriptionPreviewEnabled = import.meta.env.DEV && import.meta.env
 export const subscriptionPreviewCopy = {
   en: {
     signInToStart: 'Sign In to Get Started', chooseInProduct: 'After signing in, you can view and choose plans in the product.',
-    nav: 'Pricing', title: 'Personal Edition plans', intro: 'Compare backup storage, public gateway capacity, and AI Token allowances for Personal Edition.',
+    nav: 'Pricing', title: 'Personal Edition plans', intro: 'Compare backup storage, AI Token allowances, and public gateway capacity for Personal Edition.',
     cycle: 'Billing cycle', monthly: 'Monthly', yearly: 'Yearly', discount: 'Save 1 Month’s Fees',
     perMonth: '/ month', billedYearly: '{price} billed yearly', billedMonthly: 'Billed monthly', noPayment: 'No payment required', save: 'Save {price} vs. 12 monthly payments',
     storage: 'backup storage capacity', tokens: 'AI Tokens per month', gateway: 'public gateway capacity',
@@ -16,7 +16,7 @@ export const subscriptionPreviewCopy = {
   zh,
   es: {
     signInToStart: 'Iniciar sesión para empezar', chooseInProduct: 'Después de iniciar sesión, podrás consultar y elegir un plan desde el producto.',
-    nav: 'Precios', title: 'Planes de la edición personal', intro: 'Compara el almacenamiento de copias de seguridad, la capacidad de la puerta de enlace pública y la cuota de tokens de IA.',
+    nav: 'Precios', title: 'Planes de la edición personal', intro: 'Compara el almacenamiento de copias de seguridad, la cuota de tokens de IA y la capacidad de la puerta de enlace pública.',
     cycle: 'Ciclo de facturación', monthly: 'Mensual', yearly: 'Anual', discount: 'Ahorra 1 mes',
     perMonth: '/ mes', billedYearly: '{price} al año', billedMonthly: 'Facturación mensual', noPayment: 'Sin pago', save: 'Ahorra {price} frente a 12 pagos mensuales',
     storage: 'de capacidad de almacenamiento de copias', tokens: 'tokens de IA al mes', gateway: 'de capacidad de la puerta de enlace pública',

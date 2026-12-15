@@ -12,6 +12,7 @@ import Dashboard from './Dashboard.vue'
 
 const mocks = vi.hoisted(() => ({ api: vi.fn(), user: null as unknown }))
 vi.mock('../lib/api', () => ({ api: mocks.api }))
+vi.mock('@ext/platform/personal-billing/contribution', () => ({ accountDashboardLink: () => null }))
 vi.mock('../composables/useAuth', () => ({
   get currentUser() { return mocks.user },
   getEffectiveOrgKey: () => (mocks.user as typeof user).value.access_profile.org_key,
@@ -123,7 +124,7 @@ describe.runIf(__HFL_EXTENSIONS_FRONTEND__)('Personal Overview', () => {
     const quota = wrapper.get('.cockpit-quota')
     expect(quota.get('.panel-link').attributes('href')).toBe('/account/usage')
     expect(quota.findAll('.quota-item__label').map(item => item.text()))
-      .toEqual(['Backup Storage', 'Public Gateway Capacity', 'AI Tokens'])
+      .toEqual(['Backup Storage', 'AI Tokens', 'Public Gateway Capacity'])
     expect(quota.findAll('.quota-item')).toHaveLength(3)
     expect(quota.text()).toContain('1M')
     expect(mocks.api.mock.calls.filter(([path]) => path.includes('/my-usage/'))).toHaveLength(1)

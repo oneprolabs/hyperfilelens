@@ -1,6 +1,6 @@
 /** Shared Personal user policy contract. Values cross JSON as exact integers. */
 export const PERSONAL_USER_QUOTA_METERS = [
-  'max_storage_bytes', 'max_public_gateway_capacity_bytes', 'ai_tokens',
+  'max_storage_bytes', 'ai_tokens', 'max_public_gateway_capacity_bytes',
 ] as const
 export type PersonalUserQuotaMeter = typeof PERSONAL_USER_QUOTA_METERS[number]
 export type PersonalUserLimits = Record<PersonalUserQuotaMeter, number>
