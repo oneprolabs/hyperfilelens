@@ -67,6 +67,38 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn("Generate a complete", str(error.exception))
         self.response.read.assert_not_called()
 
+    def test_wizard_submit_distinguishes_quota_from_permissions(self):
+        endpoint = "wizard/drafts/00000000-0000-0000-0000-000000000001/submit/"
+        self.response.status = 403
+        for code, meta, expected in (
+            ("SUBSCRIPTION.QUOTA_EXCEEDED", {
+                "scope": "personal_subscription", "quota_type": "max_storage_bytes",
+                "next_action": "view_personal_subscription_plans",
+            }, "Account > Subscription > Plans"),
+            ("SUBSCRIPTION.QUOTA_EXCEEDED", {"scope": "organization"}, "Review Resource Usage"),
+            ("BACKUP.REPOSITORY_QUOTA_EXCEEDED", {}, "configured storage limit"),
+            ("UNKNOWN", {}, "organization and permissions"),
+        ):
+            with self.subTest(code=code, meta=meta):
+                self.response.read.return_value = json.dumps({"data": {"code": code, "meta": meta, "title": KEY}}).encode()
+                with self.assertRaisesRegex(hflctl.Failure, expected) as error:
+                    self.client.request(endpoint, KEY, payload={})
+                self.assertNotIn(KEY, str(error.exception))
+
+    def test_wizard_restore_payment_hold_is_not_a_draft_conflict(self):
+        endpoint = "wizard/drafts/00000000-0000-0000-0000-000000000001/submit/"
+        self.response.status = 409
+        for code, expected in (
+            ("SUBSCRIPTION.PAYMENT_CONFIRMATION_PENDING", "Wait for payment confirmation"),
+            ("AGENT_INTEGRATION.TARGET_MISSING", "restore destination is missing"),
+        ):
+            with self.subTest(code=code):
+                self.response.read.reset_mock()
+                self.response.read.return_value = json.dumps({"data": {"code": code}}).encode()
+                with self.assertRaisesRegex(hflctl.Failure, expected):
+                    self.client.request(endpoint, KEY, payload={})
+                self.response.read.assert_called_once()
+
     def test_context_uses_https_and_returns_only_known_fields(self):
         self.serve(dict(CONTEXT, secret=KEY))
         self.assertEqual(self.client.context(KEY), dict(CONTEXT, instance=ORIGIN))

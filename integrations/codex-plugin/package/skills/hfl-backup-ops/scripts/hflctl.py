@@ -51,24 +51,25 @@ AUTH_FAILURES = {
 }
 
 
-def integration_problem(response):
-    # The body is untrusted. Callers must allowlist the values used on stderr.
+def response_problem(response):
+    # The error body is untrusted. Only callers' allowlisted codes may reach
+    # stderr; never print error titles, diagnostics, paths or other raw fields.
     try:
         limit = 8192
         raw = response.read(limit + 1)
         envelope = json.loads(raw.decode("utf-8")) if len(raw) <= limit else None
         data = envelope.get("data") if isinstance(envelope, dict) else None
         if isinstance(data, dict) and isinstance(data.get("code"), str):
-            prefix = "AGENT_INTEGRATION."
-            if data["code"].startswith(prefix):
-                return data["code"][len(prefix):], data
+            return data
     except (OSError, ValueError, RecursionError, http.client.HTTPException):
         pass
-    return None, {}
+    return {}
 
 
-def integration_error_code(response):
-    return integration_problem(response)[0]
+def integration_error_code(response, *, problem=None):
+    code = (response_problem(response) if problem is None else problem).get("code", "")
+    prefix = "AGENT_INTEGRATION."
+    return code[len(prefix):] if code.startswith(prefix) else None
 
 
 def unauthorized_failure(response):
@@ -110,8 +111,9 @@ CONFIGURATION_FAILURES = {
 }
 
 
-def wizard_conflict(response):
-    code, problem = integration_problem(response)
+def wizard_conflict(response, *, problem=None):
+    problem = response_problem(response) if problem is None else problem
+    code = integration_error_code(response, problem=problem)
     if code in CONFIGURATION_FAILURES:
         message = "[AGENT_INTEGRATION.{}] {}".format(code, CONFIGURATION_FAILURES[code])
         meta = problem.get("meta")
@@ -131,6 +133,35 @@ def wizard_conflict(response):
     if code in DESTINATION_FAILURES:
         return Failure("[AGENT_INTEGRATION.{}] {}".format(code, DESTINATION_FAILURES[code]))
     return Failure("The HFL draft changed, expired, or cannot be created; reload its current state.")
+
+
+def wizard_backup_quota_failure(problem):
+    code = problem.get("code")
+    meta = problem.get("meta")
+    meta = meta if isinstance(meta, dict) else {}
+    if code == "SUBSCRIPTION.QUOTA_EXCEEDED":
+        if (meta.get("scope") == "personal_subscription" and meta.get("quota_type") == "max_storage_bytes"
+                and meta.get("next_action") == "view_personal_subscription_plans"):
+            message = "Your personal backup storage is full. Open Account > Subscription > Plans to review upgrade options."
+        else:
+            message = "A storage quota blocked this backup. Review Resource Usage or ask the administrator which limit was reached."
+    elif code == "BACKUP.REPOSITORY_QUOTA_EXCEEDED":
+        message = "The repository reached its configured storage limit. Review repository settings or free space before retrying."
+    elif code == "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE":
+        message = "HFL could not verify storage usage. Review Resource Usage or retry later."
+    elif code == "SUBSCRIPTION.RECOVERY_ONLY":
+        message = ("Your subscription is in recovery. Open Account > Subscription before retrying the backup."
+                   if meta.get("next_action") == "view_personal_subscription" else
+                   "The repository owner's subscription is in recovery. Do not retry the backup until the owner reviews their subscription.")
+    elif code == "SUBSCRIPTION.RESTORE_WINDOW_ENDED":
+        message = ("The restore window has ended. Open Account > Subscription before retrying."
+                   if meta.get("next_action") == "view_personal_subscription" else
+                   "The restore window has ended. Ask the repository owner to review their subscription before retrying.")
+    elif code == "SUBSCRIPTION.PAYMENT_CONFIRMATION_PENDING":
+        message = "Restores are paused. Wait for payment confirmation before retrying."
+    else:
+        return None
+    return Failure("[{}] {}".format(code, message))
 
 
 def matches(pattern, value):
@@ -234,6 +265,13 @@ class Client:
                         raise Failure("HFL could not issue this Windows enrollment (HTTP 409); inspect any existing enrollment before requesting a new one.")
                     if endpoint == "wizard/windows-install-command/" and status == 404:
                         raise Failure("This HFL instance does not provide direct Windows installation commands (HTTP 404); use the HFL console or upgrade the instance.")
+                    if status in (403, 409, 503) and endpoint.startswith("wizard/drafts/") and endpoint.endswith("/submit/"):
+                        body = response_problem(response)
+                        quota_failure = wizard_backup_quota_failure(body)
+                        if quota_failure is not None:
+                            raise quota_failure
+                        if status == 409:
+                            raise wizard_conflict(response, problem=body)
                     if status == 409 and endpoint.startswith("wizard/"):
                         raise wizard_conflict(response)
                     if status == 404 and endpoint.startswith("wizard/"):

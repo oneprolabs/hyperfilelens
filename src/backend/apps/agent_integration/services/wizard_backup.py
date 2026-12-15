@@ -114,6 +114,24 @@ def _lock_identity(request):
     return lock_identity(request)
 
 
+def backup_admission_failure(code, meta, *, user_id):
+    if code not in {"SUBSCRIPTION.QUOTA_EXCEEDED", "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE",
+                    "BACKUP.REPOSITORY_QUOTA_EXCEEDED", "SUBSCRIPTION.RECOVERY_ONLY"}:
+        return {}
+    meta = meta or {}
+    result = {"error_code": code}
+    for key in ("scope", "quota_type"):
+        if key in meta:
+            result[key] = meta[key]
+    if (code == "SUBSCRIPTION.QUOTA_EXCEEDED" and meta.get("scope") == "personal_subscription"
+            and meta.get("user_id") == user_id and meta.get("upgrade_available") is True):
+        result["next_action"] = "view_personal_subscription_plans"
+    if code == "SUBSCRIPTION.RECOVERY_ONLY":
+        result["next_action"] = ("view_personal_subscription" if meta.get("scope") == "personal_subscription"
+                                 and meta.get("user_id") == user_id else "contact_repository_owner")
+    return result
+
+
 def receipt(request, draft):
     result = dict(draft.execution_receipt)
     if result.get("task_uuid") and IsOrgReader().has_permission(request, SimpleNamespace(
@@ -154,11 +172,20 @@ def submit(request, draft_id, *, version, confirmation_token):
         data = start_backup_tasks(organization_id=request.auth.organization_id, backup_config_ids=[config_id],
                                   requested_by_id=request.user.pk, trigger_type="manual",
                                   idempotency_key=f"wizard:{draft.pk}:{version}")
-    except (DjangoValidationError, AppError):
+    except AppError as exc:
+        failure = backup_admission_failure(exc.code, exc.meta, user_id=request.user.pk)
+        if failure:
+            raise AppError(code=exc.code, status=exc.status, meta=failure) from None
+        raise wizard.DraftConflict("HFL rejected the backup admission checks; no new task was accepted.") from None
+    except DjangoValidationError:
         raise wizard.DraftConflict("HFL rejected the backup admission checks; no new task was accepted.") from None
     row = data["results"][0] if len(data["results"]) == 1 else {}
     # An active job conflict does not mean this draft has started that job.
     if row.get("status") != "created" or not row.get("task_uuid"):
+        failure = backup_admission_failure(row.get("error_code"), row.get("error_meta"), user_id=request.user.pk)
+        if failure:
+            status = 503 if failure["error_code"] == "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE" else 403
+            raise AppError(code=failure["error_code"], status=status, meta=failure)
         raise wizard.DraftConflict("HFL did not accept a new task. Check the configuration and existing task status before retrying.")
     draft.execution_receipt = {"draft_id": str(draft.pk), "version": version, "backup_config_id": config_id,
                                "task_id": row["task_id"], "task_uuid": row["task_uuid"], "state": "submitted"}

@@ -21,6 +21,7 @@ from apps.protection.models import BackupPolicy, FileFilterRule, BackupConfig, B
 from apps.restore.models import RestorePlan, RestoreRecord
 from apps.source.models import SourceBackupPipelineEntry
 from apps.task.models import Task
+from common.errors import AppError
 
 BASE = "/api/v1/agent-integration/wizard/"
 PROBE = "apps.agent_integration.services.wizard_restore.validate_restore_targets"
@@ -248,6 +249,18 @@ class ExtendedWizardTests(APITestCase):
         self.assertEqual(response.status_code, 409)
         self.assertFalse(RestoreRecord.objects.exists())
         self.assertFalse(IntegrationWizardDraft.objects.get(pk=url.split("/")[-2]).execution_receipt)
+
+    def test_restore_subscription_hold_keeps_its_code_without_submitting(self):
+        url = self.draft("restore", self.selection)
+        _, confirmation = self.confirm(url)
+        error = AppError(code="SUBSCRIPTION.PAYMENT_CONFIRMATION_PENDING", status=409)
+        with (patch(PROBE, return_value={"status": "success"}), patch(
+            "apps.agent_integration.services.wizard_restore.restores.create_manual_restore_record", side_effect=error,
+        )):
+            response = self.submit(url, confirmation)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["data"]["code"], error.code)
+        self.assertFalse(RestoreRecord.objects.exists())
 
     def test_overlapping_source_directories_are_never_restore_destinations(self):
         for path in ("/data", "/data/subdir", "/"):
