@@ -16,11 +16,23 @@ PERSONAL_BILLING_FLAGS = {
     "HFL_PERSONAL_BILLING_SCHEDULE_YEARLY",
     "HFL_PERSONAL_BILLING_DOWNGRADE",
     "HFL_PERSONAL_BILLING_LIVE_RENEWAL",
+    "HFL_PERSONAL_BILLING_NEW_PURCHASES",
 }
 PERSONAL_BILLING_ORIGIN = "HFL_PERSONAL_BILLING_ORIGIN"
+STRIPE_PRICE_KEYS = tuple(
+    f"HFL_STRIPE_PRICE_{plan}_{cycle}" for plan in ("PLUS", "PRO") for cycle in ("MONTHLY", "YEARLY")
+)
+STRIPE_LIVE_PATTERNS = {
+    "HFL_STRIPE_ACCOUNT_ID": r"acct_[A-Za-z0-9]+",
+    "HFL_STRIPE_PORTAL_CONFIGURATION": r"bpc_[A-Za-z0-9]+",
+    "HFL_STRIPE_SECRET_KEY": r"(?:sk|rk)_live_[A-Za-z0-9_]+",
+    "HFL_STRIPE_WEBHOOK_SECRET": r"whsec_[A-Za-z0-9_]+",
+    **{name: r"price_[A-Za-z0-9]+" for name in STRIPE_PRICE_KEYS},
+}
 
 RUNTIME_KEYS = {
     *PERSONAL_BILLING_FLAGS,
+    *STRIPE_LIVE_PATTERNS,
     PERSONAL_BILLING_ORIGIN,
     "HFL_EMAIL_SIGNUP_ENABLED",
     "HFL_EMAIL_CODE_LOGIN_ENABLED",
@@ -146,6 +158,16 @@ def personal_billing_runtime_updates(values: Dict[str, str]) -> Dict[str, str]:
         if not origin or origin.scheme != "https" or not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]+", origin.netloc):
             raise SystemExit(f"{PERSONAL_BILLING_ORIGIN} must be a plain HTTPS origin")
         updates[PERSONAL_BILLING_ORIGIN] = urlunsplit((origin.scheme, origin.netloc, "", "", ""))
+    stripe = {name: values.get(name, "") for name in STRIPE_LIVE_PATTERNS}
+    if any(stripe.values()):
+        if values.get("HFL_DEPLOY_TARGET") != "prod":
+            raise SystemExit("Stripe Live configuration can only be staged for PROD")
+        for name, pattern in STRIPE_LIVE_PATTERNS.items():
+            if not re.fullmatch(pattern, stripe[name]):
+                raise SystemExit(f"Incomplete or invalid Stripe Live configuration: {name}")
+        if len({stripe[name] for name in STRIPE_PRICE_KEYS}) != len(STRIPE_PRICE_KEYS):
+            raise SystemExit("Stripe Live Price IDs must be distinct")
+        updates.update(stripe)
     return updates
 
 

@@ -2,6 +2,7 @@ import zhCopy from '../../../../language-packs/packs/zh-hans/frontend/personal-s
 
 const enCopy = {
   hflStripePaused: 'Stripe payments are off in this environment. No charge will be made.',
+  hflPurchasesUnavailable: 'New subscriptions are not available right now.',
   monthlyUpgradeNote: 'Review the estimated prorated charge before continuing to Stripe.',
   upgradePreviewIntro: 'Review the plan changes and estimated charge. This preview does not create an order or charge you.',
   upgradePreviewFailed: 'The upgrade estimate could not be loaded.',
