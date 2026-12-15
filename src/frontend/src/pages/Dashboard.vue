@@ -112,15 +112,18 @@ const personalStorage = computed(() => personalQuotaItems.value.find(item => ite
 
 function personalUsageValue(item?: UserUsageItem, value: number | null | undefined = item?.used): string {
   if (value == null) return '—'
+  if (item?.key === 'ai_tokens') return new Intl.NumberFormat(locale.value).format(value)
   if (item?.unit === 'bytes') {
-    const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+    const binary = item.key === 'max_public_gateway_capacity_bytes'
+    const base = binary ? 1024 : 1000
+    const units = binary ? ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'] : ['B', 'kB', 'MB', 'GB', 'TB', 'PB']
     let amount = value
     let unit = 0
-    while (amount >= 1024 && unit < units.length - 1) {
-      amount /= 1024
+    while (amount >= base && unit < units.length - 1) {
+      amount /= base
       unit++
     }
-    return `${new Intl.NumberFormat(locale.value, { maximumFractionDigits: amount >= 10 ? 0 : 1 }).format(amount)} ${units[unit]}`
+    return `${new Intl.NumberFormat(locale.value, { maximumFractionDigits: 2 }).format(amount)} ${units[unit]}`
   }
   return new Intl.NumberFormat(locale.value, { notation: 'compact', maximumFractionDigits: 1 }).format(value)
 }

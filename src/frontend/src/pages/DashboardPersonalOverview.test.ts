@@ -12,6 +12,7 @@ import Dashboard from './Dashboard.vue'
 
 const mocks = vi.hoisted(() => ({ api: vi.fn(), user: null as unknown }))
 vi.mock('../lib/api', () => ({ api: mocks.api }))
+vi.mock('@ext/platform/personal-billing/contribution', () => ({ accountDashboardLink: () => null }))
 vi.mock('../composables/useAuth', () => ({
   get currentUser() { return mocks.user },
   getEffectiveOrgKey: () => (mocks.user as typeof user).value.access_profile.org_key,
@@ -23,6 +24,8 @@ const user = ref({
 })
 const MB = 1024 ** 2
 const GB = 1024 ** 3
+const MB_DECIMAL = 10 ** 6
+const GB_DECIMAL = 10 ** 9
 const repository = {
   id: 1, name: 'Default Backup Repository', repo_type: 's3',
   estimated_usage_bytes: 13_867, config: { credential_mode: 'repository_temporary_identity_v1' },
@@ -38,10 +41,10 @@ function usage(storage: Partial<UserUsageItem> = {}): UserUsage {
     },
     items: USER_USAGE_METERS.map(key => ({
       key, unit: key.endsWith('_bytes') ? 'bytes' : key === 'ai_tokens' ? 'tokens' : 'count',
-      used: key === 'max_storage_bytes' ? 600 * MB : 0,
-      known_used: key === 'max_storage_bytes' ? 600 * MB : 0,
+      used: key === 'max_storage_bytes' ? 600 * MB_DECIMAL : 0,
+      known_used: key === 'max_storage_bytes' ? 600 * MB_DECIMAL : 0,
       status: 'complete', reason: '',
-      limit: key === 'max_storage_bytes' ? 5 * GB : key === 'max_public_gateway_capacity_bytes' ? 100 * MB
+      limit: key === 'max_storage_bytes' ? 5 * GB_DECIMAL : key === 'max_public_gateway_capacity_bytes' ? 100 * MB
         : key === 'ai_tokens' ? 1_000_000 : -1,
       limit_source: PERSONAL_USER_QUOTA_METERS.some(meter => meter === key) ? 'personal_default' : 'default_unlimited',
       ...(key === 'max_storage_bytes' ? storage : {}),
@@ -108,7 +111,7 @@ describe.runIf(__HFL_EXTENSIONS_FRONTEND__)('Personal Overview', () => {
     expect(wrapper.classes()).toContain('dashboard-page--personal')
     const storage = wrapper.get('.ribbon-card--emerald')
     expect(storage.get('h3').text()).toBe('Backup Storage')
-    expect(storage.get('.ribbon-card__value').text()).toBe('11.7%')
+    expect(storage.get('.ribbon-card__value').text()).toBe('12%')
     expect(storage.get('.ribbon-card__stats').text()).toContain('Used600 MB')
     expect(storage.get('.ribbon-card__stats').text()).toContain('Remaining4.4 GB')
     expect(storage.get('.ribbon-card__stats').text()).toContain('Limit5 GB')
@@ -125,24 +128,46 @@ describe.runIf(__HFL_EXTENSIONS_FRONTEND__)('Personal Overview', () => {
     expect(quota.findAll('.quota-item__label').map(item => item.text()))
       .toEqual(['Backup Storage', 'Public Gateway Capacity', 'AI Tokens'])
     expect(quota.findAll('.quota-item')).toHaveLength(3)
-    expect(quota.text()).toContain('1M')
+    expect(quota.text()).toContain('1,000,000')
     expect(mocks.api.mock.calls.filter(([path]) => path.includes('/my-usage/'))).toHaveLength(1)
     expect(mocks.api.mock.calls.some(([path]) =>
       path.includes('/storage/repositories/') || path.includes('/licenses/current/'))).toBe(false)
   })
 
+  it('shows the Plus storage and gateway limits in their subscription units', async () => {
+    mocks.api.mockImplementation(async path => path.includes('/my-usage/')
+      ? usage({ used: 0, known_used: 0, limit: 50 * GB_DECIMAL }) : otherEndpoint(path))
+    const wrapper = await render()
+    const storage = wrapper.get('.ribbon-card--emerald .ribbon-card__stats')
+    expect(storage.text()).toContain('Remaining50 GB')
+    expect(storage.text()).toContain('Limit50 GB')
+    const [backup, gateway] = wrapper.findAll('.cockpit-quota .quota-item__limit')
+    expect(backup!.text()).toBe('/ 50 GB')
+    expect(gateway!.text()).toBe('/ 100 MiB')
+  })
+
+  it('shows the full monthly AI Token usage and limit', async () => {
+    const data = usage()
+    const tokens = data.items.find(item => item.key === 'ai_tokens')!
+    Object.assign(tokens, { used: 322_443, known_used: 322_443, limit: 2_000_000, period: 'monthly' })
+    mocks.api.mockImplementation(async path => path.includes('/my-usage/') ? data : otherEndpoint(path))
+    const wrapper = await render()
+    const meter = wrapper.findAll('.cockpit-quota .quota-item')[2]!
+    expect(meter.get('.quota-item__nums').text()).toContain('322,443 / 2,000,000')
+  })
+
   it('preserves small physical usage instead of rounding it to 0.0 GB', async () => {
     mocks.api.mockImplementation(async path => path.includes('/my-usage/')
-      ? usage({ used: 27 * 1024, known_used: 27 * 1024 }) : otherEndpoint(path))
+      ? usage({ used: 27_000, known_used: 27_000 }) : otherEndpoint(path))
     const wrapper = await render()
     expect(wrapper.get('.ribbon-card__stats').text()).not.toContain('0.0 GB')
-    expect(wrapper.get('.ribbon-card--emerald').text()).toContain('27 KB')
-    expect(wrapper.get('.cockpit-quota').text()).toContain('27 KB')
+    expect(wrapper.get('.ribbon-card--emerald').text()).toContain('27 kB')
+    expect(wrapper.get('.cockpit-quota').text()).toContain('27 kB')
   })
 
   it.each(['partial', 'unknown'] as const)('does not present %s measurements as zero usage', async status => {
     mocks.api.mockImplementation(async path => path.includes('/my-usage/')
-      ? usage({ status, used: null, known_used: 100 * MB }) : otherEndpoint(path))
+      ? usage({ status, used: null, known_used: 100 * MB_DECIMAL }) : otherEndpoint(path))
     const wrapper = await render()
     const storage = wrapper.get('.ribbon-card--emerald')
     expect(storage.get('.ribbon-card__value').text()).toBe('—')
@@ -265,7 +290,7 @@ describe.runIf(__HFL_EXTENSIONS_FRONTEND__)('Personal Overview', () => {
     mocks.api.mockImplementation(async path => {
       if (!path.includes('/my-usage/')) return otherEndpoint(path)
       return user.value.id === 7 ? new Promise<UserUsage>(resolve => { resolveOld = resolve }) : usage({
-        used: MB, known_used: MB,
+        used: MB_DECIMAL, known_used: MB_DECIMAL,
       })
     })
     const wrapper = await render()
