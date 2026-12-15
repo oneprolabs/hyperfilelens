@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from functools import partial
+from uuid import UUID
 
 from django.db import transaction
 from django.utils import timezone
@@ -16,6 +17,17 @@ from apps.notification.services.internal.in_app import publish_to_org_members_af
 
 
 def _publish_in_app(alert: AlertRecord, *, resolved: bool) -> None:
+    target_url = "/ops/alerts"
+    metadata = alert.metadata or {}
+    if alert.type == AlertType.TASK and not resolved and metadata.get("task_type") == "backup" and metadata.get(
+        "error_code"
+    ) in {"SUBSCRIPTION.RECOVERY_ONLY", "SUBSCRIPTION.QUOTA_EXCEEDED"}:
+        try:
+            task_uuid = UUID(str(metadata.get("task_uuid")))
+        except ValueError:
+            pass
+        else:
+            target_url = f"/ops/tasks?taskUuid={task_uuid}"
     publish_to_org_members_after_commit(
         organization_id=alert.organization_id,
         event_type="alert.resolved" if resolved else "alert.firing",
@@ -24,7 +36,7 @@ def _publish_in_app(alert: AlertRecord, *, resolved: bool) -> None:
         title=f"Resolved: {alert.title}" if resolved else alert.title,
         summary=alert.resource_name or alert.message or alert.resource_type,
         severity=alert.severity,
-        target_url="/ops/alerts",
+        target_url=target_url,
     )
 
 
