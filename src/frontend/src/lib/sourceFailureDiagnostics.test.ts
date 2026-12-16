@@ -205,11 +205,16 @@ describe('source failure diagnostics', () => {
       t: translate, sourceId: 'agent:55', sourceName: 'Test host', status: 'upgrade_failed',
     })
     const refreshed = await refreshTaskDetails(details, translate)
+    const localized = zhHans.ops.task.failureDetails
     expect(getTask).toHaveBeenLastCalledWith('upgrade-55')
     expect(refreshed).toMatchObject({
-      title: 'Agent 升级失败', summary: 'Test host：Agent 升级失败',
+      title: localized.agentUpgradeFailedTitle,
+      summary: i18n.global.t('protection.backupsPage.sourceFailureSummary', {
+        name: 'Test host', status: localized.agentUpgradeFailedTitle,
+      }),
       taskUuid: 'upgrade-55', errorCode: reason.code,
-      reasons: ['Agent 升级后未能重新连接。'], resolutions: ['重试前请查看升级时间线。'],
+      reasons: [localized.reason.AGENT_RECONNECT_TIMEOUT],
+      resolutions: [localized.suggestion.review_upgrade_details],
       entities: [{ id: 'agent:55', name: 'Test host', type: 'source' }],
     })
     expect(refreshed.reasons).toEqual(details.reasons)
