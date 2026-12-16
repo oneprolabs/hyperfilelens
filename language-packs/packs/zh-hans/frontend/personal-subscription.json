@@ -65,6 +65,7 @@
   "hflCheckoutRenewalNotice": "订阅生效后将自动续费。首次付款成功后，可在「当前订阅」关闭自动续费。",
   "hflCheckoutRenewalEstimate": "预计下次自动续费：{date} · {price}",
   "hflCheckoutSubmitNote": "继续后将生成订单，并前往付款页面。",
+  "hflPurchasesUnavailable": "当前暂未开放新购订阅。",
   "hflCheckoutOrderOnlyNote": "当前暂不支持在线支付。提交后将生成待支付订单，不会扣款或开通订阅。",
   "hflCheckoutExistingOrderOnlyNote": "当前暂不支持在线支付，可查看已有的待支付订单。",
   "hflCheckoutFinalAmountNote": "适用税费已包含在上述金额中，不会另行加收。",

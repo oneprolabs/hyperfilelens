@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "plans": {
+    "plus": {
+      "name": "HyperFileLens Personal Plus",
+      "description": "HyperFileLens Personal Edition Plus subscription",
+      "prices": {"monthly": {"amount": 581, "revision": 1}, "yearly": {"amount": 6391, "revision": 1}}
+    },
+    "pro": {
+      "name": "HyperFileLens Personal Pro",
+      "description": "HyperFileLens Personal Edition Pro subscription",
+      "prices": {"monthly": {"amount": 2499, "revision": 1}, "yearly": {"amount": 27489, "revision": 1}}
+    }
+  },
+  "archive_prices": []
+}

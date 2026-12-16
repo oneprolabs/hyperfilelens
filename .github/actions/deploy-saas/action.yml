@@ -84,6 +84,10 @@ runs:
               "HFL_PERSONAL_BILLING_ENABLED", "HFL_PERSONAL_BILLING_ORIGIN",
               "HFL_PERSONAL_BILLING_SCHEDULE_YEARLY", "HFL_PERSONAL_BILLING_LIVE_RENEWAL",
               "HFL_PERSONAL_BILLING_DOWNGRADE",
+              "HFL_PERSONAL_BILLING_NEW_PURCHASES", "HFL_STRIPE_ACCOUNT_ID",
+              "HFL_STRIPE_PORTAL_CONFIGURATION", "HFL_STRIPE_PRICE_PLUS_MONTHLY", "HFL_STRIPE_PRICE_PLUS_YEARLY",
+              "HFL_STRIPE_PRICE_PRO_MONTHLY", "HFL_STRIPE_PRICE_PRO_YEARLY", "HFL_STRIPE_SECRET_KEY",
+              "HFL_STRIPE_WEBHOOK_SECRET",
           )
           analytics_surfaces = {
               "HFL_WEBSITE_GA_MEASUREMENT_ID": "Website",
@@ -94,6 +98,8 @@ runs:
           lines.append("SENTRY_TRACES_SAMPLE_RATE=0")
           for name in names:
               value = os.environ.get(name, "")
+              if name.startswith("HFL_STRIPE_") and ("\n" in value or "\r" in value or "\0" in value):
+                  sys.exit(f"Invalid Stripe runtime setting: {name}")
               if "\n" in value or "\r" in value or "\0" in value:
                   if name in analytics_surfaces:
                       print(
