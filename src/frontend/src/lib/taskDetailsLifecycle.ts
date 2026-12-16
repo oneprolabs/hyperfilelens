@@ -15,6 +15,11 @@ export async function refreshTaskDetails(snapshot: ErrorDetailsPayload, t: Compo
     }
     const lifecycleMessage = visited.size > 1 ? t('feedback.errorDetails.taskReplaced') : undefined
     if (task.status !== 'cancelled' && (task.error_details || ['failed', 'timeout', 'partial'].includes(task.status))) {
+      if (snapshot.taskType === 'node_lifecycle' && snapshot.entities?.length === 1) {
+        const { sourceUpgradeFailureDetails } = await import('./sourceFailureDiagnostics')
+        const details = sourceUpgradeFailureDetails(t, task, snapshot.entities[0])
+        if (details) return { ...details, lifecycleMessage }
+      }
       const { buildTaskFailureErrorDetails } = await import('./backupTaskFailureLogic')
       const { unregisterFailureToErrorDetails } = await import('./unregisterFailureDetails')
       const details = task.task_type !== 'source_unregister'

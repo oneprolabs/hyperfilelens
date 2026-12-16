@@ -5519,7 +5519,9 @@ export const en = {
         reasons: 'Reasons',
         partialBackupSummary: 'Completed directories: {successful}; failed directories: {failed}. Successful snapshots were retained. Failed directories have no new snapshot from this backup.',
         suggestions: 'Suggested next steps',
+        agentUpgradeFailedTitle: 'Agent upgrade failed',
         reason: {
+          AGENT_RECONNECT_TIMEOUT: 'The Agent did not reconnect after the upgrade.',
           SOURCE_PATH_NOT_FOUND: 'The backup source directory does not exist. It may have been removed or moved, or the backup configuration may reference an old path.',
           TASK_CANCELLED: 'The task was cancelled by the user or system.',
           TASK_QUEUE_TIMEOUT: 'The task was cancelled because it could not be scheduled for execution.',
@@ -5552,6 +5554,7 @@ export const en = {
           retry_after_source_path_fixed: 'Retry the backup only after restoring the directory or correcting the configuration.',
           resolve_snapshot_usage: 'Wait for restore or Chat preparation to finish. For a failed Chat, retry until preparation succeeds, or delete the Chat and wait for cleanup to complete, then submit a new source deregistration request. Force Cleanup cannot bypass this protection.',
           review_task: 'Review the reported failure and technical details before retrying the operation.',
+          review_upgrade_details: 'Review the upgrade timeline before retrying.',
           review_source_unregister: 'Resolve the reported blocking issues, then submit a new source deregistration request.',
           reconnect_unregister_agent: 'Bring the Agent online and confirm its connection, then submit a new Strict Cleanup request.',
           review_backup_diagnostics: 'Review the affected backup source, target repository, and technical details, then retry the backup.',

@@ -2,7 +2,7 @@ import type { ComposerTranslation } from 'vue-i18n'
 import { getNode } from './nodeApi'
 import { getSourceResource } from './sourceApi'
 import { getTask, listTasks, type TaskRow } from './taskApi'
-import type { ErrorDetailsPayload } from './errors/details'
+import type { ErrorDetailsPayload, ErrorEntity } from './errors/details'
 import { unregisterFailureToErrorDetails } from './unregisterFailureDetails'
 import { humanizeLegacyErrorMessage } from './errors'
 import { ERROR_CODE_I18N_KEYS } from './errors/registry'
@@ -86,14 +86,11 @@ async function latestSourceTaskFailure(
 
 function taskDetails(t: ComposerTranslation, sourceId: string, sourceName: string, task: TaskRow): ErrorDetailsPayload {
   const contract = task.error_details
-  const operation = (task.request_payload as { operation?: string } | null)?.operation
   const status = task.task_type === 'backup_config_provision'
     ? t('ops.task.failureDetails.provisionFailedTitle')
     : task.task_type === 'backup_config_reset'
       ? t('protection.backupsPage.resetStatusFailed')
-      : task.task_type === 'node_lifecycle' && operation === 'upgrade'
-        ? t('nodeLifecycle.state.upgrade_failed')
-        : t('ops.task.failureDetails.failureTitle')
+      : t('ops.task.failureDetails.failureTitle')
   const step = contract?.failed_step || task.current_step
   return {
     title: t('protection.backupsPage.sourceFailureDetailsTitle'),
@@ -114,6 +111,31 @@ function taskDetails(t: ComposerTranslation, sourceId: string, sourceName: strin
     resolutions: contract?.suggestions?.map(suggestion => diagnosticText(t, suggestion, 'suggestion')),
     entities: [{ id: sourceId, name: sourceName, type: 'source' }],
     rawDetail: { error_details: contract, error_message: task.error_message, failed_step: step },
+  }
+}
+
+export function sourceUpgradeFailureDetails(t: ComposerTranslation, task: TaskRow, entity?: ErrorEntity): ErrorDetailsPayload | undefined {
+  if (entity?.type !== 'source' || typeof entity.id !== 'string') return undefined
+  const sourceId = /^agent:([1-9]\d*)$/.exec(entity.id)
+  const operation = (task.request_payload as { operation?: string } | null)?.operation
+  if (!sourceId || task.task_type !== 'node_lifecycle' || operation !== 'upgrade'
+    || !['failed', 'timeout'].includes(task.status) || !task.resources?.some(resource =>
+      resource.resource_id === Number(sourceId[1]) && resource.resource_subtype === 'agent'
+      && ['host', 'backup_source'].includes(resource.resource_type))) return undefined
+
+  const details = taskDetails(t, entity.id, entity.name, task)
+  const title = t('ops.task.failureDetails.agentUpgradeFailedTitle')
+  const suggestions = task.error_details?.suggestions
+  const resolutions = details.errorCode === 'AGENT_RECONNECT_TIMEOUT'
+    && !suggestions?.some(item => item.code !== 'review_task')
+    ? [t('ops.task.failureDetails.suggestion.review_upgrade_details')]
+    : details.resolutions
+  return {
+    ...details,
+    title,
+    summary: failureSummary(t, entity.name, title),
+    reasons: [...new Set(details.reasons)],
+    resolutions,
   }
 }
 
@@ -169,15 +191,17 @@ export async function resolveSourceFailureDetails(input: {
   }
   if (lifecycle.task_uuid) {
     const task = await getTask(lifecycle.task_uuid, init)
+    if (lifecycle.kind === 'upgrade') {
+      return sourceUpgradeFailureDetails(t, task, { id: sourceId, name: sourceName, type: 'source' })
+        || missingDetails(t, sourceId, sourceName)
+    }
     const belongsToSource = task.resources?.some(resource =>
       resource.resource_id === source.id
       && resource.resource_subtype === 'agent'
       && ['host', 'backup_source'].includes(resource.resource_type))
     const payload = task.request_payload as { operation?: string } | null
-    const correctOperation = lifecycle.kind === 'remove'
-      ? task.task_type === 'source_unregister'
-        || task.task_type === 'node_lifecycle' && payload?.operation === 'remove'
-      : task.task_type === 'node_lifecycle' && payload?.operation === 'upgrade'
+    const correctOperation = lifecycle.kind === 'remove' && (task.task_type === 'source_unregister'
+      || task.task_type === 'node_lifecycle' && payload?.operation === 'remove')
     if (belongsToSource && correctOperation && ['failed', 'timeout'].includes(task.status)) {
       if (task.task_type === 'source_unregister') {
         return unregisterFailureToErrorDetails({ t, sourceId, sourceName, task })
