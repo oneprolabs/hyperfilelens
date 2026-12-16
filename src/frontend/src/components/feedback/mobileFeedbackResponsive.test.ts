@@ -28,4 +28,8 @@ describe('mobile feedback presentation', () => {
     expect(errorDetails).not.toMatch(/\.hfl-error-details\.el-drawer\s*{/)
     expect(errorDetails).toMatch(/\.hfl-error-details__technical-disclosure\s*{/s)
   })
+
+  it('keeps the technical disclosure chevron beside its label without shrinking the click target', () => {
+    expect(errorDetails).toMatch(/\.hfl-error-details__technical-summary\s*{[^}]*display:\s*flex;[^}]*min-height:\s*44px;[^}]*justify-content:\s*flex-start;[^}]*gap:\s*8px;/)
+  })
 })
