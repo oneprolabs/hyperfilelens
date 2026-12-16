@@ -26,7 +26,7 @@ vi.mock('vue-router', async (importOriginal) => ({
 vi.mock('../../composables/useOpsMenus', () => ({ useOpsMenus: () => [] }))
 vi.mock('../../composables/useAuth', async () => {
   const { ref } = await import('vue')
-  return { currentUser: ref(null) }
+  return { currentUser: ref(null), getEffectiveOrgKey: () => 'test-org' }
 })
 vi.mock('../../lib/organizationStorage', () => ({ readStoredOrganizationKey: () => 'test-org' }))
 vi.mock('../../lib/alertApi', () => ({
@@ -40,7 +40,7 @@ vi.mock('../../lib/api', async (importOriginal) => ({
 }))
 vi.mock('../../lib/notificationApi', () => ({
   listUserNotifications: mocks.notifications, markAllUserNotificationsRead: vi.fn(), markUserNotificationRead: vi.fn(),
-  listChannels: mocks.channels, listLogs: mocks.logs, logStats: mocks.logStats,
+  listChannelOptions: mocks.channels, listLogs: mocks.logs, logStats: mocks.logStats,
 }))
 
 const id = '68b61992-8307-4cb9-a9a0-89d5bbb58ce5'
@@ -139,6 +139,21 @@ describe('operational feed rendered localization', () => {
       expect(params.search).toBe(query)
       expect(JSON.parse(params.search_aliases)).toContain('Task alert: task_failed')
     }
+  })
+
+  it('renders the alert list without waiting for statistics', async () => {
+    const pending = deferred<{ critical: number; warning: number; firing: number; acknowledged: number }>()
+    mocks.statistics.mockReturnValueOnce(pending.promise)
+    mocks.records.mockResolvedValue({ count: 1, results: [{
+      id, title: 'Visible alert', severity: 'warning', status: 'firing', type: 'event',
+    }] })
+    const { wrapper } = render(AlertIncidents)
+    await flushPromises()
+    expect(wrapper.text()).toContain('Visible alert')
+    expect(wrapper.get('.hfl-ops-stats-grid').attributes('aria-busy')).toBe('true')
+    pending.resolve({ critical: 0, warning: 1, firing: 1, acknowledged: 0 })
+    await flushPromises()
+    expect(wrapper.get('.hfl-ops-stats-grid').attributes('aria-busy')).toBe('false')
   })
 
   it('sends translated event aliases to the server rather than filtering the current page', async () => {

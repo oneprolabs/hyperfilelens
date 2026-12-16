@@ -96,8 +96,22 @@ class _NotificationChannelViewSetBase(viewsets.ModelViewSet):
 
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())
+        options_only = request.query_params.get("projection") == "options"
+        if options_only:
+            queryset = queryset.only("name", "channel_type", "is_active")
         page = self.paginate_queryset(queryset)
-        rows = list(page if page is not None else queryset)
+        rows = page if page is not None else queryset
+        if options_only:
+            # Pickers need the same authorized channels, not delivery history,
+            # policy counts, or delivery configuration.
+            options = [
+                {"id": row.pk, "name": row.name, "type": row.channel_type, "enabled": row.is_active}
+                for row in rows
+            ]
+            if page is not None:
+                return self.get_paginated_response(options)
+            return Response(options)
+        rows = list(rows)
         context = self.get_serializer_context()
         context.update(self._list_summary_context(rows))
         serializer = self.get_serializer(rows, many=True, context=context)

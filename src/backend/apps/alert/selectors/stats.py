@@ -51,16 +51,16 @@ def record_statistics(
             resource_id=resource_id,
         )
     )
-    active = base.exclude(status=AlertStatus.RESOLVED)
-    return {
-        "total": base.count(),
-        "firing": base.filter(status=AlertStatus.FIRING).count(),
-        "acknowledged": base.filter(status=AlertStatus.ACKNOWLEDGED).count(),
-        "resolved": base.filter(status=AlertStatus.RESOLVED).count(),
-        "critical": active.filter(severity=AlertSeverity.CRITICAL).count(),
-        "warning": active.filter(severity=AlertSeverity.WARNING).count(),
-        "info": active.filter(severity=AlertSeverity.INFO).count(),
-    }
+    active = ~Q(status=AlertStatus.RESOLVED)
+    return base.aggregate(
+        total=Count("pk"),
+        firing=Count("pk", filter=Q(status=AlertStatus.FIRING)),
+        acknowledged=Count("pk", filter=Q(status=AlertStatus.ACKNOWLEDGED)),
+        resolved=Count("pk", filter=Q(status=AlertStatus.RESOLVED)),
+        critical=Count("pk", filter=active & Q(severity=AlertSeverity.CRITICAL)),
+        warning=Count("pk", filter=active & Q(severity=AlertSeverity.WARNING)),
+        info=Count("pk", filter=active & Q(severity=AlertSeverity.INFO)),
+    )
 
 
 def policy_statistics(

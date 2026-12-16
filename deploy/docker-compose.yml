@@ -42,6 +42,7 @@ x-api: &api
   <<: *backend-image
   environment:
     TZ: UTC
+    HFL_POSTGRES_JIT: ${HFL_POSTGRES_JIT:-off}
     LOG_FILE: /var/log/hyperfilelens/api.log
     API_WORKERS: "1"
     SENTRY_COMPONENT: hfl-backend
@@ -126,6 +127,7 @@ services:
     <<: *backend-image
     environment:
       TZ: UTC
+      HFL_POSTGRES_JIT: ${HFL_POSTGRES_JIT:-off}
       LOG_FILE: /var/log/hyperfilelens/worker.log
       SENTRY_COMPONENT: hfl-backend
       SENTRY_SERVICE: worker
@@ -159,6 +161,7 @@ services:
     <<: *backend-image
     environment:
       TZ: UTC
+      HFL_POSTGRES_JIT: ${HFL_POSTGRES_JIT:-off}
       LOG_FILE: /var/log/hyperfilelens/scheduler.log
       SENTRY_COMPONENT: hfl-backend
       SENTRY_SERVICE: scheduler
@@ -258,8 +261,10 @@ services:
       options:
         max-size: "10m"
         max-file: "10"
-    mem_limit: 512m
-    cpus: 0.50
+    mem_limit: 2g
+    # RAM plus swap; keep 512 MiB of swap headroom.
+    memswap_limit: 2560m
+    cpus: 1.00
 
   redis:
     image: ${HFL_REDIS_IMAGE:-hyperfilelens-redis:alpine}

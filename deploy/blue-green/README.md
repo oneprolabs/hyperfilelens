@@ -58,6 +58,22 @@ restored automatically.
   commands are not duplicated.
 - Scheduler replicas use one PostgreSQL advisory-lock leader.
 
+## PostgreSQL runtime settings
+
+Release API, Worker, and Scheduler connections default to `HFL_POSTGRES_JIT=off`
+to avoid compilation overhead on interactive, permission-scoped queries. To
+opt back in, set `HFL_POSTGRES_JIT=on` in the deployment `.env` and recreate
+those application services via the supported deployment flow. `inherit` keeps
+the PostgreSQL and URL defaults. This setting does not change PostgreSQL
+server configuration, migration connections, or SourceLens.
+
+The release Compose definition gives a newly created main PostgreSQL container
+2 GiB RAM, one vCPU, and up to 512 MiB additional swap. The online upgrade uses
+`--no-recreate` for existing PostgreSQL containers, so their live resource
+limits do not change during an application upgrade. Verify and apply updated
+limits separately under an approved maintenance procedure; do not recreate
+or lower a database container's limits as part of API/Web cutover.
+
 ## Schema and release rules
 
 Database migrations must use expand/contract ordering. The previous API remains

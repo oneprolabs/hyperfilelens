@@ -14,7 +14,7 @@ import { useAlertPolicyLabels } from '../../composables/useAlertPolicyLabels'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { formatLocalDateTime } from '../../lib/dateTime'
 import { alertStatusTagAttrs, lifecycleStatusTagAttrs, severityStatusTagAttrs } from '../../lib/statusTag'
-import { listChannels, listLogs, logStats, type NotificationLog } from '../../lib/notificationApi'
+import { listChannelOptions, listLogs, logStats, type NotificationLog } from '../../lib/notificationApi'
 import { operationalSearchAliases, taskAlertDisplay } from '../../lib/operationalEventDisplay'
 
 const { t, te } = useI18n()
@@ -169,7 +169,7 @@ function closeDetail() {
 
 async function loadChannels() {
   try {
-    const res = await listChannels({ page_size: 200 })
+    const res = await listChannelOptions({ page_size: 200 })
     channels.value = res.results.map((c) => ({ id: c.id, name: c.name }))
   } catch {
     channels.value = []

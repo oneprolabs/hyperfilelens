@@ -4,7 +4,9 @@ from datetime import timedelta
 from unittest import mock
 
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
@@ -110,6 +112,27 @@ class OperationalEventApiTests(TestCase):
             "Other tenant event",
             {event["title"] for event in response.data["results"]},
         )
+
+    def test_preview_preserves_exact_visible_total_without_severity_aggregation(self):
+        self.create_event()
+        self.create_event(severity=OperationalEvent.Severity.INFORMATION)
+        self.create_event(organization_id=self.other_org.id, title="Outside the tenant")
+        options = {"period": "24h", "page_size": 1}
+        path = "/api/v1/monitors/events/"
+        with CaptureQueriesContext(connection) as full_queries:
+            full = self.client.get(path, options, HTTP_X_ORG_KEY=self.org.key, secure=True)
+        with CaptureQueriesContext(connection) as preview_queries:
+            preview = self.client.get(
+                path, {**options, "include_stats": "false"}, HTTP_X_ORG_KEY=self.org.key, secure=True,
+            )
+        self.assertEqual(full.status_code, 200)
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.data, {"count": 2, "results": full.data["results"]})
+        full_counts = [q["sql"] for q in full_queries if q["sql"].startswith("SELECT COUNT(")
+                       and 'FROM "monitor_operational_events"' in q["sql"]]
+        self.assertEqual(len(full_counts), 1)
+        self.assertIn("FILTER (WHERE", full_counts[0])
+        self.assertFalse(any("FILTER (WHERE" in q["sql"] for q in preview_queries))
 
     def test_legacy_agent_event_target_path_is_resolved_to_source_host_detail(self):
         self.create_event(

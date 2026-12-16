@@ -175,7 +175,7 @@ type EventPreviewPage = {
 
 async function loadEventsPreview(init?: RequestInit): Promise<EventPreviewPage> {
   const data = unwrapApiPayload<Record<string, unknown>>(
-    await api<unknown>('/api/v1/monitors/events/?period=24h&page=1&page_size=5', init),
+    await api<unknown>('/api/v1/monitors/events/?period=24h&page=1&page_size=5&include_stats=false', init),
   )
   return {
     count: Number(data.count) || 0,

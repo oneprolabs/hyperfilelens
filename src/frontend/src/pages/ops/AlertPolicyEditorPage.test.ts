@@ -26,7 +26,7 @@ vi.mock('../../lib/alertApi', () => ({
   getPolicy: mocks.getPolicy, createPolicy: mocks.createPolicy, updatePolicy: mocks.updatePolicy,
   fetchMetadata: mocks.fetchMetadata, fetchMetadataResources: mocks.fetchMetadataResources,
 }))
-vi.mock('../../lib/notificationApi', () => ({ listChannels: mocks.listChannels }))
+vi.mock('../../lib/notificationApi', () => ({ listChannelOptions: mocks.listChannels }))
 vi.mock('../../lib/api', () => ({ apiErrorMessageI18n: () => 'Request failed' }))
 vi.mock('../../platform-ops/lib/platformOpsApi', () => ({
   createPlatformAlertPolicy: vi.fn(),

@@ -14,6 +14,7 @@ vi.mock('../lib/api', () => ({ api: vi.fn() }))
 vi.mock('../composables/useAuth', () => ({
   currentUser: { value: { id: 7, access_profile: { org_key: 'test-org', organization_mode: 'standard' } } },
   getEffectiveOrgKey: () => 'test-org',
+  canAccessPersonalBilling: () => false,
 }))
 
 const dashboard = readFileSync(resolve(process.cwd(), 'src/pages/Dashboard.vue'), 'utf8')

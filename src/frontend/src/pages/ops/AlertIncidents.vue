@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { Check, ChevronDown, Copy, RefreshCw, Search, X } from 'lucide-vue-next'
@@ -15,6 +15,7 @@ import { useResponsiveDrawerWidth } from '../../composables/useResponsiveDrawerW
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { formatLocalDateTime } from '../../lib/dateTime'
 import { apiErrorMessage } from '../../lib/api'
+import { currentUser, getEffectiveOrgKey } from '../../composables/useAuth'
 import { alertStatusTagAttrs, severityStatusTagAttrs } from '../../lib/statusTag'
 import { operationalSearchAliases, taskAlertDisplay } from '../../lib/operationalEventDisplay'
 import {
@@ -34,6 +35,8 @@ const { drawerSize: detailDrawerSize } = useResponsiveDrawerWidth()
 const { schedule: scheduleFilterSearch, runNow: runFilterSearch } = useDebouncedAction(() => applyFilters())
 
 const loading = ref(false)
+const statsLoading = ref(false)
+let alertRequest: AbortController | undefined
 const batchActionLoading = ref(false)
 const moreActionsOpen = ref(false)
 const alerts = ref<AlertRecord[]>([])
@@ -160,42 +163,49 @@ async function copyIncidentId(id: string) {
 }
 
 async function fetchAlerts() {
+  alertRequest?.abort()
+  const controller = new AbortController()
+  alertRequest = controller
+  const { signal } = controller
+  const userId = currentUser.value?.id
+  const organization = getEffectiveOrgKey()
+  const profileOrg = currentUser.value?.access_profile?.org_key
+  const current = () => !signal.aborted && userId === currentUser.value?.id
+    && profileOrg === currentUser.value?.access_profile?.org_key && organization === getEffectiveOrgKey()
+  const init = { signal, ...(organization ? { headers: { 'X-Org-Key': organization } } : {}) }
   loading.value = true
-  try {
-    const searchAliases = JSON.stringify(operationalSearchAliases(filters.search, t, 'alert'))
-    const [res, statRes] = await Promise.all([
-      listRecords({
-        page: pagination.page,
-        page_size: pagination.pageSize,
-        search: filters.search,
-        search_aliases: searchAliases,
-        severity: filters.severity,
-        type: filters.type,
-        status: filters.status,
-      }),
-      recordStatistics({
-        search: filters.search,
-        search_aliases: searchAliases,
-        severity: filters.severity,
-        type: filters.type,
-      }),
-    ])
-    alerts.value = res.results
-    pagination.count = res.count
-    stats.value = {
-      critical: statRes.critical,
-      warning: statRes.warning,
-      firing: statRes.firing,
-      acknowledged: statRes.acknowledged,
-    }
-    const alertId = String(route.query.alertId || '').trim()
-    const target = alertId ? alerts.value.find((alert) => String(alert.id) === alertId) : null
-    if (target) openDetail(target)
-  } catch (err) {
-    ElMessage.error({ message: apiErrorMessage(err), grouping: true })
-  } finally {
-    loading.value = false
+  statsLoading.value = true
+  const scope = {
+    search: filters.search,
+    search_aliases: JSON.stringify(operationalSearchAliases(filters.search, t, 'alert')),
+    severity: filters.severity,
+    type: filters.type,
   }
+  const reportError = (err: unknown) => {
+    if (current()) ElMessage.error({ message: apiErrorMessage(err), grouping: true })
+  }
+  await Promise.all([
+    listRecords({
+      ...scope, page: pagination.page, page_size: pagination.pageSize, status: filters.status,
+    }, init).then(res => {
+      if (!current()) return
+      alerts.value = res.results
+      pagination.count = res.count
+      const alertId = String(route.query.alertId || '').trim()
+      const target = alertId ? res.results.find(alert => String(alert.id) === alertId) : null
+      if (target) openDetail(target)
+    }).catch(reportError).finally(() => {
+      if (current()) loading.value = false
+    }),
+    recordStatistics(scope, init).then(res => {
+      if (!current()) return
+      stats.value = {
+        critical: res.critical, warning: res.warning, firing: res.firing, acknowledged: res.acknowledged,
+      }
+    }).catch(reportError).finally(() => {
+      if (current()) statsLoading.value = false
+    }),
+  ])
 }
 
 function onAlertSelectionChange(rows: AlertRecord[]) {
@@ -332,6 +342,16 @@ function clearSearch() {
 }
 
 onMounted(fetchAlerts)
+onBeforeUnmount(() => alertRequest?.abort())
+watch([() => currentUser.value?.id, () => currentUser.value?.access_profile?.org_key, getEffectiveOrgKey], () => {
+  alerts.value = []
+  pagination.count = 0
+  stats.value = { critical: 0, warning: 0, firing: 0, acknowledged: 0 }
+  clearAlertSelection()
+  selected.value = null
+  showDetail.value = false
+  applyFilters()
+})
 
 watch(
   () => filters.search,
@@ -357,7 +377,10 @@ watch(
     body-fill
   >
     <div class="hfl-ops-page hfl-ops-page--fill alert-incidents-page">
-      <div class="hfl-ops-stats-grid hfl-ops-stats-grid--4">
+      <div
+        class="hfl-ops-stats-grid hfl-ops-stats-grid--4"
+        :aria-busy="statsLoading"
+      >
         <OpsStatCard
           :label="t('ops.alertsCenter.common.critical')"
           :value="stats.critical"

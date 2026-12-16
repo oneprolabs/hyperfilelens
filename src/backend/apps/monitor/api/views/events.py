@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from django.db.models import Count, Q
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -123,18 +124,17 @@ class EventView(APIView):
                 text_search_query(search, ("title", "details", "resource_name"), search_aliases)
             )
 
-        stats = {
-            "total": queryset.count(),
-            "critical": queryset.filter(
-                severity=OperationalEvent.Severity.CRITICAL
-            ).count(),
-            "warning": queryset.filter(
-                severity=OperationalEvent.Severity.WARNING
-            ).count(),
-            "information": queryset.filter(
-                severity=OperationalEvent.Severity.INFORMATION
-            ).count(),
-        }
+        if request.query_params.get("include_stats", "").lower() == "false":
+            stats = None
+            count = queryset.count()
+        else:
+            stats = queryset.aggregate(
+                total=Count("pk"),
+                critical=Count("pk", filter=Q(severity=OperationalEvent.Severity.CRITICAL)),
+                warning=Count("pk", filter=Q(severity=OperationalEvent.Severity.WARNING)),
+                information=Count("pk", filter=Q(severity=OperationalEvent.Severity.INFORMATION)),
+            )
+            count = stats["total"]
         start = (page - 1) * page_size
         rows = list(queryset[start : start + page_size])
         # Resolve only this page, scoped to the current tenant, without N+1 reads.
@@ -160,8 +160,8 @@ class EventView(APIView):
         }
         return Response(
             {
-                "count": stats["total"],
-                "stats": stats,
+                "count": count,
+                **({"stats": stats} if stats is not None else {}),
                 "results": [
                     _serialize_event(event, source_types, repository_types)
                     for event in rows

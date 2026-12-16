@@ -29,6 +29,8 @@ const PAGE_SIZE = 10
 let cancelled = false
 let interval: ReturnType<typeof setInterval> | undefined
 let requestSequence = 0
+let inFlight: { id: number; scope: ReturnType<typeof notificationScope>; controller: AbortController } | undefined
+let reloadAfterFlight = false
 let displayedScope = notificationScope()
 
 const badgeCount = computed(() => unreadCount.value)
@@ -103,11 +105,21 @@ function formatRelativeTime(iso?: string) {
 
 async function loadNotifications() {
   const scope = notificationScope()
-  if (scope.userId === null) return
+  if (cancelled || scope.userId === null) return
+  if (inFlight) {
+    // Polling and opening the popover share the active request. A read
+    // invalidation needs one fresh load, but not a parallel one.
+    if (inFlight.id !== requestSequence || !sameNotificationScope(inFlight.scope, scope)) {
+      reloadAfterFlight = true
+    }
+    return
+  }
   const requestId = ++requestSequence
+  const controller = new AbortController()
+  inFlight = { id: requestId, scope, controller }
   loading.value = true
   try {
-    const res = await listUserNotifications(PAGE_SIZE, 1, scope.organizationKey)
+    const res = await listUserNotifications(PAGE_SIZE, 1, scope.organizationKey, controller.signal)
     if (cancelled || requestId !== requestSequence || !sameNotificationScope(scope, notificationScope())) return
     displayedScope = scope
     notifications.value = res.results
@@ -118,7 +130,12 @@ async function loadNotifications() {
       loadError.value = t('nav.notificationPopover.loadFailed')
     }
   } finally {
+    inFlight = undefined
     if (!cancelled && requestId === requestSequence) loading.value = false
+    if (reloadAfterFlight) {
+      reloadAfterFlight = false
+      void loadNotifications()
+    }
   }
 }
 
@@ -187,6 +204,7 @@ watch(
     loading.value = false
     loadError.value = ''
     visible.value = false
+    inFlight?.controller.abort()
     void loadNotifications()
   },
 )
@@ -198,6 +216,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   cancelled = true
+  inFlight?.controller.abort()
   stopReadSync()
   if (interval) clearInterval(interval)
 })
