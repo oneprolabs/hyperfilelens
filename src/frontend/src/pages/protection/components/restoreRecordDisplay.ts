@@ -143,7 +143,8 @@ export function shouldShowRestoreRecordProgress(record: RestoreRecord) {
 }
 
 export function restoreRecordSnapshotLabel(record: RestoreRecord) {
-  return String(record.source_snapshot_uid || '').trim() || `#${record.source_snapshot_id}`
+  return String(record.source_snapshot_uid || '').trim()
+    || (record.source_snapshot_id ? `#${record.source_snapshot_id}` : '—')
 }
 
 export function restoreRecordTargetDisplayPath(record: RestoreRecord, item?: RestoreRecordItem) {
@@ -171,17 +172,20 @@ function inferredRestoreRecordPathKind(path: string): 'file' | 'dir' {
   return /\.[A-Za-z0-9]{1,16}$/.test(base) ? 'file' : 'dir'
 }
 
-function restoreRecordItemPathKind(record: RestoreRecord, item: RestoreRecordItem): 'file' | 'dir' | null {
+function restoreRecordExpandedItem(record: RestoreRecord, item: RestoreRecordItem) {
   const expandedItems = Array.isArray(record.expanded_payload?.items)
     ? record.expanded_payload.items
     : []
-  const expandedItem = expandedItems.find((value) => {
+  return expandedItems.find((value) => {
     if (!value || typeof value !== 'object') return false
     const candidate = value as Record<string, unknown>
     return Number(candidate.source_snapshot_directory_id) === item.source_snapshot_directory_id
       || Number(candidate.backup_config_dir_id) === item.backup_config_dir_id
   }) as Record<string, unknown> | undefined
-  const pathType = String(expandedItem?.source_path_type || '').trim().toLowerCase()
+}
+
+function restoreRecordItemPathKind(record: RestoreRecord, item: RestoreRecordItem): 'file' | 'dir' | null {
+  const pathType = String(restoreRecordExpandedItem(record, item)?.source_path_type || '').trim().toLowerCase()
   if (pathType === 'file') return 'file'
   if (pathType === 'directory') return 'dir'
   return null
@@ -192,7 +196,7 @@ export function restoreRecordItemSourceKind(record: RestoreRecord, item: Restore
 }
 
 export function restoreRecordPathMappings(record: RestoreRecord): RestoreRecordPathMapping[] {
-  return record.items.flatMap((item) => {
+  return (record.items || []).flatMap((item) => {
     const selectedPaths = Array.isArray(item.selected_paths)
       ? item.selected_paths.map((path) => String(path || '').trim()).filter(Boolean)
       : []
@@ -208,6 +212,29 @@ export function restoreRecordPathMappings(record: RestoreRecord): RestoreRecordP
         : restoreRecordItemSourceKind(record, item),
     }))
   })
+}
+
+export function restoreRecordMappingGroups(record: RestoreRecord) {
+  const byItem = new Map<number, RestoreRecordPathMapping[]>()
+  for (const mapping of restoreRecordPathMappings(record)) {
+    const group = byItem.get(mapping.item.id)
+    if (group) group.push(mapping)
+    else byItem.set(mapping.item.id, [mapping])
+  }
+  return [...byItem.values()].flatMap((mappings) => {
+    const item = mappings[0]!.item
+    const sourcePaths = mappings.filter(({ sourcePath }) => sourcePath !== '—')
+    const targetPath = item.target_display_path || item.target_path || record.target_display_path || record.target_path
+    const targetIsFile = sourcePaths.length === 1 && sourcePaths[0]?.sourceKind === 'file'
+      && restoreRecordExpandedItem(record, item)?.target_path_semantics === 'final'
+    return sourcePaths.length || targetPath ? [{ item, sourcePaths, targetPath, targetIsFile }] : []
+  })
+}
+
+export function restoreRecordConflictPolicyLabel(t: TranslateFn, mode?: string | null) {
+  if (mode === 'skip') return t('protection.backupsPage.flowRestoreTaskConflictSkipPreserve')
+  if (mode === 'overwrite') return t('protection.backupsPage.flowRestoreRecordConflictOverwrite')
+  return ''
 }
 
 function countRecordItems(record: RestoreRecord, status: string) {

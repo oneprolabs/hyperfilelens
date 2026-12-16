@@ -5,6 +5,7 @@ const pages = [
   ['create restore task', new URL('./DataProtection.vue', import.meta.url)],
   ['edit restore plan', new URL('./BackupCreateWizard.vue', import.meta.url)],
   ['source detail restore plan', new URL('./components/FlowBackupSourceDetailDrawer.vue', import.meta.url)],
+  ['restore record mappings', new URL('./components/RestoreRecordMappings.vue', import.meta.url)],
 ] as const
 
 const mappingArrowClass = /class="(?:create-recovery-plan-mapping__arrow|recovery-mapping-line__arrow)"/g
