@@ -31,7 +31,7 @@ if not DATABASE_URL:
 _POSTGRES_ENGINE = "project.db.backends.postgresql"
 
 
-def _build_default_db_config(url: str) -> dict[str, object]:
+def _build_default_db_config(url: str, *, jit: str = "inherit") -> dict[str, object]:
     config = dj_database_url.parse(url, conn_max_age=0)
     if config["ENGINE"] != "django.db.backends.postgresql":
         raise ImproperlyConfigured(
@@ -44,8 +44,17 @@ def _build_default_db_config(url: str) -> dict[str, object]:
     options = dict(config.get("OPTIONS") or {})
     options.setdefault("connect_timeout", 60)
     options.setdefault("options", "-c statement_timeout=300000")
+    if jit not in {"inherit", "on", "off"}:
+        raise ImproperlyConfigured("HFL_POSTGRES_JIT must be inherit, on, or off.")
+    if jit != "inherit":
+        # Apply only to HyperFileLens connections, preserving existing libpq options.
+        options["options"] = f"{options['options']} -c jit={jit}"
     config["OPTIONS"] = options
     return config
 
 
-DATABASES = {"default": _build_default_db_config(DATABASE_URL)}
+DATABASES = {
+    "default": _build_default_db_config(
+        DATABASE_URL, jit=env_str("HFL_POSTGRES_JIT", "inherit").lower(),
+    ),
+}

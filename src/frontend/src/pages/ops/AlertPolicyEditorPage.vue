@@ -28,7 +28,7 @@ import {
   orderMetricKeys,
   unitsForMetric,
 } from '../../lib/alertMetricCatalog'
-import { listChannels } from '../../lib/notificationApi'
+import { listChannelOptions } from '../../lib/notificationApi'
 import { apiErrorMessageI18n } from '../../lib/api'
 import { toApiError } from '../../lib/errors'
 import {
@@ -700,7 +700,7 @@ async function loadChannels() {
         enabled: c.is_active,
       })).filter((c) => c.enabled)
     } else {
-      const res = await listChannels({ enabled: 'true', page_size: 200 })
+      const res = await listChannelOptions({ enabled: 'true', page_size: 200 })
       channels.value = res.results.filter((c) => c.enabled)
     }
   } catch {

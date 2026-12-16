@@ -1716,10 +1716,20 @@ for resource in \
 	grep -F "${resource}" "${ROOT}/deploy/docker-compose.yml" \
 		"${ROOT}/deploy/installer/sourcelens/docker-compose.template.yml" >/dev/null
 done
+hfl_postgres_contract="$(sed -n '/^  postgres:$/,/^  redis:$/p' "${ROOT}/deploy/docker-compose.yml")"
+grep -Fx '    mem_limit: 2g' <<<"${hfl_postgres_contract}" >/dev/null
+grep -Fx '    memswap_limit: 2560m' <<<"${hfl_postgres_contract}" >/dev/null
+grep -Fx '    cpus: 1.00' <<<"${hfl_postgres_contract}" >/dev/null
 hfl_api_contract="$(sed -n '/^x-api: &api$/,/^x-web: &web$/p' \
 	"${ROOT}/deploy/docker-compose.yml")"
 grep -F '  mem_limit: 1g' <<<"${hfl_api_contract}" >/dev/null
 grep -F '  cpus: 1.00' <<<"${hfl_api_contract}" >/dev/null
+jit_env='HFL_POSTGRES_JIT: ${HFL_POSTGRES_JIT:-off}'
+grep -F "${jit_env}" <<<"${hfl_api_contract}" >/dev/null
+for service in worker scheduler; do
+	service_block="$(sed -n "/^  ${service}:$/,/^  [a-z][a-z-]*:$/p" "${ROOT}/deploy/docker-compose.yml")"
+	grep -F "${jit_env}" <<<"${service_block}" >/dev/null
+done
 grep -F '    mem_limit: ${HFL_WORKER_MEMORY_LIMIT:-2g}' \
 	"${ROOT}/deploy/docker-compose.yml" >/dev/null
 grep -F '    cpus: ${HFL_WORKER_CPU_LIMIT:-1.0}' \

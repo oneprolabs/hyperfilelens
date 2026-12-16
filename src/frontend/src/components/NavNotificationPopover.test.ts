@@ -354,7 +354,7 @@ describe('NavNotificationPopover', () => {
       await wrapper.get('.nn-mark-all').trigger('click')
       await flushPromises()
       expect(mocks.markAll).not.toHaveBeenCalled()
-      expect(mocks.list).toHaveBeenLastCalledWith(10, 1, 'new-org')
+      expect(mocks.list).toHaveBeenLastCalledWith(10, 1, 'new-org', expect.any(AbortSignal))
       expect(wrapper.get('.nn-item-title').text()).toBe('Notification new-org')
     } finally {
       wrapper.unmount()
@@ -393,20 +393,23 @@ describe('NavNotificationPopover', () => {
     wrapper.unmount()
   })
 
-  it('does not let an older request overwrite a newer response', async () => {
-    const older = deferred<ReturnType<typeof response>>()
-    const newer = deferred<ReturnType<typeof response>>()
-    mocks.list.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+  it('does not start another request while the inbox is loading', async () => {
+    vi.useFakeTimers()
+    const pending = deferred<ReturnType<typeof response>>()
+    mocks.list.mockReturnValueOnce(pending.promise)
     const wrapper = mountPopover()
-
-    await wrapper.get('[data-test="open-popover"]').trigger('click')
-    newer.resolve(response([notification('new')], 1))
-    await flushPromises()
-    older.resolve(response([notification('old')], 1))
-    await flushPromises()
-
-    expect(wrapper.get('.nn-item-title').text()).toBe('Notification new')
-    expect(wrapper.text()).not.toContain('Notification old')
-    wrapper.unmount()
+    try {
+      await wrapper.get('[data-test="open-popover"]').trigger('click')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mocks.list).toHaveBeenCalledTimes(1)
+      pending.resolve(response([notification('first')], 1))
+      await flushPromises()
+      expect(wrapper.get('.nn-item-title').text()).toBe('Notification first')
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(mocks.list).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 })

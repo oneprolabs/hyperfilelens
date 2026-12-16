@@ -234,7 +234,7 @@ export async function resolveRecord(id: string, note = '') {
   )
 }
 
-export async function recordStatistics(params?: Record<string, string | number | boolean>) {
+export async function recordStatistics(params?: Record<string, string | number | boolean>, init?: RequestInit) {
   const qs = new URLSearchParams()
   if (params) {
     for (const [k, v] of Object.entries(params)) {
@@ -242,6 +242,7 @@ export async function recordStatistics(params?: Record<string, string | number |
     }
   }
   const path = qs.toString() ? `${base}/records/stats/?${qs}` : `${base}/records/stats/`
+  const response = init ? await api<unknown>(path, init) : await api<unknown>(path)
   return unwrapApiPayload<{
     total: number
     firing: number
@@ -250,7 +251,7 @@ export async function recordStatistics(params?: Record<string, string | number |
     critical: number
     warning: number
     info: number
-  }>(await api<unknown>(path))
+  }>(response)
 }
 
 export async function policyStatistics(params?: Record<string, string | number | boolean>) {

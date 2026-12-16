@@ -75,6 +75,27 @@ def test_channel_crud_and_logs_list(org_client):
 
 
 @pytest.mark.django_db
+def test_channel_options_preserve_scope_and_skip_management_summary(org_client):
+    client, org = org_client
+    channel = NotificationChannel.objects.create(
+        organization=org, name="Visible", channel_type="email", is_active=True,
+    )
+    other_org = Organization.objects.create(key="other-channel-org", name="Other organization")
+    NotificationChannel.objects.create(organization=other_org, name="Hidden", channel_type="email")
+    path = "/api/v1/notifications/channels/"
+    from apps.notification.api.views.channel import NotificationChannelViewSet
+
+    with patch.object(NotificationChannelViewSet, "_list_summary_context") as summary:
+        response = client.get(path, {"projection": "options"}, HTTP_X_ORG_KEY=org.key)
+    assert response.status_code == 200, response.content
+    assert response.data["count"] == 1
+    assert response.data["results"] == [
+        {"id": channel.pk, "name": "Visible", "type": "email", "enabled": True},
+    ]
+    summary.assert_not_called()
+
+
+@pytest.mark.django_db
 def test_channel_update_preserves_masked_sensitive_config(org_client):
     client, org = org_client
     headers = {"HTTP_X_ORG_KEY": org.key}

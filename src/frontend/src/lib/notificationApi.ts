@@ -125,10 +125,12 @@ function notificationScopeHeaders(organizationKey?: string): RequestInit | undef
   return organizationKey === undefined ? undefined : { headers: { 'X-Org-Key': organizationKey } }
 }
 
-export async function listUserNotifications(pageSize = 10, page = 1, organizationKey?: string) {
-  return unwrapApiPayload<UserNotificationPage>(
-    await api<unknown>(`${base}/inbox/?page=${page}&page_size=${pageSize}`, notificationScopeHeaders(organizationKey)),
-  )
+export async function listUserNotifications(pageSize = 10, page = 1, organizationKey?: string, signal?: AbortSignal) {
+  const scoped = notificationScopeHeaders(organizationKey)
+  return unwrapApiPayload<UserNotificationPage>(await api<unknown>(
+    `${base}/inbox/?page=${page}&page_size=${pageSize}`,
+    signal ? { ...scoped, signal } : scoped,
+  ))
 }
 
 export async function markUserNotificationRead(id: string, organizationKey?: string) {
@@ -158,6 +160,14 @@ export async function listChannels(
   const path = qs.toString() ? `${base}/channels/?${qs}` : `${base}/channels/`
   const result = paged<NotificationChannelPayload>(await api<unknown>(path, { signal: options?.signal }))
   return { ...result, results: result.results.map(normalizeChannel) }
+}
+
+export type NotificationChannelOption = Pick<NotificationChannel, 'id' | 'name' | 'type' | 'enabled'>
+
+export async function listChannelOptions(params: { page_size: number; enabled?: 'true' }) {
+  const qs = new URLSearchParams({ page_size: String(params.page_size), projection: 'options' })
+  if (params.enabled) qs.set('enabled', params.enabled)
+  return paged<NotificationChannelOption>(await api<unknown>(`${base}/channels/?${qs}`))
 }
 
 export async function createChannel(body: Record<string, unknown>) {

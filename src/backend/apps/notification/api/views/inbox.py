@@ -1,5 +1,6 @@
 """User-scoped in-app notifications."""
 
+from django.db.models import Count, Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
@@ -50,14 +51,15 @@ class UserNotificationInboxView(APIView):
         queryset = filter_user_notification_queryset(request, _notification_queryset(
             user=request.user, organization_id=organization.id,
         ))
-        count = queryset.count()
-        unread_count = queryset.filter(read_at__isnull=True).count()
+        counts = queryset.aggregate(
+            count=Count("pk"),
+            unread_count=Count("pk", filter=Q(read_at__isnull=True)),
+        )
         start = (page - 1) * page_size
         rows = queryset[start : start + page_size]
         return Response(
             {
-                "count": count,
-                "unread_count": unread_count,
+                **counts,
                 "results": [_serialize(row) for row in rows],
             }
         )
