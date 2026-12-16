@@ -53,6 +53,17 @@ describe('current task detail lifecycle', () => {
     expect(result.lifecycleMessage).toBe('feedback.errorDetails.taskReplaced')
     expect(result.reasons).toBeUndefined()
   })
+  it('does not attach the old source name to a replacement task for a different Agent', async () => {
+    getTask.mockResolvedValueOnce({ task_uuid: 'task-1', replacement_task_uuid: 'task-2', status: 'failed' })
+      .mockResolvedValueOnce({
+        task_uuid: 'task-2', task_type: 'node_lifecycle', status: 'failed', request_payload: { operation: 'upgrade' },
+        resources: [{ resource_type: 'host', resource_subtype: 'agent', resource_id: 56 }],
+        error_details: { severity: 'error', summary: 'Different failure', entities: [{ id: 56, name: 'Agent 56', type: 'node' }] },
+      })
+    const result = await refreshTaskDetails({ ...snapshot, taskType: 'node_lifecycle', entities: [{ id: 'agent:55', name: 'Agent 55', type: 'source' }] }, t)
+    expect(result.taskUuid).toBe('task-2')
+    expect(result.entities?.map(entity => entity.name)).toEqual(['Agent 56'])
+  })
   it('keeps orphan reconciliation attempts independent without replacement prompts', async () => {
     getTask.mockResolvedValueOnce({
       task_uuid: 'task-1',

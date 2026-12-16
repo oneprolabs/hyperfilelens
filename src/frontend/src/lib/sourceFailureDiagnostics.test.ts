@@ -8,6 +8,7 @@ import { getNode } from './nodeApi'
 import { getSourceResource } from './sourceApi'
 import { getTask, listTasks, type TaskRow } from './taskApi'
 import { isSourceFailure, latestUnregisterFailure, resolveSourceFailureDetails } from './sourceFailureDiagnostics'
+import { refreshTaskDetails } from './taskDetailsLifecycle'
 
 vi.mock('./nodeApi', () => ({ getNode: vi.fn() }))
 vi.mock('./sourceApi', async importOriginal => ({
@@ -175,12 +176,49 @@ describe('source failure diagnostics', () => {
       t: translate, sourceId: 'agent:55', sourceName: 'fixture', status: 'upgrade_failed',
     })
     expect(details.summary).toBe(i18n.global.t('protection.backupsPage.sourceFailureSummary', {
-      name: 'fixture', status: i18n.global.t('nodeLifecycle.state.upgrade_failed'),
+      name: 'fixture', status: i18n.global.t('ops.task.failureDetails.agentUpgradeFailedTitle'),
     }))
     expect(details.reasons).toEqual([i18n.global.t('ops.task.failureDetails.reason.agent_offline')])
     expect(details.resolutions).toEqual([i18n.global.t('ops.task.failureDetails.suggestion.review_task')])
     expect(details.summary).not.toBe('Task failed.')
     expect(JSON.stringify(details.rawDetail)).toContain('English backend fallback.')
+  })
+
+  it.each(['review_task', 'review_upgrade_details'])('keeps localized reconnect diagnostics after refreshing a task with %s', async suggestion => {
+    const i18n = createI18n({ legacy: false, locale: 'zh-hans', messages: { 'zh-hans': zhHans } })
+    const translate = i18n.global.t as unknown as typeof t
+    vi.mocked(getNode).mockResolvedValue({
+      id: 55, lifecycle: { kind: 'upgrade', state: 'failed', task_uuid: 'upgrade-55' },
+    } as Awaited<ReturnType<typeof getNode>>)
+    const reason = { code: 'AGENT_RECONNECT_TIMEOUT', detail: 'Agent did not reconnect after the upgrade.' }
+    vi.mocked(getTask).mockResolvedValue(task({
+      task_uuid: 'upgrade-55', task_type: 'node_lifecycle', request_payload: { operation: 'upgrade' },
+      resources: [{ resource_type: 'host', resource_subtype: 'agent', resource_id: 55 }],
+      error_details: {
+        version: 1, severity: 'error', outcome: 'failed', task_uuid: 'upgrade-55', summary: 'Task failed.',
+        error_code: reason.code, reasons: [reason, reason],
+        suggestions: [{ code: suggestion, detail: 'Review the upgrade timeline before retrying.' }],
+        entities: [{ id: 55, name: '55', type: 'node' }],
+      },
+    }))
+    const details = await resolveSourceFailureDetails({
+      t: translate, sourceId: 'agent:55', sourceName: 'Test host', status: 'upgrade_failed',
+    })
+    const refreshed = await refreshTaskDetails(details, translate)
+    const localized = zhHans.ops.task.failureDetails
+    expect(getTask).toHaveBeenLastCalledWith('upgrade-55')
+    expect(refreshed).toMatchObject({
+      title: localized.agentUpgradeFailedTitle,
+      summary: i18n.global.t('protection.backupsPage.sourceFailureSummary', {
+        name: 'Test host', status: localized.agentUpgradeFailedTitle,
+      }),
+      taskUuid: 'upgrade-55', errorCode: reason.code,
+      reasons: [localized.reason.AGENT_RECONNECT_TIMEOUT],
+      resolutions: [localized.suggestion.review_upgrade_details],
+      entities: [{ id: 'agent:55', name: 'Test host', type: 'source' }],
+    })
+    expect(refreshed.reasons).toEqual(details.reasons)
+    expect(JSON.stringify(refreshed.rawDetail)).toContain(reason.detail)
   })
 
   it('localizes legacy package-download diagnostics using their stable failure code', async () => {

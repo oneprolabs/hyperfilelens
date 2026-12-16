@@ -792,8 +792,8 @@ function entityIcon(type: ErrorEntity['type']) {
   display: flex;
   min-height: 44px;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  justify-content: flex-start;
+  gap: 8px;
   color: var(--color-text-tertiary);
   cursor: pointer;
   font-size: 11px;

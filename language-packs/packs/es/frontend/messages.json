@@ -7693,7 +7693,9 @@
         "reasons": "Motivos",
         "partialBackupSummary": "Se completaron {successful} directorios y se conservaron sus instantáneas; fallaron {failed} directorios. Los directorios fallidos no tienen una instantánea nueva de esta copia.",
         "suggestions": "Siguientes pasos sugeridos",
+        "agentUpgradeFailedTitle": "No se pudo actualizar el agente",
         "reason": {
+          "AGENT_RECONNECT_TIMEOUT": "El agente no se volvió a conectar después de la actualización.",
           "SOURCE_PATH_NOT_FOUND": "El directorio de origen de la copia no existe. Puede haberse eliminado o movido, o la configuración de la copia puede hacer referencia a una ruta antigua.",
           "TASK_CANCELLED": "La tarea fue cancelada por el usuario o el sistema.",
           "TASK_QUEUE_TIMEOUT": "La tarea fue cancelada porque no se pudo programar para su ejecución.",
@@ -7726,6 +7728,7 @@
           "retry_after_source_path_fixed": "Vuelva a intentar la copia solo después de restaurar el directorio o corregir la configuración.",
           "resolve_snapshot_usage": "Espere a que termine la restauración o la preparación del Chat. Si la preparación falló, reinténtela hasta que finalice correctamente, o elimine el Chat y espere a que termine la limpieza; después, vuelva a solicitar la baja del origen. La limpieza forzada tampoco puede omitir esta protección.",
           "review_task": "Revise el fallo indicado y los detalles técnicos antes de reintentar la operación.",
+          "review_upgrade_details": "Revise la cronología de la actualización antes de volver a intentarlo.",
           "review_backup_diagnostics": "Revise el origen de la copia, el repositorio de destino y los detalles técnicos afectados; después vuelva a intentar la copia.",
           "review_restore_diagnostics": "Revise el origen de restauración, la ruta de destino y los detalles técnicos; después vuelva a intentar la restauración.",
           "review_repository_operation": "Revise la configuración del repositorio y los detalles técnicos; después vuelva a intentar la operación.",
