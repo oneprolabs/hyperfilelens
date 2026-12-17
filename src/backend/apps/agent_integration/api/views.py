@@ -22,7 +22,7 @@ from apps.agent_integration.api.serializers import (
     KeyRevealSerializer,
     TaskPageSerializer,
 )
-from apps.agent_integration.models import IntegrationApiKey
+from apps.agent_integration.models import IntegrationApiKey, IntegrationOAuthGrant
 from apps.agent_integration.services.enrollment import issue_enrollment, redeem_enrollment
 from apps.agent_integration.services.keys import AUDIT_RESOURCE, AUTHORIZATION, READ_SCOPE, create_key, integration_key_quota, record_event, update_state
 from apps.agent_integration.services.reveal_verification import reserve_enrollment_issue, reserve_reveal_attempt
@@ -264,7 +264,8 @@ class ContextView(IntegrationReadView):
     def get(self, request):
         key = request.auth
         return Response({
-            "key_id": str(key.pk),
+            **({"authorization_id": str(key.pk), "credential_type": "oauth", "oauth_scopes": key.scopes}
+               if isinstance(key, IntegrationOAuthGrant) else {"key_id": str(key.pk)}),
             "user": {"id": request.user.pk, "name": request.user.get_username()},
             "organization": {"key": key.organization.key, "name": key.organization.name},
             "scope": READ_SCOPE,

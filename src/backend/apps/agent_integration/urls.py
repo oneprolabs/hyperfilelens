@@ -1,5 +1,7 @@
 from django.urls import path
 
+from apps.agent_integration.api import oauth
+
 from apps.agent_integration.api.distribution import plugin_artifact, plugin_installer, plugin_release
 from apps.agent_integration.api.operations import OperationsAuditView, OperationsHealthView, OperationsTaskListView, OperationsTaskView
 from apps.agent_integration.api.reports import BackupFailuresReportView, BackupOperationsReportView, ProtectionGapsReportView
@@ -14,6 +16,11 @@ from apps.agent_integration.api.wizard import (
 from apps.agent_integration.api.wizard import WizardRestoreSourceView, WizardWindowsManualCommandView, WizardRepositoryOptionsView
 
 urlpatterns = [
+    path("oauth/authorize/", oauth.authorize, name="integration-oauth-authorize"),
+    path("oauth/token/", oauth.token, name="integration-oauth-token"),
+    path("oauth/consent/<uuid:request_id>/", oauth.ConsentView.as_view(), name="integration-oauth-consent"),
+    path("oauth/grants/", oauth.GrantsView.as_view(http_method_names=["get", "options"]), name="integration-oauth-grants"),
+    path("oauth/grants/<uuid:grant_id>/", oauth.GrantsView.as_view(http_method_names=["delete", "options"]), name="integration-oauth-revoke"),
     path("plugin-release/", plugin_release, name="integration-plugin-release"),
     path("plugin-release/install.sh", plugin_installer, name="integration-plugin-installer"),
     path("plugin-release/install.py", plugin_installer, {"extension": "py"}, name="integration-plugin-python-installer"),

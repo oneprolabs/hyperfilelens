@@ -132,7 +132,7 @@ export async function readLocalCodexCatalog() {
 
 const releasePath = '/api/v1/agent-integration/plugin-release/'
 
-export type AgentPluginRelease = { version: string; compatibilityOrigin?: string }
+export type AgentPluginRelease = { version: string; compatibilityOrigin?: string; desktopOAuthEnabled?: boolean }
 
 export async function readCodexRelease(): Promise<AgentPluginRelease | null> {
   try {
@@ -149,6 +149,7 @@ export async function readCodexRelease(): Promise<AgentPluginRelease | null> {
     const supportsCompatibility = major > 0 || minor > 7 || (minor === 7 && patch >= 9)
     return {
       version: value.version,
+      ...(value.desktop_oauth_enabled === true ? { desktopOAuthEnabled: true } : {}),
       ...(supportsCompatibility && origin?.startsWith('https://') && value.unverified_tls_origin === origin ? { compatibilityOrigin: origin } : {}),
     }
   } catch {

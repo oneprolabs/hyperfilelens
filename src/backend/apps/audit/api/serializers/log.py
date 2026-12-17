@@ -7,7 +7,7 @@ class AuditLogHTTPStatusSerializer(serializers.ModelSerializer):
     http_status = serializers.SerializerMethodField()
 
     def get_http_status(self, obj):
-        if obj.resource_type != "integration_api_key" or not isinstance(obj.metadata, dict):
+        if obj.resource_type not in {"integration_api_key", "integration_oauth_grant"} or not isinstance(obj.metadata, dict):
             return None
         value = obj.metadata.get("http_status")
         return value if type(value) is int and 100 <= value <= 599 else None

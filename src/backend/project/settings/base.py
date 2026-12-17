@@ -26,6 +26,7 @@ except Exception:  # pragma: no cover - settings must still load with empty sock
 # Override in production; default is for local dev only.
 SECRET_KEY = env_str("SECRET_KEY", "dev-only-change-me")
 HFL_INTEGRATION_KEYRING_FILE = env_str("HFL_INTEGRATION_KEYRING_FILE")
+HFL_INTEGRATION_OAUTH_ENABLED = env_bool("HFL_INTEGRATION_OAUTH_ENABLED", default=False)
 HFL_INTEGRATION_KEY_LIMIT_PER_USER = env_int("HFL_INTEGRATION_KEY_LIMIT_PER_USER", 100)
 if HFL_INTEGRATION_KEY_LIMIT_PER_USER < 0:
     raise ImproperlyConfigured("HFL_INTEGRATION_KEY_LIMIT_PER_USER must be a non-negative integer.")

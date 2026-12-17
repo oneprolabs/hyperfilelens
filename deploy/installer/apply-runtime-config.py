@@ -37,6 +37,7 @@ RUNTIME_KEYS = {
     "HFL_EMAIL_SIGNUP_ENABLED",
     "HFL_EMAIL_CODE_LOGIN_ENABLED",
     "HFL_GOOGLE_OAUTH_ENABLED",
+    "HFL_INTEGRATION_OAUTH_ENABLED",
     "HFL_WEBSITE_GA_MEASUREMENT_ID",
     "HFL_TENANT_GA_MEASUREMENT_ID",
     "HFL_INSECURE_TLS",
@@ -456,6 +457,14 @@ def apply_configuration(
         updates.update(smtp_runtime_updates(runtime_values))
         updates.update(personal_billing_runtime_updates(runtime_values))
         updates.update(google_runtime_updates(runtime_values))
+        if "HFL_INTEGRATION_OAUTH_ENABLED" in runtime_values:
+            integration_oauth = runtime_values["HFL_INTEGRATION_OAUTH_ENABLED"].strip().lower()
+            if integration_oauth not in {"true", "false"}:
+                raise SystemExit("HFL_INTEGRATION_OAUTH_ENABLED must be true or false")
+            if runtime_values.get("HFL_DEPLOY_TARGET", "").strip() in {"test", "prod"}:
+                updates["HFL_INTEGRATION_OAUTH_ENABLED"] = integration_oauth
+            else:
+                warn("Ignoring integration OAuth setting outside the SaaS deployment targets")
         sentry_updates, sentry_removals = sentry_runtime_updates(runtime_values)
         updates.update(sentry_updates)
         removals.update(sentry_removals)

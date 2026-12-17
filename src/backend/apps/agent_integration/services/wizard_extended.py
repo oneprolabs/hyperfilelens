@@ -58,7 +58,7 @@ def adapter(kind):
 
 def _binding(draft, plan):
     digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return {"id": str(draft.pk), "key": str(draft.owner_key_id), "device": draft.device_id,
+    return {"id": str(draft.pk), "key": draft.checklist_owner, "device": draft.device_id,
             "version": draft.version, "digest": digest}
 
 

@@ -170,3 +170,36 @@ The adapter reuses the console serializer and create-only domain service, includ
 ### S3 onboarding defaults and private input (0.14.1)
 
 The 3.2 chat flow asks only for consequential missing provider/region or custom endpoint/TLS information. NAS names also follow `NFS/SMB(server/share-leaf)` and local-disk names follow `<Proxy name>-repo-YYYYMMDDHHMM`. Name, new Bucket and prefix default generation follows the console naming helpers; it is persisted server-side so retries and region-only revisions do not silently rename the target. Blank credential templates reject submission until required fields are filled locally. Filling credentials does not change the reviewed destination or authorize another operation.
+
+## ChatGPT desktop SaaS candidate
+
+The market candidate and the HFL-hosted single-node installer are independent distributions of the same CLI and workflows. The generated market Skill is SaaS-only; it does not load the standalone `.env` or use its API key. It uses the browser to authorize one HFL organization, stores its credentials in macOS Keychain, and shows the connected organization via `context --json`. Reconnecting and choosing a different organization does not move any old drafts to that organization. Uninstalling the Skill does not revoke the authorization.
+
+```sh
+# Run from integrations/codex-plugin; building never uploads or publishes.
+python3 scripts/build_marketplace.py /absolute/path/to/output
+# Optional: a separately named non-release candidate pinned to a trusted staging hostname.
+python3 scripts/build_marketplace.py /absolute/path/to/preview --preview-origin https://hfl-staging.example.test \
+  --local-catalog /absolute/path/to/new-saas-catalog
+# Register the extracted candidate on the tester’s Mac; this does not publish it.
+codex plugin marketplace add /absolute/path/to/new-saas-catalog
+# For same-Mac localhost testing, optionally pin the known development CA in the preview CLI.
+python3 scripts/build_marketplace.py /absolute/path/to/localhost-preview \
+  --preview-origin https://localhost:11443 --preview-ca ../../deploy/nginx/certs/root-ca.crt \
+  --local-catalog /absolute/path/to/new-localhost-catalog
+```
+
+`--preview-ca` is restricted to loopback previews, keeps HTTPS verification on and is never used by a production market build. It does not change the browser's trust settings: use a browser that trusts the serving certificate, or test with a staging hostname and a valid TLS chain.
+
+On the same Mac, run the plugin's setup after installation or ask for the five latest backup tasks. Both check the connection first without opening a browser. If prompted to sign in, either select **Connect HyperFileLens** (when available) or reply **Sign in** in the same session, or copy the displayed absolute `hflctl auth login` command and run it in your local Mac terminal. Choose one method; if you use the terminal, tell the conversation after authorizing. The Skill runs the installed launcher's `auth login`; the user signs in, chooses the organization and authorizes in the system browser. After the loopback callback, HFL shows a result page in the browser's HFL language (English fallback) without a code or state in the result URL. The page confirms receipt, not that the connection has been stored. Deploy the HFL frontend containing `/auth/hfl-integration/result` before distributing this plugin version. Keep the local command session open until it returns, then verify `context --json`. If the desktop session cannot launch the browser, receive the callback or access Keychain, `auth login` in the local terminal is still available. A deferred query may continue only for the confirmed organization; a deferred write is not resumed automatically. `auth logout` disconnects the **local** SaaS profile; use **HFL → Agent Integration → ChatGPT desktop authorizations** to revoke a server authorization. Existing standalone credentials and queued tasks are unaffected. The Skill receives authorized business results; it does not receive the OAuth credentials or signed checklist material. For SaaS manual Agent installation, export the confirmed private installer file instead of displaying an enrollment credential in chat. Remote Windows uses the same supported manual installation capability with an explicit checklist before issuance; the existing standalone fast path is unchanged.
+
+### Private production candidate delivery
+
+Build production ZIPs in the private `oneprolabs/hyperfilelens-ee` Actions workflow, from a fixed Host commit. The production bundle points to `https://app.hyperfilelens.com` and never uses preview flags. The uploaded Artifact contains the exact marketplace ZIP, the extracted QA catalog in a separate tarball (which preserves executable modes), SHA-256 checksums and the source revision. Do not commit or publish these binaries in the public Host repository. Keep the verified ZIP unchanged for external review.
+
+### Staging and rollout checklist
+
+- Deploy the integration schema through `agent_integration.0010_desktop_oauth` and deploy current server code before enabling `HFL_INTEGRATION_OAUTH_ENABLED=true`. The managed SaaS TEST and PROD deployments default it to `true`; the matching `TEST_INTEGRATION_OAUTH_ENABLED` or `PROD_INTEGRATION_OAUTH_ENABLED` repository variable can explicitly set `false` on redeploy. The backend default stays off for standalone deployments. Require the correct HTTPS tenant origin and certificate; no TLS-verification exception is supported for SaaS OAuth. Configure the reverse proxy to apply the existing trusted HTTPS and client-address policy to the OAuth endpoints.
+- Put staging and production on distinct origins. Do not upload the `preview` ZIP. Verify the market ZIP metadata and desktop-only requirements separately in the publishing portal; this build is not a claim of approval.
+- Run on a Mac with no old SaaS profile and a non-production HFL tenant. Complete browser consent (including multiple organizations), verify an existing task, then exercise the full `wizard help` matrix for both distributions. Test explicit checklist confirmation for writes, denial after revocation, and preservation of the old standalone connection.
+- Expired OAuth authorization request and token-verifier retention can be managed with `python manage.py prune_desktop_oauth` on a maintenance schedule. Disabling the OAuth switch prevents new consent, refresh, and runtime OAuth requests while leaving standalone keys unchanged. Keep authorization/audit and operation receipts for investigation and do not manually delete the active records to roll back.

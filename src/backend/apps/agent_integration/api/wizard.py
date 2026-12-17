@@ -14,6 +14,7 @@ from apps.agent_integration.api.operations import allowed as operations_allowed
 from apps.agent_integration.api.reports import ReportWindowSerializer
 from apps.agent_integration.api.views import IntegrationReadView
 from apps.agent_integration.services import wizard, wizard_backup, wizard_configuration, wizard_rules, wizard_extended, wizard_host, wizard_restore, wizard_paths, wizard_backup_paths, wizard_source_nas, wizard_repository
+from apps.agent_integration.models import IntegrationOAuthGrant
 from apps.agent_integration.services.access import MigrationRequired, drafts_ready
 from apps.agent_integration.services.windows_console_installation import COMMAND_FORMAT as WINDOWS_COMMAND_FORMAT
 
@@ -354,7 +355,8 @@ class WizardHelpView(WizardView):
                                         "method_selection_required": False},
                  "manual_command_delivery": "same_turn_after_checklist_confirmation",
                  "windows_remote_manual_command_format": WINDOWS_COMMAND_FORMAT,
-                 "windows_remote_manual_command": "same_turn_on_explicit_selection" if wizard_host.can(request) else "permission_denied"},
+                 "windows_remote_manual_command": ("checklist_required" if isinstance(request.auth, IntegrationOAuthGrant)
+                                                   else "same_turn_on_explicit_selection") if wizard_host.can(request) else "permission_denied"},
                 {"id": "1.3", "flow": "add_proxy_host", "availability": "confirmable" if wizard_host.can(request, "proxy_host") else "permission_denied",
                  "kind": "proxy_host", "installation": "private_installer_handoff", "nas_creation": "separate_confirmation"},
                 {"id": "1.4", "flow": "configure_backup", "title": "Create or edit a backup configuration",
@@ -518,6 +520,8 @@ class WizardWindowsManualCommandView(WizardView):
 
     @sensitive_variables("result")
     def post(self, request):
+        if isinstance(request.auth, IntegrationOAuthGrant):
+            raise PermissionDenied("Review and confirm a host enrollment checklist for SaaS Windows onboarding.")
         form = WindowsManualCommand(data=request.data)
         form.is_valid(raise_exception=True)
         result = wizard_host.issue_windows_manual_command(

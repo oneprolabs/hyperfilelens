@@ -42,4 +42,4 @@ class WizardOwnershipMigrationTests(TransactionTestCase):
             self.assertIsNone(direct.device_id)
             self.assertNotEqual(existing.pk, direct.pk)
         finally:
-            MigrationExecutor(connection).migrate([target])
+            MigrationExecutor(connection).migrate([("agent_integration", "0010_desktop_oauth")])

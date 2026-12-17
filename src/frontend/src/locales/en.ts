@@ -3,6 +3,31 @@ import { enProtectionPages } from './enProtectionPages'
 import { enManagedStorage } from './enManagedStorage'
 
 export const en = {
+  "desktopOAuth": {
+    "resultReceived": "HyperFileLens authorization received",
+    "resultReturnToChat": "Return to the conversation where you started sign-in in the ChatGPT desktop app. Your connection status will appear there. If you started in a terminal, check the result there.",
+    "resultCancelled": "HyperFileLens authorization cancelled",
+    "resultCancelledHint": "This attempt did not change your existing connection. You can start sign-in again from ChatGPT desktop or your terminal.",
+    "resultUnknown": "Check your HyperFileLens connection",
+    "resultCloseTab": "You can close this tab. There is nothing to copy.",
+    "authorizationsTitle": "ChatGPT desktop authorizations",
+    "revokeHint": "Revocation stops future access to this organization. It does not change standalone API keys or cancel queued jobs.",
+    "managementError": "Unable to read or change authorization. This instance might not support it.",
+    "noAuthorizations": "No active desktop authorizations.",
+    "revoke": "Revoke",
+    "confirmRevocation": "Confirm revocation",
+    "consentTitle": "Authorize ChatGPT to access HyperFileLens",
+    "consentError": "Unable to complete authorization. Start a new connection from ChatGPT.",
+    "consentLoading": "Loading authorization request…",
+    "noOrganizations": "This account has no organization available for authorization.",
+    "organization": "Organization: {name}",
+    "chooseOrganization": "Choose one organization",
+    "selectOrganization": "Select an organization",
+    "readScope": "Read backup, restore, configuration and operations data within your account permissions.",
+    "writeScope": "Request changes within your account permissions. Each write still requires checklist confirmation.",
+    "cancel": "Cancel",
+    "authorize": "Authorize"
+  },
   "agentIntegration": {
     "autoPromptEmpty": "Generate the credential-free installation prompt and copy it into Codex.",
     "title": "Agent Integration",

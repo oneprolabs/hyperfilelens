@@ -2,10 +2,12 @@ import hashlib
 import re
 
 from django.utils import timezone
+from django.views.decorators.debug import sensitive_variables
 from rest_framework.authentication import BaseAuthentication, get_authorization_header
 from rest_framework.exceptions import AuthenticationFailed, PermissionDenied
 
-from apps.agent_integration.models import IntegrationApiKey, IntegrationDeviceCredential, IntegrationRevokedDevice
+from apps.agent_integration.models import IntegrationApiKey, IntegrationDeviceCredential, IntegrationOAuthToken, IntegrationRevokedDevice
+from apps.agent_integration.services import oauth
 from apps.iam.constants import SUPPORT_SESSION_KEY
 from apps.iam.models import Membership
 from apps.iam.services.request_access import assert_authenticated_request_allowed
@@ -33,9 +35,14 @@ class IntegrationKeyAuthentication(BaseAuthentication):
     def authenticate_header(self, request):
         return "Bearer"
 
+    @sensitive_variables("header")
     def authenticate(self, request):
         header = get_authorization_header(request).split()
-        if len(header) != 2 or header[0].lower() != b"bearer" or not KEY_FORMAT.fullmatch(header[1]):
+        if len(header) != 2 or header[0].lower() != b"bearer":
+            raise AuthenticationFailed("Invalid integration credential.")
+        if header[1].startswith(b"hfl_oauth_"):
+            return self._oauth(request, header[1])
+        if not KEY_FORMAT.fullmatch(header[1]):
             raise AuthenticationFailed("Invalid integration API key.")
         now = timezone.now()
         digest = hashlib.sha256(header[1]).hexdigest()
@@ -77,3 +84,28 @@ class IntegrationKeyAuthentication(BaseAuthentication):
         request._hfl_integration_org_key = key.organization.key
         request.integration_device_id = device.pk if device else None
         return key.user, key
+
+    @staticmethod
+    @sensitive_variables("credential", "value")
+    def _oauth(request, credential):
+        value = credential.decode("ascii", errors="replace")
+        if not oauth.enabled() or not request.is_secure() or not oauth.ACCESS.fullmatch(value):
+            _reject("OAUTH_INVALID", "The SaaS credential is unavailable.")
+        token = IntegrationOAuthToken.objects.select_related("grant__user", "grant__organization").filter(
+            access_digest=oauth.digest(value),
+        ).first()
+        if token is None:
+            _reject("OAUTH_INVALID", "The SaaS credential is no longer recognized.")
+        grant = token.grant
+        request.integration_audit_key = grant
+        if token.access_expires_at <= timezone.now():
+            _reject("OAUTH_EXPIRED", "The SaaS access token expired.")
+        # A tenant cookie or browser header is never authority for this client.
+        supplied = [request.headers.get("X-Org-Key", ""), *request.query_params.getlist("org")]
+        if (selector(request) or getattr(request, "session", {}).get(SUPPORT_SESSION_KEY)
+                or any(candidate and candidate != grant.organization.key for candidate in supplied)):
+            raise PermissionDenied("The request does not match the authorization's organization or identity.")
+        if not oauth.verify_grant(request, grant):
+            _reject("OAUTH_REVOKED", "The SaaS authorization is no longer active.")
+        request._hfl_integration_org_key = grant.organization.key
+        return grant.user, grant
