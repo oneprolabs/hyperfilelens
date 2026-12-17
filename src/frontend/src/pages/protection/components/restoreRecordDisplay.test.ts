@@ -50,6 +50,7 @@ describe('restore record display', () => {
       }],
     })
     const t = (key: string) => key
+    expect(restoreRecordSnapshotLabel(redacted)).toBe('—')
     expect(restoreRecordTargetDisplayPath(redacted)).toBe('—')
     expect(restoreRecordPathMappings(redacted)[0].sourcePath).toBe('—')
     expect(restoreRecordItemDetail(t, redacted.items[0])).toBeNull()

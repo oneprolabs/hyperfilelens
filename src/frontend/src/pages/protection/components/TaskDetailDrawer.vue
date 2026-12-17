@@ -60,6 +60,7 @@ import TaskStatusTag from '../../../components/TaskStatusTag.vue'
 import FlowSourceSummaryCell from './FlowSourceSummaryCell.vue'
 import FlowSourceConnectionCell from './FlowSourceConnectionCell.vue'
 import TaskEventFailureDetails from './TaskEventFailureDetails.vue'
+import TaskRestoreSummary from './TaskRestoreSummary.vue'
 import { unregisterBusinessReasons, unregisterTaskReasonText, unregisterTaskSuggestionText } from '../../../lib/unregisterTaskFailureDisplay'
 import HflErrorTechnicalDetails from '../../../components/feedback/HflErrorTechnicalDetails.vue'
 import { unregisterCleanupText } from '../../../lib/unregisterCleanupDisplay'
@@ -1379,6 +1380,16 @@ watch(
             </div>
           </div>
         </div>
+      </section>
+
+      <section
+        v-if="modelValue && !fetchTask && activeTask.task_type === 'restore' && activeTask.task_uuid === taskUuid"
+        class="hfl-task-drawer__hero"
+      >
+        <h3 class="hfl-task-drawer__hero-section-title">
+          {{ t('protection.backupsPage.flowRestoreTaskDetails') }}
+        </h3>
+        <TaskRestoreSummary :task-uuid="taskUuid" :status="activeTask.status" />
       </section>
 
       <section

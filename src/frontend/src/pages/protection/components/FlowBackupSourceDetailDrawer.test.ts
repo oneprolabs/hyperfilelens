@@ -11,6 +11,7 @@ const drawer = compactSourceText(
 const snapshotPanel = compactSourceText(
   readFileSync(resolve(process.cwd(), 'src/pages/protection/components/SnapshotPointDetailPanel.vue'), 'utf8'),
 )
+const mappings = compactSourceText(readFileSync(new URL('./RestoreRecordMappings.vue', import.meta.url), 'utf8'))
 
 describe('source task toolbar badge layout', () => {
   it('reserves space above the toolbar for the advanced-filter badge', () => {
@@ -355,10 +356,10 @@ describe('FlowBackupSourceDetailDrawer snapshot detail drawer', () => {
   })
 
   it('separates complete restore error codes from wrapped messages', () => {
-    expect(drawer.match(/class="restore-record-structure-entry__error-code"/g)).toHaveLength(2)
-    expect(drawer.match(/class="restore-record-structure-entry__error-message"/g)).toHaveLength(2)
-    expect(drawer).toMatch(/\.restore-record-structure-entry__error\s*{[^}]*display:\s*grid;[^}]*color:\s*var\(--color-error-text\);/s)
-    expect(drawer).toMatch(/\.restore-record-structure-entry__error-message\s*{[^}]*white-space:\s*pre-wrap;[^}]*overflow-wrap:\s*anywhere;/s)
+    expect(mappings).toContain('class="restore-record-structure-entry__error-code"')
+    expect(mappings).toContain('class="restore-record-structure-entry__error-message"')
+    expect(mappings).toMatch(/\.restore-record-structure-entry__error\s*{[^}]*display:\s*grid;[^}]*color:\s*var\(--color-error-text\);/s)
+    expect(mappings).toMatch(/\.restore-record-structure-entry__error-message\s*{[^}]*white-space:\s*pre-wrap;[^}]*overflow-wrap:\s*anywhere;/s)
   })
 
   it('keeps restore record headers aligned while horizontally scrolling resized columns', () => {
@@ -417,12 +418,12 @@ describe('FlowBackupSourceDetailDrawer snapshot detail drawer', () => {
   })
 
   it('separates restore paths from endpoint metadata and uses semantic mapping icons', () => {
-    expect(drawer).toContain('class="restore-record-mapping__content"')
-    expect(drawer).toContain('class="restore-record-mapping__endpoint-meta"')
+    expect(drawer).toContain('<RestoreRecordMappings')
+    expect(mappings).toContain('class="restore-record-mapping__content"')
+    expect(mappings).toContain('class="restore-record-mapping__endpoint-meta"')
     expect(drawer).toContain('restoreRecordSourceEndpoint(row)')
     expect(drawer).toContain('restoreRecordTargetEndpoint(row)')
-    expect(drawer).toContain('restoreItemTargetKind(row, item)')
-    expect(drawer.match(/<ArrowRight :size="14" \/>/g)).toHaveLength(5)
+    expect(mappings).toContain('targetIcon: targetIsFile ? File : FolderOpen')
   })
 
   it('adds a single restore record search field and ordered status filters without advanced filtering', () => {
