@@ -80,10 +80,13 @@ it('lists supported platforms as logos and names without internal status labels'
   expect(clients.get('h2').text()).toBe(en.agentIntegration.clientsHeading)
   expect(clients.find('p').exists()).toBe(false)
   const rows = clients.findAll('li')
-  expect(rows.map(row => row.text())).toEqual(['Codex', 'Claude Code', 'WorkBuddy'])
-  expect(rows.map(row => row.get('img').attributes('src'))).toEqual([
-    '/agent-platforms/codex.png', '/agent-platforms/claude-code.svg', '/agent-platforms/workbuddy.svg',
+  expect(rows.map(row => row.get('.integration-client-name').text())).toEqual([
+    'ChatGPT', 'Claude Code', 'Gemini CLI', 'Grok Build', 'GitHub Copilot', 'Windsurf', 'WorkBuddy',
   ])
+  expect(rows.filter(row => row.find('img').exists()).map(row => row.get('img').attributes('src'))).toEqual([
+    '/ai-providers/openai.svg', '/agent-platforms/claude-code.svg', '/ai-providers/gemini.svg', '/agent-platforms/grok-build.svg', '/agent-platforms/workbuddy.svg',
+  ])
+  expect(rows.filter(row => row.find('.integration-client-mark').exists()).map(row => row.get('.integration-client-mark').text())).toEqual(['GH', 'W'])
   expect(clients.find('a, button, select, [tabindex]').exists()).toBe(false)
   expect(wrapper.text()).not.toContain('0.3.0')
   expect(wrapper.get('button[native-type="submit"]').text()).toBe(en.agentIntegration.generate)

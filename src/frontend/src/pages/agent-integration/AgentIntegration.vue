@@ -16,10 +16,15 @@ import { formatKeyLifetime } from './keyLifetime'
 
 const { locale, t } = useI18n()
 const route = useRoute()
-const menus = useAgentIntegrationMenus()
+const release = ref<Awaited<ReturnType<typeof readCodexRelease>>>(null)
+const menus = useAgentIntegrationMenus(computed(() => release.value?.desktopOAuthEnabled === true))
 const agentClients = [
-  { name: 'Codex', icon: '/agent-platforms/codex.png' },
+  { name: 'ChatGPT', icon: '/ai-providers/openai.svg' },
   { name: 'Claude Code', icon: '/agent-platforms/claude-code.svg' },
+  { name: 'Gemini CLI', icon: '/ai-providers/gemini.svg' },
+  { name: 'Grok Build', icon: '/agent-platforms/grok-build.svg' },
+  { name: 'GitHub Copilot', mark: 'GH', markClass: 'copilot' },
+  { name: 'Windsurf', mark: 'W', markClass: 'windsurf' },
   { name: 'WorkBuddy', icon: '/agent-platforms/workbuddy.svg' },
 ] as const
 const keys = ref<IntegrationKey[]>([])
@@ -54,7 +59,6 @@ let copyResetTimer: ReturnType<typeof setTimeout> | undefined
 let copyAttempt = 0
 let generation = 0
 const instance = window.location.origin
-const release = ref<Awaited<ReturnType<typeof readCodexRelease>>>(null)
 const compatibilityOrigin = computed(() => release.value?.compatibilityOrigin)
 const secure = computed(() => canUseIntegrationEnrollment(compatibilityOrigin.value))
 const installerURL = codexInstallerURL(instance)
@@ -263,9 +267,6 @@ async function copyPrompt() {
     :menus="menus"
     :title="t('agentIntegration.title')"
   >
-    <RouterLink v-if="release?.desktopOAuthEnabled" to="/agent-integration/desktop-authorizations" class="text-sm underline">
-      {{ t('desktopOAuth.authorizationsTitle') }}
-    </RouterLink>
     <section class="integration-page">
       <section
         class="integration-section integration-clients"
@@ -288,11 +289,18 @@ async function copyPrompt() {
             >
               <span class="integration-client-icon">
                 <img
+                  v-if="'icon' in client"
                   :src="client.icon"
                   alt=""
-                  width="24"
-                  height="24"
+                  width="20"
+                  height="20"
                 >
+                <span
+                  v-else
+                  class="integration-client-mark"
+                  :class="`integration-client-mark-${client.markClass}`"
+                  aria-hidden="true"
+                >{{ client.mark }}</span>
               </span>
               <span class="integration-client-name">{{ client.name }}</span>
             </li>
@@ -555,7 +563,11 @@ async function copyPrompt() {
   border-radius: 6px;
   background-color: var(--el-bg-color);
 }
+.integration-client-icon img { width: 20px; height: 20px; object-fit: contain; }
 .integration-client-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.integration-client-mark { display: grid; place-items: center; width: 20px; height: 20px; font-size: 15px; font-weight: 750; line-height: 1; }
+.integration-client-mark-copilot { color: #6e40c9; font-size: 10px; letter-spacing: -0.06em; }
+.integration-client-mark-windsurf { color: #1689e8; }
 .integration-form, .integration-result { display: grid; gap: 8px; }
 .integration-form-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; }
 .integration-key-field { display: grid; flex: 0 1 400px; min-width: 0; gap: 6px; }

@@ -1,5 +1,6 @@
 export const agentIntegrationPath = '/agent-integration'
 export const integrationKeysPath = '/agent-integration/keys'
+export const integrationOAuthPath = '/agent-integration/oauth'
 export const integrationAuditPath = '/agent-integration/audit-logs'
 export const integrationAuditPermission = 'operations.audit_logs.view'
 

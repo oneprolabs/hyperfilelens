@@ -26,6 +26,7 @@ SKILL = "skills/hfl-backup-ops/"
 CLI = SKILL + "scripts/hflctl.py"
 FILES = {"plugin.json", SKILL + "SKILL.md", SKILL + "scripts/hflctl", CLI}
 GUIDE = SKILL + "USAGE.md"
+LOGO = "assets/hyperfilelens-mark-512.png"
 
 
 def release_files(version):
@@ -153,10 +154,11 @@ def call(command, cwd, env=None, failure=None):
 
 def extract(payload, root, version):
     expected = {PLUGIN + name for name in release_files(version)} | {MARKET}
+    optional_logo = PLUGIN + LOGO
     seen = set()
     with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as bundle:
         for entry in bundle:
-            if entry.name not in expected or entry.name in seen or not entry.isfile() or not 0 < entry.size <= 262144:
+            if entry.name not in expected | {optional_logo} or entry.name in seen or not entry.isfile() or not 0 < entry.size <= 262144:
                 raise Failure("Unexpected, incomplete or unsafe HFL package content.")
             seen.add(entry.name)
             if entry.name == MARKET:
@@ -165,11 +167,24 @@ def extract(payload, root, version):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(bundle.extractfile(entry).read())
             path.chmod(0o700 if entry.name == PLUGIN + SKILL + "scripts/hflctl" else 0o600)
-    if seen != expected:
+    if seen not in (expected, expected | {optional_logo}):
         raise Failure("Incomplete HFL plugin archive.")
     metadata = json.loads((root / PLUGIN / "plugin.json").read_text(encoding="utf-8"))
-    if set(metadata) != {"$schema", "name", "version", "description"} or (metadata["name"], metadata["version"]) != ("hyperfilelens", version):
+    required = {"$schema", "name", "version", "description"}
+    allowed = required | {"author", "extensions"}
+    if (not isinstance(metadata, dict) or not required <= set(metadata) or set(metadata) - allowed
+            or (metadata["name"], metadata["version"]) != ("hyperfilelens", version)):
         raise Failure("HFL archive metadata does not match the approved release.")
+    extensions = metadata.get("extensions", {})
+    if extensions:
+        try:
+            logo = extensions["com.openai"]["interface"]["logo"]
+        except (KeyError, TypeError):
+            raise Failure("HFL archive metadata does not match the approved release.") from None
+        if logo != "./" + LOGO or optional_logo not in seen:
+            raise Failure("HFL archive logo is missing from the approved release.")
+    elif optional_logo in seen:
+        raise Failure("Unexpected HFL archive logo.")
 
 
 def installed_entry(codex, root, env):
@@ -181,8 +196,11 @@ def installed_entry(codex, root, env):
 
 
 def matches_install(codex, installed, source, version, root, env):
+    files = set(release_files(version))
+    if (source / LOGO).is_file():
+        files.add(LOGO)
     if not all((installed / name).is_file() and not (installed / name).is_symlink()
-               and (installed / name).read_bytes() == (source / name).read_bytes() for name in release_files(version)):
+               and (installed / name).read_bytes() == (source / name).read_bytes() for name in files):
         return False
     try:
         item = installed_entry(codex, root, env)

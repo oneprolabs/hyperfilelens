@@ -25,6 +25,7 @@
   "common.empty",
   "dashboard.capacityPlanner.notAvailable",
   "dashboard.capacityPlanner.notEvaluated",
+  "desktopOAuth.chatgpt",
   "findPwd.resendIn",
   "insight.aiSettings.apiBasePlaceholder",
   "insight.aiSettings.labelUuid",

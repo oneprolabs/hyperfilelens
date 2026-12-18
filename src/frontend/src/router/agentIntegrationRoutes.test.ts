@@ -1,15 +1,16 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it } from 'vitest'
-import { agentIntegrationPath, integrationAuditPath, integrationKeysPath } from '../lib/agentIntegrationNavigation'
+import { agentIntegrationPath, integrationAuditPath, integrationKeysPath, integrationOAuthPath } from '../lib/agentIntegrationNavigation'
 import { router } from './index'
 
 describe('Agent Integration routes', () => {
   it('mounts both pages directly under the tenant shell, not Account or Operations', () => {
-    for (const path of [agentIntegrationPath, integrationKeysPath]) {
+    for (const path of [agentIntegrationPath, integrationKeysPath, integrationOAuthPath]) {
       expect(router.resolve(path).matched.map(route => route.path)).toEqual(['/', path])
     }
     expect(router.resolve(integrationAuditPath).matched.at(-1)?.redirect).toBe(integrationKeysPath)
+    expect(router.resolve('/agent-integration/desktop-authorizations').matched.at(-1)?.redirect).toBe(integrationOAuthPath)
     expect(router.resolve('/ops/audit-logs').meta.integrationAudit).toBeUndefined()
   })
 

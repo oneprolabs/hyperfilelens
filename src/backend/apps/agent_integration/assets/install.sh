@@ -104,6 +104,7 @@ import tarfile
 
 package = 'plugins/hyperfilelens/'
 skill = package + 'skills/hfl-backup-ops/'
+logo = package + 'assets/hyperfilelens-mark-512.png'
 files = {'.agents/plugins/marketplace.json', package + 'plugin.json', skill + 'SKILL.md',
          skill + 'scripts/hflctl', skill + 'scripts/hflctl.py'}
 if tuple(map(int, sys.argv[3].split("."))) >= (0, 7, 9):
@@ -113,19 +114,27 @@ try:
     with tarfile.open(sys.argv[1], 'r:gz') as archive:
         seen = set()
         for entry in archive:
-            if entry.name not in files or entry.name in seen or not entry.isfile() or not 0 < entry.size <= 262144:
+            if entry.name not in files | {logo} or entry.name in seen or not entry.isfile() or not 0 < entry.size <= 262144:
                 raise ValueError
             seen.add(entry.name)
             path = root / entry.name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(archive.extractfile(entry).read())
             path.chmod(0o700 if entry.name == skill + 'scripts/hflctl' else 0o600)
-        if seen != files:
+        if seen not in (files, files | {logo}):
             raise ValueError
     metadata = json.loads((root / (package + 'plugin.json')).read_text(encoding='utf-8'))
-    if set(metadata) != {'$schema', 'name', 'version', 'description'} or metadata['name'] != 'hyperfilelens' or metadata['version'] != sys.argv[3]:
+    required = {'$schema', 'name', 'version', 'description'}
+    allowed = required | {'author', 'extensions'}
+    if not isinstance(metadata, dict) or not required <= set(metadata) or set(metadata) - allowed or metadata['name'] != 'hyperfilelens' or metadata['version'] != sys.argv[3]:
         raise ValueError
-except (OSError, ValueError, tarfile.TarError, EOFError):
+    extensions = metadata.get('extensions', {})
+    if extensions:
+        if extensions['com.openai']['interface']['logo'] != './assets/hyperfilelens-mark-512.png' or logo not in seen:
+            raise ValueError
+    elif logo in seen:
+        raise ValueError
+except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, EOFError):
     sys.exit(1)
 PY
   then
@@ -145,6 +154,7 @@ matching_active_release() {
   local item
   local files=(plugin.json "$skill/SKILL.md" "$skill/scripts/hflctl" "$skill/scripts/hflctl.py")
   if [[ -f $release/$plugin/$skill/USAGE.md ]]; then files+=("$skill/USAGE.md"); fi
+  if [[ -f $release/$plugin/assets/hyperfilelens-mark-512.png ]]; then files+=(assets/hyperfilelens-mark-512.png); fi
   for item in "${files[@]}"; do
     [[ ! -L $cache/$version/$item ]] && cmp -s "$cache/$version/$item" "$release/$plugin/$item" || return 1
   done

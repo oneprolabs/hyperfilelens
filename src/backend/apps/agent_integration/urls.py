@@ -20,6 +20,7 @@ urlpatterns = [
     path("oauth/token/", oauth.token, name="integration-oauth-token"),
     path("oauth/consent/<uuid:request_id>/", oauth.ConsentView.as_view(), name="integration-oauth-consent"),
     path("oauth/grants/", oauth.GrantsView.as_view(http_method_names=["get", "options"]), name="integration-oauth-grants"),
+    path("oauth/grants/revoke/", oauth.GrantsView.as_view(http_method_names=["post", "options"]), name="integration-oauth-bulk-revoke"),
     path("oauth/grants/<uuid:grant_id>/", oauth.GrantsView.as_view(http_method_names=["delete", "options"]), name="integration-oauth-revoke"),
     path("plugin-release/", plugin_release, name="integration-plugin-release"),
     path("plugin-release/install.sh", plugin_installer, name="integration-plugin-installer"),

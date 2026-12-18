@@ -2,5 +2,23 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "hyperfilelens",
   "version": "0.15.2",
-  "description": "Operate HyperFileLens under your account permissions, with confirmed checklists for supported business changes."
+  "description": "Manage HyperFileLens backups",
+  "author": {
+    "name": "OneProLabs",
+    "email": "oneprolabs@oneprocloud.com",
+    "url": "https://hyperfilelens.com/"
+  },
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "HyperFileLens",
+        "shortDescription": "Manage HyperFileLens backups",
+        "longDescription": "Manage HyperFileLens SaaS backups in ChatGPT desktop. Review tasks, reports, sources and targets; configure backups for Windows, Linux, macOS, NAS, local and S3-compatible storage. Organization permissions apply. Changes and backup or restore runs require checklist review and explicit confirmation.",
+        "category": "Productivity",
+        "websiteURL": "https://hyperfilelens.com/",
+        "supportURL": "https://github.com/oneprolabs/hyperfilelens/issues",
+        "logo": "./assets/hyperfilelens-mark-512.png"
+      }
+    }
+  }
 }
