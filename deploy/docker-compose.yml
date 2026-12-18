@@ -99,6 +99,7 @@ x-web: &web
     HFL_SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-}
     HFL_SENTRY_RELEASE: hyperfilelens-frontend@${APP_VERSION:-unknown}
     HFL_SENTRY_TRACES_SAMPLE_RATE: ${SENTRY_TRACES_SAMPLE_RATE:-0}
+    HFL_PERSONAL_WEBHOOK_ENABLED: ${HFL_ENABLE_PERSONAL_WEBHOOK:-0}
     LOGROTATE_INTERVAL_SECONDS: "3600"
   volumes:
     - ./deploy/nginx/web.conf:/etc/nginx/conf.d/default.conf:ro

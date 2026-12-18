@@ -21,6 +21,7 @@ from apps.notification.constants import NotificationLogStatus as NotifyStatus
 from apps.notification.constants import NotificationLogType as NotifyType
 from apps.notification.models import NotificationChannel, NotificationDelivery, NotificationLog
 from apps.notification.services.interface import attempt_delivery
+from apps.notification.services.personal_webhook import AGENT_KEY
 from common.platform_staff import has_installation_identity
 from common.resource_scope import ResourceScope
 
@@ -207,6 +208,13 @@ def _dispatch(alert: AlertRecord, *, resolved: bool) -> None:
     event_type = "alert.resolved" if resolved else "alert.firing"
     notification_type = NotifyType.RESOLVED if resolved else NotifyType.FIRING
     payload = _payload_for_alert(alert, resolved=resolved)
+
+    if transaction.get_connection().in_atomic_block and NotificationChannel.objects.filter(
+        id__in=channel_ids, organization_id=alert.organization_id,
+        owner_scope=alert.owner_scope, config__has_key=AGENT_KEY,
+    ).exists():
+        transaction.on_commit(lambda: _dispatch(alert, resolved=resolved), robust=True)
+        return
 
     for channel_id in channel_ids:
         channel = NotificationChannel.objects.filter(

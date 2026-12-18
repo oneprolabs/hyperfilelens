@@ -316,6 +316,9 @@ func (a *Agent) heartbeatPayload() map[string]any {
 	// so a reconnect inventory can be delayed or lost without this recovery
 	// path.
 	payload["capabilities"] = remote.SupportedCapabilities()
+	if a.store != nil {
+		payload["capabilities"] = remote.CapabilitiesForAgent(a.store.Current())
+	}
 	if a.cachePreparation != nil {
 		payload["cache_status"] = map[string]any{"readiness": a.cachePreparation.Snapshot()}
 	}

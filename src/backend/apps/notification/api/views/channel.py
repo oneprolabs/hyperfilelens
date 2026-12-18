@@ -34,6 +34,13 @@ from apps.iam.models import Organization
 from apps.notification.services.outbound import (
     configuration_requires_public_endpoints,
 )
+from apps.notification.services.personal_webhook import (
+    AGENT_KEY,
+    personal_webhook_for_request,
+    personal_webhook_owner,
+    personal_webhook_target,
+    send_personal_webhook,
+)
 
 
 class NotificationTestThrottle(UserRateThrottle):
@@ -232,9 +239,23 @@ class _NotificationChannelViewSetBase(viewsets.ModelViewSet):
     def test(self, request, pk=None):
         channel = self.get_object()
         try:
+            config = channel.config or {}
+            if AGENT_KEY in config:
+                target = personal_webhook_target(channel.channel_type, config)
+                if target and personal_webhook_owner(channel.organization_id, channel) == request.user.pk:
+                    self._test_personal_webhook(channel.organization_id, request.user.pk, config, target, config[AGENT_KEY])
+                    return Response({"status": "success"})
+                return Response({"status": "failed", "error": "Personal Agent Webhook delivery is unavailable."}, status=400)
             return Response(test_channel(channel))
         except Exception as exc:  # noqa: BLE001
             return _test_failure_response(exc)
+
+    @staticmethod
+    def _test_personal_webhook(organization_id, owner_id, config, target, agent_id):
+        send_personal_webhook(
+            organization_id=organization_id, owner_id=owner_id, config=config, target=target,
+            agent_id=agent_id, payload={"event_type": "channel.test", "payload": {"type": "test"}},
+        )
 
     @action(detail=False, methods=["post"], url_path="test-config")
     def test_config(self, request):
@@ -291,6 +312,12 @@ class _NotificationChannelViewSetBase(viewsets.ModelViewSet):
             request, channel,
         )
         try:
+            target = personal_webhook_for_request(request, org.pk, channel_type, config, channel)
+            if target:
+                existing = (channel.config or {}) if channel else {}
+                agent_id = existing.get(AGENT_KEY) if existing.get("url") == target else None
+                self._test_personal_webhook(org.pk, request.user.pk, config, target, agent_id)
+                return Response({"status": "success"})
             return Response(test_channel(draft))
         except Exception as exc:  # noqa: BLE001
             return _test_failure_response(exc)

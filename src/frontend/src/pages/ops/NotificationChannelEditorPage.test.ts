@@ -50,7 +50,7 @@ function button(wrapper: ReturnType<typeof mount>, text: string) {
   return wrapper.findAll('button').find(item => item.text() === text)!
 }
 
-describe('Webhook signing secret editor', () => {
+describe('Webhook channel editor', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
@@ -124,5 +124,32 @@ describe('Webhook signing secret editor', () => {
       config: expect.objectContaining({ clear_secret: true }),
     }))
     expect(confirm).toHaveBeenCalledTimes(3)
+  })
+
+  const publicDestinationRejection = 'Self-service channels require public network destinations.'
+  it.each(['save', 'test'] as const)('shows a private destination rejection beside the URL on %s', async (action) => {
+    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
+    const scrollIntoView = vi.fn()
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView })
+    try {
+      mocks.updateChannel.mockRejectedValueOnce({ fields: { config: [publicDestinationRejection] } })
+      mocks.testChannelConfig.mockRejectedValueOnce({
+        detail: { code: 400, data: { status: 'failed', error: publicDestinationRejection } },
+      })
+      const wrapper = await render()
+      const url = wrapper.get('[data-notification-channel-field="webhook.url"] input')
+      await url.setValue('http://192.168.1.20/webhook')
+      await button(wrapper, action === 'save' ? en.common.save : en.ops.notification.testWebhookDraft).trigger('click')
+      await flushPromises()
+      expect(wrapper.get('#webhook-url-error').text()).toBe(en.ops.notification.webhookPublicDestinationRequired)
+      expect(url.attributes('aria-invalid')).toBe('true')
+      expect(scrollIntoView).toHaveBeenCalled()
+      expect(mocks.push).not.toHaveBeenCalled()
+      await url.setValue('https://example.com/webhook')
+      expect(wrapper.find('#webhook-url-error').exists()).toBe(false)
+    } finally {
+      if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+    }
   })
 })

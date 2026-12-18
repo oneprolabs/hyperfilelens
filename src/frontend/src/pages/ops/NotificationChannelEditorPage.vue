@@ -13,10 +13,11 @@ import {
 } from '../../composables/useNotificationChannelForm'
 import { useNotificationLabels } from '../../composables/useNotificationLabels'
 import { useTenantPermissions } from '../../composables/useTenantPermissions'
+import { currentUser } from '../../composables/useAuth'
 import { useResourceCapabilities } from '../../composables/useResourceCapabilities'
 import { getNotificationTypeIcon } from '../../composables/useNotificationTypeIcon'
 import { apiErrorMessageI18n } from '../../lib/api'
-import { notificationTestFailureDetails } from '../../lib/notificationTestFailure'
+import { isNotificationPublicDestinationRejection, notificationTestFailureDetails } from '../../lib/notificationTestFailure'
 import { notifyError } from '../../lib/notify'
 import {
   createChannel,
@@ -51,6 +52,16 @@ const testing = ref(false)
 const pageRef = ref<HTMLElement | null>(null)
 const formRef = ref<FormInstance | null>(null)
 const form = reactive(defaultNotificationChannelForm())
+const webhookDestinationRejected = ref(false)
+const personalWebhookEnabled = computed(() => __HFL_EXTENSIONS_FRONTEND__ && !isPlatformOps.value
+  && currentUser.value?.access_profile?.organization_mode === 'personal'
+  && window.__HFL_APP_CONFIG__?.personalWebhookEnabled === true)
+const webhookUrlHint = computed(() => t(
+  personalWebhookEnabled.value ? 'ops.notification.tipPersonalWebhookUrl'
+    : __HFL_EXTENSIONS_FRONTEND__ && !isPlatformOps.value
+    ? 'ops.notification.tipSelfServiceWebhookUrl'
+    : 'ops.notification.tipWebhookUrl',
+))
 
 const editingId = computed(() => {
   const id = route.params.id
@@ -435,6 +446,15 @@ function locateRequiredField(field: string) {
   })
 }
 
+function showWebhookDestinationError(error: unknown, submittedUrl: string | undefined) {
+  if (submittedUrl === undefined || !isNotificationPublicDestinationRejection(error)) return false
+  if (form.type === 'webhook' && form.webhook.url === submittedUrl) {
+    webhookDestinationRejected.value = true
+    locateRequiredField('webhook.url')
+  }
+  return true
+}
+
 function firstMissingField() {
   if (!form.name.trim()) return 'name'
   if (form.type === 'email') {
@@ -509,15 +529,19 @@ async function saveChannel() {
   if (saving.value || testing.value) return
   if (!(await validateRequiredFields())) return
   saving.value = true
+  let submittedUrl: string | undefined
   try {
     if (!(await confirmSecretClear())) return
     const isEdit = !!editingId.value
+    submittedUrl = form.type === 'webhook' ? form.webhook.url : undefined
+    webhookDestinationRejected.value = false
     await persistChannel()
     ElMessage.success(
       isEdit ? t('ops.notification.updateSuccess') : t('ops.notification.createSuccess'),
     )
     router.push(channelsListPath.value)
   } catch (e: unknown) {
+    if (showWebhookDestinationError(e, submittedUrl)) return
     ElMessage.error({
       message: apiErrorMessageI18n(e, t, t('ops.notification.createFailed')),
       grouping: true,
@@ -531,8 +555,11 @@ async function testFromEditor() {
   if (!canTest.value || saving.value || testing.value) return
   if (!(await validateRequiredFields())) return
   testing.value = true
+  let submittedUrl: string | undefined
   try {
     if (!(await confirmSecretClear())) return
+    submittedUrl = form.type === 'webhook' ? form.webhook.url : undefined
+    webhookDestinationRejected.value = false
     const payload = {
       ...(editingId.value ? { channel_id: editingId.value } : {}),
       name: form.name,
@@ -545,6 +572,7 @@ async function testFromEditor() {
     const ok = res.status === 'success'
     if (ok) ElMessage.success({ message: t('ops.notification.testDraftSuccess'), grouping: true })
     else {
+      if (showWebhookDestinationError(res, submittedUrl)) return
       const details = notificationTestFailureDetails(res, t)
       notifyError({
         message: details.summary,
@@ -554,6 +582,7 @@ async function testFromEditor() {
       })
     }
   } catch (e: unknown) {
+    if (showWebhookDestinationError(e, submittedUrl)) return
     const details = notificationTestFailureDetails(e, t)
     notifyError({
       message: details.summary,
@@ -593,8 +622,10 @@ onMounted(async () => {
 })
 
 watch(() => form.type, () => {
+  webhookDestinationRejected.value = false
   void nextTick(() => formRef.value?.clearValidate())
 })
+watch(() => form.webhook.url, () => { webhookDestinationRejected.value = false })
 </script>
 
 <template>
@@ -820,15 +851,26 @@ watch(() => form.type, () => {
                   <el-form-item
                     :label="t('ops.notification.formWebhookUrl')"
                     prop="webhook.url"
+                    :class="{ 'is-error': webhookDestinationRejected }"
                     class="fullscreen-form-item--in-card"
                     data-notification-channel-field="webhook.url"
                   >
                     <el-input
                       v-model="form.webhook.url"
                       :placeholder="t('ops.notification.phWebhookUrl')"
+                      :aria-invalid="webhookDestinationRejected || undefined"
+                      :aria-describedby="webhookDestinationRejected ? 'webhook-url-hint webhook-url-error' : 'webhook-url-hint'"
                     />
-                    <p class="fullscreen-form-field__hint">
-                      {{ t('ops.notification.tipWebhookUrl') }}
+                    <p id="webhook-url-hint" class="fullscreen-form-field__hint">
+                      {{ webhookUrlHint }}
+                    </p>
+                    <p
+                      v-if="webhookDestinationRejected"
+                      id="webhook-url-error"
+                      class="fullscreen-form-inline-error"
+                      role="alert"
+                    >
+                      {{ t(personalWebhookEnabled ? 'ops.notification.tipPersonalWebhookUrl' : 'ops.notification.webhookPublicDestinationRequired') }}
                     </p>
                   </el-form-item>
                   <div class="fullscreen-form-grid">

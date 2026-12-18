@@ -66,6 +66,14 @@ func SupportedCapabilities() []string {
 	}
 }
 
+func CapabilitiesForAgent(cfg *model.AgentConfig) []string {
+	capabilities := SupportedCapabilities()
+	if engine.PersonalWebhookConfigured(cfg) {
+		capabilities = append(capabilities, engine.PersonalWebhookCapability)
+	}
+	return capabilities
+}
+
 // SendInventory emits a heartbeat frame with host and bundle metadata for the control plane.
 func SendInventory(
 	ctx context.Context,
@@ -108,7 +116,7 @@ func SendInventory(
 		"data_path":    dataDir,
 		"agent_root":   rootPath,
 		"install_path": vfs.InstallDirForMode(installationMode),
-		"capabilities": SupportedCapabilities(),
+		"capabilities": CapabilitiesForAgent(cfg),
 	} {
 		payload[key] = value
 	}
@@ -118,7 +126,7 @@ func SendInventory(
 			payload["cache_status"] = cache
 		}
 		if supported {
-			payload["capabilities"] = append(SupportedCapabilities(), kopialayout.CacheManagementCapability)
+			payload["capabilities"] = append(CapabilitiesForAgent(cfg), kopialayout.CacheManagementCapability)
 		}
 	}
 	preferredAddress := ""

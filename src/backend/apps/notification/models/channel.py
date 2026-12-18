@@ -52,6 +52,7 @@ class NotificationChannel(models.Model):
 class NotificationDelivery(models.Model):
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
+        SENDING = "sending", "Sending"
         SENT = "sent", "Sent"
         FAILED = "failed", "Failed"
 
@@ -81,6 +82,7 @@ class NotificationDelivery(models.Model):
         max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True
     )
     error = models.TextField(blank=True, default="")
+    attempt_started_at = models.DateTimeField(blank=True, null=True)
     sent_at = models.DateTimeField(blank=True, null=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 

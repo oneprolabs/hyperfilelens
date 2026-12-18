@@ -7,6 +7,12 @@ from apps.notification.services.outbound import (
     request_requires_public_endpoints,
     validate_public_config,
 )
+from apps.notification.services.personal_webhook import (
+    AGENT_KEY,
+    personal_webhook_for_request,
+    resolve_personal_webhook_agent,
+    validate_personal_webhook_config,
+)
 
 
 class NotificationChannelSerializer(serializers.ModelSerializer):
@@ -52,7 +58,7 @@ class NotificationChannelSerializer(serializers.ModelSerializer):
     def validate_config(self, value):
         if not isinstance(value, dict):
             raise serializers.ValidationError("Config must be an object.")
-        return value
+        return {key: item for key, item in value.items() if key != AGENT_KEY}
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
@@ -60,6 +66,23 @@ class NotificationChannelSerializer(serializers.ModelSerializer):
         config = attrs.get("config")
         request = self.context.get("request")
         configuration_changed = "config" in attrs or "channel_type" in attrs
+        if request is not None and config is not None:
+            organization_id = getattr(self.context.get("organization"), "pk", None)
+            try:
+                target = personal_webhook_for_request(request, organization_id, channel_type, config, self.instance)
+                if target:
+                    existing = getattr(self.instance, "config", {}) or {}
+                    validation_config = dict(config)
+                    if not config.get("clear_secret"):
+                        validation_config["secret"] = config.get("secret") or existing.get("secret")
+                    validate_personal_webhook_config(validation_config)
+                    bound_agent_id = existing.get(AGENT_KEY) if existing.get("url") == target else None
+                    node = resolve_personal_webhook_agent(organization_id, request.user.pk, agent_id=bound_agent_id)
+                    attrs["config"] = {**config, "url": target, AGENT_KEY: node.pk}
+                    attrs["public_endpoints_only"] = True
+                    return attrs
+            except ChannelConfigError as exc:
+                raise serializers.ValidationError({"config": str(exc)}) from exc
         restricted_writer = request is not None and request_requires_public_endpoints(request)
         if configuration_changed and request is not None:
             # This is deliberately not an API field. Saved tests and workers
@@ -112,6 +135,7 @@ class NotificationChannelSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         config = dict(data.get("config") or {})
+        config.pop(AGENT_KEY, None)
         for key in ["smtp_password", "token", "secret", "authorization", "api_key"]:
             if config.get(key):
                 config[key] = "********"
