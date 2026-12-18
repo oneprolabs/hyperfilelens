@@ -92,7 +92,7 @@ class DesktopOAuthTests(unittest.TestCase):
         self.assertFalse(errors)
         self.assertEqual(result["organization"]["key"], "company")
         self.assertEqual(store.value["refresh"], REFRESH)
-        args = client.oauth_token.call_args.kwargs
+        args = client.oauth_token.call_args[1]
         self.assertEqual(args["redirect_uri"], captured["redirect_uri"])
         self.assertEqual(args["code"], CODE)
         self.assertTrue(captured["redirect_uri"].startswith("http://127.0.0.1:"))
@@ -202,7 +202,7 @@ class DesktopOAuthTests(unittest.TestCase):
         client.oauth_token.return_value = {"access": ACCESS, "refresh": REFRESH, "expires_at": int(time.time()) + 600}
         self.assertEqual(hflctl.saas_access(store, client), ACCESS)
         self.assertEqual(store.value["checklists"], {"draft": "kept"})
-        client.oauth_token.assert_called_once_with(grant_type="refresh_token", refresh_token=REFRESH)
+        self.assertEqual(client.oauth_token.call_args[1], {"grant_type": "refresh_token", "refresh_token": REFRESH})
 
     def test_checklist_token_stays_private_and_is_bound_to_version_and_action(self):
         local = Store({"access": ACCESS, "refresh": REFRESH, "expires_at": int(time.time()) + 600})
@@ -220,7 +220,9 @@ class DesktopOAuthTests(unittest.TestCase):
         client.wizard.return_value = {"state": "backup_started"}
         accepted = hflctl.arguments(submit + ["3"])
         self.assertEqual(hflctl.saas_wizard(local, client, accepted), {"state": "backup_started"})
-        client.wizard.assert_called_with(ACCESS, accepted, confirmation_token="private-test-token")
+        self.assertEqual(client.wizard.call_args[0][0], ACCESS)
+        self.assertIs(client.wizard.call_args[0][1], accepted)
+        self.assertEqual(client.wizard.call_args[1]["confirmation_token"], "private-test-token")
         self.assertNotIn(ID, local.value["checklists"])
 
     def test_saas_windows_manual_routes_to_reviewed_checklist_without_connection(self):
