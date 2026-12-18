@@ -88,6 +88,12 @@ class ConsentDecision(serializers.Serializer):
     organization = serializers.CharField(max_length=64, required=False)
 
 
+class BulkRevokeDecision(serializers.Serializer):
+    grant_ids = serializers.ListField(
+        child=serializers.UUIDField(), allow_empty=False, max_length=100,
+    )
+
+
 @method_decorator(csrf_protect, name="dispatch")
 @method_decorator(ensure_csrf_cookie, name="dispatch")
 class OAuthConsoleView(NoStoreAPIView):
@@ -141,15 +147,43 @@ class ConsentView(OAuthConsoleView):
 
 
 class GrantsView(OAuthConsoleView):
-    http_method_names = ["get", "delete", "options"]
+    http_method_names = ["get", "post", "delete", "options"]
 
     def get(self, request):
         rows = IntegrationOAuthGrant.objects.filter(user=request.user, revoked_at__isnull=True,
                                                      expires_at__gt=timezone.now()).select_related("organization")
+        try:
+            page = max(1, int(request.query_params.get("page") or 1))
+            page_size = min(100, max(1, int(request.query_params.get("page_size") or 20)))
+        except ValueError:
+            raise ValidationError({"page": "page and page_size must be integers."}) from None
+        count = rows.count()
+        start = (page - 1) * page_size
         return Response({"grants": [{
             "id": str(grant.pk), "application": grant.name, "organization": grant.organization.name,
             "scopes": grant.scopes, "created_at": grant.created_at, "expires_at": grant.expires_at,
-        } for grant in rows.order_by("-created_at")[:100]]})
+        } for grant in rows.order_by("-created_at", "-id")[start : start + page_size]],
+            "count": count, "page": page, "page_size": page_size})
+
+    @transaction.atomic
+    def post(self, request):
+        form = BulkRevokeDecision(data=request.data)
+        form.is_valid(raise_exception=True)
+        grant_ids = form.validated_data["grant_ids"]
+        if len(grant_ids) != len(set(grant_ids)):
+            raise ValidationError({"grant_ids": "Authorization IDs must be unique."})
+        grants = list(IntegrationOAuthGrant.objects.select_for_update().filter(
+            user=request.user, pk__in=grant_ids,
+        ).order_by("created_at", "id"))
+        if len(grants) != len(grant_ids):
+            raise NotFound("One or more authorizations were not found.")
+        now = timezone.now()
+        changed = [grant for grant in grants if grant.revoked_at is None]
+        for grant in changed:
+            grant.revoked_at = now
+            grant.save(update_fields=["revoked_at"])
+            record_event(request, grant, "oauth_revoked", status_code=200, endpoint="oauth/grants/revoke/")
+        return Response({"revoked": len(changed)})
 
     @transaction.atomic
     def delete(self, request, grant_id=None):

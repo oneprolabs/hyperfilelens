@@ -6,8 +6,17 @@
     "resultCancelledHint": "本次操作没有更改现有连接。你可以从 ChatGPT 桌面端或终端重新发起登录。",
     "resultUnknown": "请查看 HyperFileLens 连接状态",
     "resultCloseTab": "你可以关闭此标签页，无需复制任何内容。",
-    "authorizationsTitle": "ChatGPT 桌面端授权",
-    "revokeHint": "撤销授权会阻止插件以后访问该组织，不会影响单机版 API Key 或取消已排队任务。",
+    "authorizationsTitle": "OAuth 授权",
+    "authorizationId": "授权 ID",
+    "application": "授权插件",
+    "chatgpt": "ChatGPT",
+    "authorizedOrganization": "授权组织",
+    "effectiveAt": "授权生效时间",
+    "actions": "操作",
+    "selectedCount": "已选择 {n} 项",
+    "revokeSelected": "撤销",
+    "batchRevokeConfirm": "确定撤销选中的 {n} 项授权吗？",
+    "revokeHint": "撤销授权后，使用此 OAuth 授权的插件将无法继续访问该组织。",
     "managementError": "无法读取或修改授权。此实例可能未启用该功能。",
     "noAuthorizations": "没有有效的桌面端授权。",
     "revoke": "撤销",
@@ -22,7 +31,10 @@
     "readScope": "读取账号权限内的备份、恢复、配置和运维信息。",
     "writeScope": "在账号权限内发起变更；每项写操作仍需确认清单。",
     "cancel": "取消",
-    "authorize": "授权"
+    "authorize": "授权",
+    "expiryLabel": "授权有效期至",
+    "authorizationActions": "{application} 授权操作",
+    "revokeConfirmHint": "撤销后，此应用将无法继续访问该组织。"
   },
   "agentIntegration": {
     "autoPromptEmpty": "生成不含密钥的安装提示词，再复制到 Codex。",
@@ -197,7 +209,8 @@
       "key_revoked": "撤销接口密钥"
     },
     "strictPromptNote": "校验 HTTPS 证书。",
-    "compatibilityPromptNote": "仅对此 HFL 地址跳过 HTTPS 证书校验，适用于下载、安装、连接和后续 API 调用。"
+    "compatibilityPromptNote": "仅对此 HFL 地址跳过 HTTPS 证书校验，适用于下载、安装、连接和后续 API 调用。",
+    "oauth": "OAuth 授权"
   },
   "analytics": {
     "pages": {

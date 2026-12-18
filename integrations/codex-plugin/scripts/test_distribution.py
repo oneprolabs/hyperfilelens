@@ -49,6 +49,10 @@ class SourceArchiveTests(unittest.TestCase):
             with tarfile.open(dest, "r:gz") as bundle:
                 guide = bundle.extractfile(SKILL + "/SKILL.md").read().decode()
                 cli = bundle.extractfile(SKILL + "/scripts/hflctl.py").read().decode()
+                plugin = json.load(bundle.extractfile("plugins/hyperfilelens/plugin.json"))
+                logo = plugin["extensions"]["com.openai"]["interface"]["logo"]
+                self.assertEqual(logo, "./assets/hyperfilelens-mark-512.png")
+                self.assertIsNotNone(bundle.extractfile("plugins/hyperfilelens/" + logo.removeprefix("./")))
             for value in ("Add a backup source", "Add a proxy host", "--return-draft-id", "--proxy-draft-id", "--nas-credentials-file",
                           "Add a backup target repository", "wizard repository-options", "--repository-credentials-file"):
                 self.assertIn(value, guide)

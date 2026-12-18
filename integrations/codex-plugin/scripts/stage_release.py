@@ -14,7 +14,8 @@ import tempfile
 
 SKILL = "skills/hfl-backup-ops"
 LAUNCHER = SKILL + "/scripts/hflctl"
-FILES = {"plugin.json", SKILL + "/SKILL.md", SKILL + "/USAGE.md", LAUNCHER, LAUNCHER + ".py"}
+LOGO = "assets/hyperfilelens-mark-512.png"
+FILES = {"plugin.json", LOGO, SKILL + "/SKILL.md", SKILL + "/USAGE.md", LAUNCHER, LAUNCHER + ".py"}
 PACKAGE = "source"
 FORMAT = "skill-cli-v1"
 MAX_PAYLOAD = 1024 * 1024
@@ -35,7 +36,7 @@ def marketplace():
 def stage(plugin_archive, output):
     with tarfile.open(plugin_archive, "r:gz") as source:
         members = {}
-        allowed_directories = {"skills", SKILL, SKILL + "/scripts"}
+        allowed_directories = {"assets", "skills", SKILL, SKILL + "/scripts"}
         seen = set()
         for member in source:
             if member.name in seen:
@@ -49,11 +50,25 @@ def stage(plugin_archive, output):
         if set(members) != FILES or any(not 0 < member.size <= MAX_PAYLOAD // len(FILES) for member in members.values()):
             raise ValueError("Incomplete or oversized plugin archive")
         plugin = json.load(source.extractfile(members["plugin.json"]))
-        version = plugin.get("version", "")
-        if plugin.get("name") != "hyperfilelens" or not re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", version):
+        required_fields = {"$schema", "name", "version", "description"}
+        allowed_fields = required_fields | {"author", "extensions"}
+        if not isinstance(plugin, dict) or not required_fields <= set(plugin) or set(plugin) - allowed_fields:
+            raise ValueError("Invalid plugin metadata")
+        version = plugin["version"]
+        if (plugin["name"] != "hyperfilelens"
+                or not isinstance(version, str)
+                or not re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", version)):
             raise ValueError("Invalid plugin name or version")
-        if set(plugin) != {"$schema", "name", "version", "description"} or tuple(map(int, version.split("."))) < (0, 2, 0):
+        if tuple(map(int, version.split("."))) < (0, 2, 0):
             raise ValueError("Expected a Skill and CLI release")
+        extensions = plugin.get("extensions", {})
+        if extensions:
+            try:
+                logo = extensions["com.openai"]["interface"]["logo"]
+            except (KeyError, TypeError):
+                raise ValueError("Invalid OpenAI plugin metadata") from None
+            if logo != "./" + LOGO or LOGO not in members:
+                raise ValueError("OpenAI plugin logo is missing from the source package")
         filename = f"hfl-codex-marketplace-{version}-{PACKAGE}.tar.gz"
         output.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=output) as temp_dir:

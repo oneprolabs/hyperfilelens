@@ -6,8 +6,17 @@
     "resultCancelledHint": "Este intento no cambió tu conexión existente. Puedes volver a iniciar sesión desde la aplicación de escritorio de ChatGPT o desde tu terminal.",
     "resultUnknown": "Comprueba tu conexión con HyperFileLens",
     "resultCloseTab": "Puedes cerrar esta pestaña. No tienes que copiar nada.",
-    "authorizationsTitle": "Autorizaciones de ChatGPT para escritorio",
-    "revokeHint": "La revocación impide el acceso futuro a esta organización. No afecta a las claves de API de la edición autónoma ni cancela las tareas en cola.",
+    "authorizationsTitle": "Autorizaciones OAuth",
+    "authorizationId": "ID de autorización",
+    "application": "Plugin autorizado",
+    "chatgpt": "ChatGPT",
+    "authorizedOrganization": "Organización autorizada",
+    "effectiveAt": "Vigente desde",
+    "actions": "Acciones",
+    "selectedCount": "{n} seleccionadas",
+    "revokeSelected": "Revocar",
+    "batchRevokeConfirm": "¿Revocar las {n} autorizaciones seleccionadas?",
+    "revokeHint": "Después de revocarla, los plugins que usen esta autorización OAuth ya no podrán acceder a esta organización.",
     "managementError": "No se pudo consultar o cambiar la autorización. Es posible que esta instancia no admita esta función.",
     "noAuthorizations": "No hay autorizaciones de escritorio activas.",
     "revoke": "Revocar",
@@ -22,7 +31,10 @@
     "readScope": "Consultar los datos de copia de seguridad, restauración, configuración y operaciones según los permisos de tu cuenta.",
     "writeScope": "Solicitar cambios según los permisos de tu cuenta. Cada operación de escritura requiere confirmar su lista de comprobación.",
     "cancel": "Cancelar",
-    "authorize": "Autorizar"
+    "authorize": "Autorizar",
+    "expiryLabel": "La autorización vence",
+    "authorizationActions": "Acciones de autorización de {application}",
+    "revokeConfirmHint": "Después de revocarla, esta aplicación ya no podrá acceder a esta organización."
   },
   "agentIntegration": {
     "autoPromptEmpty": "Genera el mensaje de instalación sin credenciales y cópialo en Codex.",
@@ -197,7 +209,8 @@
       "key_revoked": "Revocar clave de API"
     },
     "strictPromptNote": "Verifica el certificado HTTPS.",
-    "compatibilityPromptNote": "Omite la verificación del certificado HTTPS solo para este origen HFL, en la descarga, instalación, conexión y llamadas API posteriores."
+    "compatibilityPromptNote": "Omite la verificación del certificado HTTPS solo para este origen HFL, en la descarga, instalación, conexión y llamadas API posteriores.",
+    "oauth": "Autorizaciones OAuth"
   },
   "analytics": {
     "pages": {

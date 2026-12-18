@@ -11,7 +11,8 @@ import tempfile
 
 
 SKILL = "skills/hfl-backup-ops/"
-FILES = {"plugin.json", SKILL + "SKILL.md", SKILL + "USAGE.md", SKILL + "scripts/hflctl", SKILL + "scripts/hflctl.py"}
+LOGO = "assets/hyperfilelens-mark-512.png"
+FILES = {"plugin.json", LOGO, SKILL + "SKILL.md", SKILL + "USAGE.md", SKILL + "scripts/hflctl", SKILL + "scripts/hflctl.py"}
 
 
 def run_check(cli, argument, directory, *arguments):
@@ -50,6 +51,15 @@ def smoke(archive, marketplace=False, expected_source=None):
             path.write_bytes(data)
         if seen != names:
             raise ValueError("Incomplete source package")
+        plugin = json.loads((root / prefix / "plugin.json").read_bytes())
+        extensions = plugin.get("extensions", {})
+        if extensions:
+            try:
+                logo = extensions["com.openai"]["interface"]["logo"]
+            except (KeyError, TypeError):
+                raise ValueError("Invalid OpenAI plugin metadata") from None
+            if logo != "./" + LOGO or not (root / prefix / LOGO).is_file():
+                raise ValueError("OpenAI plugin logo is missing from the source package")
         root /= prefix
         cli = root / SKILL / "scripts/hflctl.py"
         run_check(cli, "--help", directory)

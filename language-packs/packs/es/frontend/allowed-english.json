@@ -36,6 +36,7 @@
   "dashboard.capacityPlanner.notEvaluated",
   "dashboard.error",
   "dashboard.storageTotal",
+  "desktopOAuth.chatgpt",
   "findPwd.resendIn",
   "insight.aiSettings.apiBasePlaceholder",
   "insight.aiSettings.labelUuid",

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 import zipfile
 
-from build_marketplace import build, entries, local_catalog, ONBOARDING, SKILL
+from build_marketplace import build, entries, local_catalog, ONBOARDING, PACKAGE, SKILL
 
 
 class MarketplaceTests(unittest.TestCase):
@@ -22,10 +22,23 @@ class MarketplaceTests(unittest.TestCase):
             with zipfile.ZipFile(archive) as bundle:
                 self.assertEqual(set(bundle.namelist()), set(entries()))
                 manifest = json.loads(bundle.read("plugin.json"))
+                self.assertEqual(manifest["author"]["name"], "OneProLabs")
+                self.assertEqual(manifest["author"]["email"], "oneprolabs@oneprocloud.com")
                 openai = manifest["extensions"]["com.openai"]
                 self.assertIs(openai["requires_local_executor"], True)
                 self.assertEqual(openai["onboardingSkill"], "./" + ONBOARDING)
                 self.assertIn("Connect HyperFileLens", openai["interface"]["defaultPrompt"])
+                listing = openai["interface"]
+                self.assertEqual(listing["displayName"], "HyperFileLens")
+                self.assertEqual(listing["shortDescription"], "Manage HyperFileLens backups")
+                self.assertIn("Organization permissions", listing["longDescription"])
+                self.assertLessEqual(len(listing["longDescription"]), 300)
+                self.assertEqual(listing["category"], "Productivity")
+                self.assertEqual(listing["websiteURL"], "https://hyperfilelens.com/")
+                self.assertEqual(listing["supportURL"], "https://github.com/oneprolabs/hyperfilelens/issues")
+                self.assertEqual(listing["logo"], "./assets/hyperfilelens-mark-512.png")
+                self.assertEqual(bundle.read("assets/hyperfilelens-mark-512.png"),
+                                 (PACKAGE / "assets/hyperfilelens-mark-512.png").read_bytes())
                 onboarding = bundle.read(ONBOARDING)
                 self.assertIn(b"Run `auth status` (no browser)", onboarding)
                 self.assertIn(b"explicitly requests sign-in", onboarding)
@@ -34,10 +47,14 @@ class MarketplaceTests(unittest.TestCase):
                 self.assertIn(b"do not launch a second login from chat", onboarding)
                 self.assertIn(b"present both choices immediately", bundle.read(SKILL + "SKILL.md"))
                 self.assertIn(b"A pending write must not resume automatically", onboarding)
-                self.assertIn(b"PREVIEW_CA = None", bundle.read(SKILL + "scripts/hflctl.py"))
+                cli_source = bundle.read(SKILL + "scripts/hflctl.py")
+                self.assertIn(b"PREVIEW_CA = None", cli_source)
+                self.assertIn(b"MARKET_BUILD = True", cli_source)
+                self.assertNotIn(b"staging.example.test", cli_source)
+                self.assertNotIn(b"https://localhost", cli_source)
                 self.assertNotIn("mcp", manifest)
                 self.assertIn(b"# HyperFileLens backup operations", bundle.read(SKILL + "SKILL.md"))
-                self.assertIn(b'"https://app.hyperfilelens.com"', bundle.read(SKILL + "scripts/hflctl.py"))
+                self.assertIn(b'SAAS_ORIGIN = "https://app.hyperfilelens.com"', cli_source)
                 bundle.extractall(root)
             cli = root / SKILL / "scripts/hflctl.py"
             result = subprocess.run([sys.executable, "-I", "-S", str(cli), "--profile", "standalone", "context"],

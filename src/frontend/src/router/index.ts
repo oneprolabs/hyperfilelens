@@ -15,7 +15,7 @@ import { isDynamicImportFailure, reloadOnceForChunkLoadFailure } from './chunkLo
 import { desktopResultPath } from '../lib/desktopOAuth'
 import { LOGIN_ROUTE_NAME, withoutLegacySessionReason } from '../lib/loginNavigation'
 import { PROTECTION_RETENTION_LEGACY_ROUTE } from './legacyRoutes'
-import { agentIntegrationPath, integrationAuditPath, integrationKeysPath } from '../lib/agentIntegrationNavigation'
+import { agentIntegrationPath, integrationAuditPath, integrationKeysPath, integrationOAuthPath } from '../lib/agentIntegrationNavigation'
 
 import { prefetchAuthTurnstile } from '../composables/useTurnstileConfig'
 
@@ -83,7 +83,7 @@ export const router = createRouter({
     { path: '/auth/oauth/error', component: OAuthErrorPage },
     { path: '/auth/hfl-integration', component: lazyRoute(() => import('../pages/auth/DesktopIntegrationConsent.vue')) },
     { path: desktopResultPath, component: lazyRoute(() => import('../pages/auth/DesktopIntegrationResult.vue')) },
-    { path: '/agent-integration/desktop-authorizations', component: lazyRoute(() => import('../pages/agent-integration/DesktopAuthorizations.vue')) },
+    { path: '/agent-integration/desktop-authorizations', redirect: integrationOAuthPath },
     {
       path: '/',
       component: AppShell,
@@ -219,6 +219,7 @@ export const router = createRouter({
         { path: 'ops/audit-logs', component: OpsAuditPage },
         { path: agentIntegrationPath.slice(1), component: lazyRoute(() => import('../pages/agent-integration/AgentIntegration.vue')) },
         { path: integrationKeysPath.slice(1), component: lazyRoute(() => import('../pages/agent-integration/IntegrationKeys.vue')) },
+        { path: integrationOAuthPath.slice(1), component: lazyRoute(() => import('../pages/agent-integration/DesktopAuthorizations.vue')) },
         { path: integrationAuditPath.slice(1), redirect: integrationKeysPath },
         { path: 'account/agent-integration', redirect: agentIntegrationPath },
         { path: 'account/integration-keys', redirect: integrationKeysPath },

@@ -56,12 +56,23 @@ def manifest():
     source = json.loads((PACKAGE / "plugin.json").read_text())
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", source["version"]):
         raise ValueError("Invalid source package version")
-    return {**source, "description": "Manage HyperFileLens SaaS from ChatGPT desktop with organization-scoped OAuth and confirmed writes.",
-            "extensions": {"com.openai": {
+    extensions = source.get("extensions", {})
+    openai = extensions.get("com.openai", {})
+    interface = dict(openai.get("interface", {}))
+    interface["defaultPrompt"] = STARTER_PROMPTS
+    return {
+        **source,
+        "description": "Manage HyperFileLens SaaS from ChatGPT desktop with organization-scoped OAuth and confirmed writes.",
+        "extensions": {
+            **extensions,
+            "com.openai": {
+                **openai,
                 "requires_local_executor": True,
                 "onboardingSkill": "./" + ONBOARDING,
-                "interface": {"defaultPrompt": STARTER_PROMPTS},
-            }}}
+                "interface": interface,
+            },
+        },
+    }
 
 
 def entries(preview_origin=None, preview_ca=None):
@@ -105,6 +116,7 @@ def entries(preview_origin=None, preview_ca=None):
         cli = cli.replace("PREVIEW_CA = None", "PREVIEW_CA = " + repr(cert), 1)
     return {
         "plugin.json": json.dumps(manifest(), indent=2).encode() + b"\n",
+        "assets/hyperfilelens-mark-512.png": (PACKAGE / "assets/hyperfilelens-mark-512.png").read_bytes(),
         ONBOARDING: ONBOARDING_SKILL.encode(),
         SKILL + "SKILL.md": (prefix + FIRST_HEADING + MARKET_CONNECTION + separator + flows).encode(),
         SKILL + "USAGE.md": MARKET_USAGE.encode(),
