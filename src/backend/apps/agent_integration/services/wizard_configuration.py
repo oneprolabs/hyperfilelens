@@ -203,7 +203,7 @@ def _binding(draft, plan, repository_binding):
     sections["configuration"] = {key: value for key, value in plan.items() if key not in REVIEW_SECTIONS}
     sections["repository"] = {"display": sections["repository"], "destination": repository_binding}
     checks = {key: _digest(key, value) for key, value in sections.items()}
-    return {"id": str(draft.pk), "key": str(draft.owner_key_id), "device": draft.device_id,
+    return {"id": str(draft.pk), "key": draft.checklist_owner, "device": draft.device_id,
             "version": draft.version, "checks": checks}
 
 

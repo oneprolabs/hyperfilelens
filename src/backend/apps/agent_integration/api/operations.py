@@ -9,6 +9,7 @@ from rest_framework.response import Response
 
 from apps.agent_integration.api.reports import ReportWindowSerializer
 from apps.agent_integration.api.views import IntegrationReadView
+from apps.agent_integration.services.keys import OAUTH_AUDIT_RESOURCE, audit_resource
 from apps.agent_integration.services import reports, wizard
 from apps.alert.constants import AlertSeverity, AlertStatus, AlertType
 from apps.alert.selectors.interface import records_for_org
@@ -131,8 +132,9 @@ class OperationsAuditView(IntegrationReadView):
         query.is_valid(raise_exception=True)
         values = query.validated_data
         rows = list_audit_logs(org_key=request.auth.organization.key, user_id=request.user.pk,
-                               resource_type="integration_api_key", resource_id=str(request.auth.pk)).filter(
+                               resource_type=audit_resource(request.auth), resource_id=str(request.auth.pk)).filter(
             action__in=WIZARD_WRITES, created_at__gte=values["start"], created_at__lt=values["end"],
         )
         rows = filter_activity_queryset(request, rows, actor_field="user_id", action="operations.audit_logs.view").order_by("-created_at", "-pk")
-        return Response({"scope": "current_key_wizard_writes", **_page(rows, ("id", "action", "result", "created_at"))})
+        scope = "current_grant_wizard_writes" if audit_resource(request.auth) == OAUTH_AUDIT_RESOURCE else "current_key_wizard_writes"
+        return Response({"scope": scope, **_page(rows, ("id", "action", "result", "created_at"))})

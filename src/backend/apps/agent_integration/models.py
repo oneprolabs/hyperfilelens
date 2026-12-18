@@ -89,6 +89,62 @@ class IntegrationRevokedDevice(models.Model):
         default_permissions = ()
 
 
+class IntegrationOAuthGrant(models.Model):
+    """Stable owner of one desktop authorization, independent of token rotation."""
+
+    allow_admin_autoregistration = False
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    organization = models.ForeignKey("iam.Organization", on_delete=models.CASCADE)
+    client_id = models.CharField(max_length=64)
+    scopes = models.JSONField(default=list)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    revoked_at = models.DateTimeField(null=True)
+
+    @property
+    def name(self):
+        return "HyperFileLens for ChatGPT"
+
+    class Meta:
+        default_permissions = ()
+        indexes = [models.Index(fields=["user", "organization"], name="integration_oauth_owner_idx")]
+
+
+class IntegrationOAuthRequest(models.Model):
+    """Short-lived authorization transaction. No recoverable authorization code."""
+
+    allow_admin_autoregistration = False
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    client_id = models.CharField(max_length=64)
+    redirect_uri = models.CharField(max_length=128)
+    challenge = models.CharField(max_length=43)
+    state = models.CharField(max_length=128)
+    scopes = models.JSONField(default=list)
+    expires_at = models.DateTimeField(db_index=True)
+    resolved_at = models.DateTimeField(null=True)
+    code_digest = models.CharField(max_length=64, unique=True, null=True)
+    consumed_at = models.DateTimeField(null=True)
+    grant = models.ForeignKey(IntegrationOAuthGrant, on_delete=models.CASCADE, null=True)
+
+    class Meta:
+        default_permissions = ()
+
+
+class IntegrationOAuthToken(models.Model):
+    """Digest-only token pair. Retain spent refresh verifiers for reuse detection."""
+
+    allow_admin_autoregistration = False
+    grant = models.ForeignKey(IntegrationOAuthGrant, on_delete=models.CASCADE)
+    access_digest = models.CharField(max_length=64, unique=True)
+    refresh_digest = models.CharField(max_length=64, unique=True)
+    access_expires_at = models.DateTimeField()
+    rotated_at = models.DateTimeField(null=True)
+
+    class Meta:
+        default_permissions = ()
+
+
 class IntegrationWizardDraft(models.Model):
     """Short-lived planning data owned by an API key and optional legacy device."""
 
@@ -97,6 +153,7 @@ class IntegrationWizardDraft(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     api_key = models.ForeignKey(IntegrationApiKey, on_delete=models.CASCADE, related_name="wizard_drafts", null=True, blank=True)
     device = models.ForeignKey(IntegrationDeviceCredential, on_delete=models.CASCADE, related_name="wizard_drafts", null=True, blank=True)
+    oauth_grant = models.ForeignKey(IntegrationOAuthGrant, on_delete=models.CASCADE, null=True, blank=True)
     request_id = models.UUIDField()
     kind = models.CharField(max_length=16)
     selection = models.JSONField(default=dict)
@@ -111,11 +168,18 @@ class IntegrationWizardDraft(models.Model):
             models.UniqueConstraint(fields=["device", "request_id"], name="integration_wizard_unique_request"),
             models.UniqueConstraint(fields=["api_key", "request_id"], condition=models.Q(device__isnull=True),
                                     name="integration_wizard_key_request"),
-            models.CheckConstraint(condition=models.Q(api_key__isnull=False) | models.Q(device__isnull=False),
+            models.CheckConstraint(condition=(models.Q(oauth_grant__isnull=True) & (models.Q(api_key__isnull=False) | models.Q(device__isnull=False)))
+                                   | models.Q(oauth_grant__isnull=False, api_key__isnull=True, device__isnull=True),
                                    name="integration_wizard_has_owner"),
+            models.UniqueConstraint(fields=["oauth_grant", "request_id"], name="integration_wizard_oauth_request"),
         ]
 
     @property
     def owner_key_id(self):
         # A rolling-upgrade worker may still create a device-only draft.
         return self.api_key_id if self.api_key_id is not None else self.device.api_key_id
+
+    @property
+    def checklist_owner(self):
+        # Preserve exact legacy signed payloads. OAuth owners cannot collide with keys.
+        return f"oauth:{self.oauth_grant_id}" if self.oauth_grant_id else str(self.owner_key_id)

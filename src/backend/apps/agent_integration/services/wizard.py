@@ -9,7 +9,7 @@ from django.db.models import Exists, OuterRef, Q, Subquery
 from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 
-from apps.agent_integration.models import IntegrationWizardDraft
+from apps.agent_integration.models import IntegrationOAuthGrant, IntegrationWizardDraft
 from apps.agent_integration.services.access import lock_identity
 from apps.iam.resource_access import filter_resource_queryset
 from apps.node.models import Node
@@ -164,6 +164,8 @@ def validate_selection(request, kind, selection):
 
 
 def _owned(request):
+    if isinstance(request.auth, IntegrationOAuthGrant):
+        return IntegrationWizardDraft.objects.filter(oauth_grant=request.auth)
     device_id = getattr(request, "integration_device_id", None)
     rows = IntegrationWizardDraft.objects.filter(device_id=device_id)
     ownership = Q(api_key_id=request.auth.pk)
@@ -230,7 +232,8 @@ def create(request, *, request_id, kind, selection):
     if device is not None:
         deadlines.append(device.expires_at)
     deadline = min(deadlines)
-    return IntegrationWizardDraft.objects.create(api_key=key, device=device, request_id=request_id, kind=kind,
+    owner = {"oauth_grant": key} if isinstance(key, IntegrationOAuthGrant) else {"api_key": key, "device": device}
+    return IntegrationWizardDraft.objects.create(**owner, request_id=request_id, kind=kind,
                                                  selection=selection, expires_at=deadline)
 
 

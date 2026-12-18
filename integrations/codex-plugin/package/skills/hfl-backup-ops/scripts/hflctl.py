@@ -3,24 +3,38 @@
 import argparse
 import base64
 import ctypes as C
+from contextlib import contextmanager
+import hashlib
 import http.client
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import platform as host_platform
 import re
+import secrets
 import subprocess
 import ssl
 import stat
 import sys
 import tempfile
-from urllib.parse import urlencode, urlsplit
+import time
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 ROOT = "/api/v1/agent-integration/"
 FORMAT = "skill-cli-v1"
 KEY = re.compile(r"hfl_api_[0-9a-f]{64}")
 CODE = re.compile(r"hfl_connect_[0-9a-f]{64}")
-SECRET = re.compile(r"hfl_(?:api|connect)_[0-9a-f]{64}", re.IGNORECASE)
+OAUTH_ACCESS = re.compile(r"hfl_oauth_at_[0-9a-f]{64}")
+OAUTH_REFRESH = re.compile(r"hfl_oauth_rt_[0-9a-f]{64}")
+OAUTH_CODE = re.compile(r"hfl_oauth_code_[0-9a-f]{64}")
+SECRET = re.compile(r"hfl_(?:api|connect|oauth_(?:at|rt|code))_[0-9a-f]{64}", re.IGNORECASE)
+SAAS_ORIGIN = "https://app.hyperfilelens.com"
+MARKET_BUILD = False
+PREVIEW_CA = None
+SAAS_CLIENT = "hyperfilelens-chatgpt-desktop"
+SAAS_SCOPE = "hfl.integration.read hfl.integration.write"
+SAAS_RESULT_PATH = "/auth/hfl-integration/result"
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 HOST = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?\Z")
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
@@ -38,6 +52,10 @@ REPORT_DATETIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9
 
 class Failure(Exception):
     """A diagnostic safe to print without including user or server input."""
+
+
+class SaaSLoginRequired(Failure):
+    """Missing or definitively rejected SaaS authorization, not a network failure."""
 
 
 RECONNECT = "Generate a complete installation and connection prompt in HFL and use it to reconnect in a local agent session."
@@ -212,7 +230,9 @@ class Client:
             tls.check_hostname = False
             tls.verify_mode = ssl.CERT_NONE
         else:
-            tls = ssl.create_default_context()
+            # Optional CA applies only to a separately built loopback preview.
+            ca = PREVIEW_CA if self.origin == SAAS_ORIGIN and self.host in LOOPBACK else None
+            tls = ssl.create_default_context(cadata=ca) if ca else ssl.create_default_context()
         return self.connection(target, self.port, timeout=timeout, context=tls)
 
     def _check_tls_exception(self):
@@ -242,8 +262,9 @@ class Client:
         path = ROOT + endpoint + ("?" + urlencode(query) if query else "")
         headers = {"Accept": "application/json", "Host": self.authority}
         if key is not None:
-            if not matches(KEY, key):
-                raise Failure("Invalid HFL credential format.")
+            if not (matches(KEY, key) or (matches(OAUTH_ACCESS, key) and self.origin == SAAS_ORIGIN
+                                          and not self.standalone and not self.allow_unverified_tls)):
+                raise Failure("Invalid HFL credential format or origin.")
             headers["Authorization"] = "Bearer " + key
         body = None
         if payload is not None:
@@ -281,6 +302,8 @@ class Client:
                     if status == 403 and endpoint == "reports/protection-gaps/":
                         raise Failure("HFL denied the protection gaps report; check the account's protection permissions.")
                     if status == 401:
+                        if matches(OAUTH_ACCESS, key):
+                            raise SaaSLoginRequired("HFL SaaS rejected the saved authorization. Sign in to HyperFileLens again.")
                         raise unauthorized_failure(response)
                     if status == 403:
                         raise Failure("HFL denied access for the current connection (HTTP 403). Check the organization and permissions for this operation. This response does not identify an expired or disabled key.")
@@ -315,14 +338,16 @@ class Client:
     def context(self, key):
         data = self.request("context/", key)
         user, org = data.get("user"), data.get("organization")
+        oauth = matches(OAUTH_ACCESS, key)
+        identity_field = "authorization_id" if oauth else "key_id"
         if (
-            not matches(UUID, data.get("key_id")) or data.get("scope") not in ("backup_tasks.read", "user.permissions")
+            not matches(UUID, data.get(identity_field)) or data.get("scope") not in ("backup_tasks.read", "user.permissions")
             or not isinstance(user, dict) or type(user.get("id")) is not int or user["id"] < 1
             or not isinstance(user.get("name"), str) or not isinstance(org, dict)
             or not isinstance(org.get("key"), str) or not org["key"] or not isinstance(org.get("name"), str)
         ):
             raise Failure("HFL did not return an authorized integration identity.")
-        result = {"key_id": data["key_id"], "scope": data["scope"], "instance": self.origin,
+        result = {identity_field: data[identity_field], "scope": data["scope"], "instance": self.origin,
                   "user": {"id": user["id"], "name": user["name"]},
                   "organization": {"key": org["key"], "name": org["name"]}}
         authorization = data.get("authorization")
@@ -332,7 +357,56 @@ class Client:
                 raise Failure("HFL returned an unsupported authorization contract.")
             result["scope"] = "user.permissions"
             result["authorization"] = {"mode": "user_permissions", "business_changes": "checklist_confirmation"}
+        if oauth:
+            scopes = data.get("oauth_scopes")
+            if (data.get("credential_type") != "oauth" or not isinstance(scopes, list)
+                    or "hfl.integration.read" not in scopes or any(scope not in SAAS_SCOPE.split() for scope in scopes)):
+                raise Failure("HFL returned an unsupported SaaS authorization contract.")
+            result.update({"credential_type": "oauth", "oauth_scopes": scopes})
         return result
+
+    def check_oauth_transport(self):
+        if self.origin != SAAS_ORIGIN or self.standalone or self.allow_unverified_tls:
+            raise Failure("SaaS authorization requires the configured trusted HTTPS origin.")
+        conn = self._connection(timeout=10)
+        try:
+            conn.connect()
+        except ssl.CertificateError:
+            raise Failure("HFL SaaS HTTPS certificate verification failed. Use a trusted certificate; the browser was not opened.") from None
+        except (OSError, http.client.HTTPException):
+            raise Failure("Could not reach HFL SaaS over HTTPS. The browser was not opened.") from None
+        finally:
+            conn.close()
+
+    def oauth_token(self, **params):
+        if self.origin != SAAS_ORIGIN or self.standalone or self.allow_unverified_tls:
+            raise Failure("SaaS authorization requires the configured trusted HTTPS origin.")
+        conn = self._connection()
+        try:
+            body = urlencode(dict(params, client_id=SAAS_CLIENT)).encode("ascii")
+            conn.request("POST", ROOT + "oauth/token/", body=body, headers={
+                "Host": self.authority, "Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded",
+            })
+            response = conn.getresponse()
+            if response.status != 200:
+                if response.status == 400 and params.get("grant_type") == "refresh_token":
+                    rejected = response.read(8193)
+                    problem = json.loads(rejected) if len(rejected) <= 8192 else None
+                    if isinstance(problem, dict) and problem.get("error") == "invalid_grant":
+                        raise SaaSLoginRequired("The saved HFL SaaS authorization expired or was revoked. Sign in again.")
+                raise Failure("HFL did not grant or refresh SaaS access. Check the service or retry.")
+            raw = response.read(8193)
+            data = json.loads(raw) if len(raw) <= 8192 else None
+        except (OSError, ValueError, http.client.HTTPException, RecursionError):
+            raise Failure("Could not receive a valid HFL SaaS token response over HTTPS.") from None
+        finally:
+            conn.close()
+        if (not isinstance(data, dict) or data.get("token_type") != "Bearer"
+                or not matches(OAUTH_ACCESS, data.get("access_token")) or not matches(OAUTH_REFRESH, data.get("refresh_token"))
+                or type(data.get("expires_in")) is not int or not 1 <= data["expires_in"] <= 600):
+            raise Failure("HFL did not return a valid short-lived SaaS token.")
+        return {"access": data["access_token"], "refresh": data["refresh_token"],
+                "expires_at": int(time.time()) + data["expires_in"]}
 
     def task_page(self, key, page, page_size):
         if not 1 <= page <= 1000 or not 1 <= page_size <= 50:
@@ -392,7 +466,7 @@ class Client:
             return self.request("operations/audit/", key, {"start": args.start, "end": args.end})
         raise Failure("Provide a valid task UUID, health kind, or audit window with explicit UTC offsets.")
 
-    def wizard(self, key, args, stdin=None):
+    def wizard(self, key, args, stdin=None, confirmation_token=None):
         if self.standalone:
             raise Failure("Wizard preparation requires a verified HTTPS connection; reconnect without standalone mode.")
         operation = args.wizard_action
@@ -401,6 +475,8 @@ class Client:
         if operation == "repository-options":
             return self.request("wizard/repository-options/", key)
         if operation == "windows-install-command":
+            if matches(OAUTH_ACCESS, key):
+                raise Failure("SaaS host onboarding requires a reviewed checklist. Create a Windows manual host draft instead.")
             if not args.show_sensitive_command:
                 raise Failure("Use --show-sensitive-command only to deliver the requested Windows command privately to its user.")
             if not matches(UUID, args.request_id):
@@ -474,13 +550,19 @@ class Client:
         if operation == "export-host":
             return export_host_installer(self, key, endpoint, args.output)
         if operation == "install-command":
+            if matches(OAUTH_ACCESS, key):
+                raise Failure("Use wizard export-host to deliver the SaaS host installer through a private local file.")
             if not args.show_sensitive_command:
                 raise Failure("Use --show-sensitive-command only to deliver the confirmed enrollment command privately to its user.")
             return self.request(endpoint + "host-install-command/", key)
         if operation == "install-host":
             if not args.confirmed_installation:
                 raise Failure("Explicit approval of the exact installation target and effects is required.")
-            return install_host(self, key, endpoint, args.draft_id)
+            result = install_host(self, key, endpoint, args.draft_id)
+            if matches(OAUTH_ACCESS, key) and "manual_installation" in result:
+                result.pop("manual_installation")
+                result["next_step"] = "Use wizard export-host to deliver the installer through a private local file."
+            return result
         if operation == "show":
             return self.request(endpoint, key)
         if operation == "checklist":
@@ -492,10 +574,12 @@ class Client:
             repository_file = getattr(args, "repository_credentials_file", None)
             if repository_file and args.confirmed != "create_repository":
                 raise Failure("A repository credentials file is only accepted for confirmed repository creation.")
-            stream = sys.stdin if stdin is None else stdin
-            if stream.isatty():
-                raise Failure("Pass the checklist confirmation token through private noninteractive stdin.")
-            token = stream.read(1026).strip()
+            token = confirmation_token
+            if token is None:
+                stream = sys.stdin if stdin is None else stdin
+                if stream.isatty():
+                    raise Failure("Pass the checklist confirmation token through private noninteractive stdin.")
+                token = stream.read(1026).strip()
             if not token or len(token) > 1024:
                 raise Failure("Missing or invalid checklist confirmation token.")
             payload = {"version": args.version, "confirmation_token": token, "confirmed": args.confirmed}
@@ -1078,6 +1162,243 @@ class EnvStore:
             raise Failure("The private HFL configuration directory is not writable.") from None
 
 
+class SaaSKeychain:
+    """macOS Keychain via Security.framework. Secrets never cross argv or stdout."""
+
+    def __init__(self, *, allow_interaction=False):
+        if sys.platform != "darwin":
+            raise Failure("SaaS OAuth is currently supported on the ChatGPT desktop Mac only.")
+        self.service = b"com.hyperfilelens.chatgpt.oauth.v1"
+        self.account = SAAS_ORIGIN.encode("ascii")
+        try:
+            self.security = C.CDLL("/System/Library/Frameworks/Security.framework/Security")
+            self.core = C.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        except OSError:
+            raise Failure("The macOS Keychain is unavailable.") from None
+        u32, ptr, cbytes = C.c_uint32, C.c_void_p, C.c_char_p
+        self.security.SecKeychainFindGenericPassword.argtypes = [ptr, u32, cbytes, u32, cbytes, C.POINTER(u32), C.POINTER(ptr), C.POINTER(ptr)]
+        self.security.SecKeychainAddGenericPassword.argtypes = [ptr, u32, cbytes, u32, cbytes, u32, cbytes, C.POINTER(ptr)]
+        self.security.SecKeychainItemModifyAttributesAndData.argtypes = [ptr, ptr, u32, cbytes]
+        self.security.SecKeychainItemFreeContent.argtypes = [ptr, ptr]
+        self.security.SecKeychainItemDelete.argtypes = [ptr]
+        self.security.SecKeychainSetUserInteractionAllowed.argtypes = [C.c_ubyte]
+        if not allow_interaction and self.security.SecKeychainSetUserInteractionAllowed(0):
+            raise Failure("Could not configure noninteractive macOS Keychain access.")
+        self.core.CFRelease.argtypes = [ptr]
+        self.core.CFRelease.restype = None
+
+    def _names(self):
+        return (None, len(self.service), self.service, len(self.account), self.account)
+
+    def _find(self, value=False):
+        size, data, item = C.c_uint32(), C.c_void_p(), C.c_void_p()
+        status = self.security.SecKeychainFindGenericPassword(
+            *self._names(), C.byref(size) if value else None, C.byref(data) if value else None, C.byref(item),
+        )
+        if status == -25300:  # errSecItemNotFound
+            return None, None
+        if status:
+            raise Failure("Could not access the macOS Keychain. Unlock it in the local desktop session.")
+        try:
+            return item, C.string_at(data, size.value) if value and size.value <= 16384 else None
+        finally:
+            if data:
+                self.security.SecKeychainItemFreeContent(None, data)
+
+    def load(self):
+        item, raw = self._find(value=True)
+        if item is None:
+            raise SaaSLoginRequired("HFL SaaS is not connected. Sign in to HyperFileLens to continue.")
+        self.core.CFRelease(item)
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError, RecursionError):
+            value = None
+        if (not isinstance(value, dict) or not matches(OAUTH_ACCESS, value.get("access"))
+                or not matches(OAUTH_REFRESH, value.get("refresh")) or type(value.get("expires_at")) is not int):
+            raise SaaSLoginRequired("The saved SaaS authorization is invalid. Sign in to HyperFileLens again.")
+        return value
+
+    def save(self, value):
+        raw = json.dumps(value).encode("ascii")
+        item, _ = self._find()
+        if item is None:
+            status = self.security.SecKeychainAddGenericPassword(*self._names(), len(raw), raw, None)
+        else:
+            try:
+                status = self.security.SecKeychainItemModifyAttributesAndData(item, None, len(raw), raw)
+            finally:
+                self.core.CFRelease(item)
+        if status:
+            raise Failure("Could not save the SaaS authorization in macOS Keychain.")
+
+    def clear(self):
+        item, _ = self._find()
+        if item is not None:
+            try:
+                if self.security.SecKeychainItemDelete(item):
+                    raise Failure("Could not clear the SaaS authorization from macOS Keychain.")
+            finally:
+                self.core.CFRelease(item)
+
+    def check(self):
+        with self.locked():
+            item, _ = self._find()
+            if item is not None:
+                self.core.CFRelease(item)
+
+    @contextmanager
+    def locked(self):
+        # Serializes refresh rotation across independent Skill/terminal processes.
+        import fcntl
+        helper = EnvStore()
+        helper._directory(create=True)
+        path = helper.path.parent / ".saas-oauth.lock"
+        fd = os.open(str(path), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            helper._check_file(os.fstat(fd))
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+
+def saas_access_locked(store, client):
+    value = store.load()
+    if value["expires_at"] <= int(time.time()) + 15:
+        tokens = client.oauth_token(grant_type="refresh_token", refresh_token=value["refresh"])
+        value.update(tokens)
+        store.save(value)
+    return value
+
+
+def saas_access(store, client):
+    with store.locked():
+        return saas_access_locked(store, client)["access"]
+
+
+def saas_wizard(store, client, args):
+    # Hidden checklist material belongs to this Keychain connection, not the LLM.
+    with store.locked():
+        value = saas_access_locked(store, client)
+        now = int(time.time())
+        saved = value.get("checklists") or {}
+        checklists = {k: v for k, v in saved.items() if v["expires_at"] > now}
+        if args.wizard_action == "checklist":
+            result = dict(client.wizard(value["access"], args))
+            token = result.pop("confirmation_token", None)
+            plan = result.get("checklist", {})
+            if (not isinstance(token, str) or not 1 <= len(token) <= 1024 or plan.get("draft_id") != args.draft_id
+                    or not isinstance(plan.get("operation"), str) or type(plan.get("version")) is not int):
+                raise Failure("HFL did not return a private, reviewable checklist.")
+            checklists[args.draft_id] = {"version": plan["version"], "operation": plan["operation"],
+                                         "token": token, "expires_at": now + 600}
+            value["checklists"] = dict(sorted(checklists.items(), key=lambda item: item[1]["expires_at"])[-10:])
+            store.save(value)
+            return result
+        confirmation = checklists.get(args.draft_id)
+        if not confirmation or confirmation["version"] != args.version or confirmation["operation"] != args.confirmed:
+            raise Failure("Review the current checklist and obtain a new explicit confirmation before submitting.")
+        result = client.wizard(value["access"], args, confirmation_token=confirmation["token"])
+        del checklists[args.draft_id]
+        value["checklists"] = checklists
+        try:
+            store.save(value)
+        except Failure:
+            # Business already executed. Preserve the server receipt, not a false failure.
+            pass
+        return result
+
+
+def open_system_browser(url):
+    if sys.platform != "darwin":
+        return False
+    try:
+        return subprocess.run(["/usr/bin/open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def saas_status(store, client):
+    try:
+        return {"state": "connected", "connection": client.context(saas_access(store, client))}
+    except SaaSLoginRequired:
+        return {"state": "login_required", "instance": client.origin}
+
+
+def saas_login(store, client, open_browser=open_system_browser, *, timeout=240):
+    store.check()
+    client.check_oauth_transport()
+    state = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode().rstrip("=")
+    result = {}
+
+    class Callback(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            return  # The callback path contains a one-time OAuth authorization code.
+
+        def setup(self):
+            self.request.settimeout(2)
+            super().setup()
+
+        def do_GET(self):
+            try:
+                target = urlsplit(self.path)
+                params = parse_qs(target.query, keep_blank_values=True) if len(target.query) <= 1024 else {}
+            except ValueError:
+                self.send_response(400)
+                self.end_headers()
+                return
+            value = params.get("code", [""])
+            correct = (self.headers.get_all("Host") == [authority] and not target.netloc and target.path == "/callback"
+                       and len(params) == 2 and len(params.get("state", [])) == 1
+                       and secrets.compare_digest(params["state"][0].encode(), state.encode()))
+            if correct and len(value) == 1 and matches(OAUTH_CODE, value[0]):
+                result["code"] = value[0]
+                status = "received"
+            elif correct and params.get("error") == ["access_denied"]:
+                result["cancelled"] = True
+                status = "cancelled"
+            else:
+                self.send_response(400)
+                self.end_headers()
+                return
+            # Same HFL origin restores the browser's language preference. Never
+            # propagate callback parameters or imply that token storage succeeded.
+            self.send_response(303)
+            self.send_header("Location", SAAS_ORIGIN + SAAS_RESULT_PATH + "?status=" + status)
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+
+    with HTTPServer(("127.0.0.1", 0), Callback) as server:
+        authority = "127.0.0.1:" + str(server.server_port)
+        redirect = "http://" + authority + "/callback"
+        query = urlencode({"client_id": SAAS_CLIENT, "response_type": "code", "scope": SAAS_SCOPE,
+                           "redirect_uri": redirect, "state": state,
+                           "code_challenge": challenge, "code_challenge_method": "S256"})
+        if not open_browser(SAAS_ORIGIN + ROOT + "oauth/authorize/?" + query):
+            raise Failure("Could not open the system browser from this session. Try the installed CLI in the local terminal.")
+        print("hflctl: Waiting for HyperFileLens authorization in your system browser.", file=sys.stderr, flush=True)
+        deadline = time.monotonic() + timeout
+        server.timeout = 1
+        while not result and time.monotonic() < deadline:
+            server.handle_request()
+    if result.get("cancelled"):
+        raise Failure("SaaS authorization was cancelled in the browser. The previous connection was not changed.")
+    if "code" not in result:
+        raise Failure("Timed out waiting for SaaS authorization. The previous connection was not changed.")
+    profile = client.oauth_token(grant_type="authorization_code", code=result["code"], redirect_uri=redirect,
+                                 code_verifier=verifier)
+    context = client.context(profile["access"])
+    with store.locked():
+        store.save(profile)
+    return context
+
+
 def system_store():
     return EnvStore()
 
@@ -1089,7 +1410,10 @@ class Parser(argparse.ArgumentParser):
 
 def arguments(argv):
     parser = Parser(prog="hflctl", description=__doc__, allow_abbrev=False)
+    parser.add_argument("--profile", choices=("saas",) if MARKET_BUILD else ("standalone", "saas"), default="saas" if MARKET_BUILD else "standalone")
     commands = parser.add_subparsers(dest="command")
+    auth = commands.add_parser("auth", allow_abbrev=False, help="Manage the independent SaaS OAuth connection.")
+    auth.add_argument("action", choices=("status", "login", "logout"))
     commands.add_parser("self-test", help="Check the installed CLI and Python version.")
     commands.add_parser("check-store", help="Verify the private HFL connection file location.")
     connect = commands.add_parser("connect", help="Connect using a full HFL installation prompt.", allow_abbrev=False)
@@ -1218,13 +1542,33 @@ def arguments(argv):
     return parser.parse_args(argv)
 
 
-def run(args, store_factory=system_store, client_factory=Client, stdin=None):
+def run(args, store_factory=system_store, client_factory=Client, stdin=None, saas_store_factory=None):
+    saas = getattr(args, "profile", "standalone") == "saas"
+    def default_saas_store():
+        return SaaSKeychain(allow_interaction=args.command == "auth" and args.action != "status" and sys.stdin.isatty())
+
+    saas_store_factory = saas_store_factory or default_saas_store
+    if args.command == "auth":
+        if not saas:
+            raise Failure("Use hflctl --profile saas auth status, auth login, or auth logout.")
+        store = saas_store_factory()
+        if args.action == "status":
+            return saas_status(store, client_factory(SAAS_ORIGIN))
+        if args.action == "logout":
+            with store.locked():
+                store.clear()
+            return {"state": "disconnected", "profile": "saas", "server_revoked": False}
+        return saas_login(store, client_factory(SAAS_ORIGIN))
     if args.command == "wizard" and args.wizard_action == "host-route":
-        return host_route(args)
+        route = host_route(args)
+        if saas and route.get("next_step") == "issue_windows_manual_command":
+            route["next_step"] = "review_checklist"
+            route["requires_checklist_confirmation"] = True
+        return route
     if args.command == "self-test":
         return {"format": FORMAT, "python": list(sys.version_info[:3])}
     if args.command == "check-store":
-        store = store_factory()
+        store = saas_store_factory() if saas else store_factory()
         if hasattr(store, "check"):
             store.check()
         return {"ready": True}
@@ -1235,6 +1579,8 @@ def run(args, store_factory=system_store, client_factory=Client, stdin=None):
     ) or (args.command == "operations" and not args.operations_action):
         raise Failure("Choose connect, context, backup tasks list, reports, operations, or wizard. See hflctl --help.")
     if args.command == "connect":
+        if saas:
+            raise Failure("Use hflctl --profile saas auth login; the SaaS profile does not accept enrollment codes.")
         if not args.enrollment_stdin or not matches(UUID, args.key_id):
             raise Failure("Connect using the complete HFL installation prompt; manual API key or code entry is not supported. " + RECONNECT)
         stream = sys.stdin if stdin is None else stdin
@@ -1260,14 +1606,20 @@ def run(args, store_factory=system_store, client_factory=Client, stdin=None):
         return identity
     if args.command == "wizard" and args.wizard_action == "repository-credentials-template":
         return create_repository_credentials_template(args.repo_type, draft_id=args.draft_id)
-    profile = store_factory().load()
-    if not isinstance(profile, dict) or not matches(KEY, profile.get("key")) or type(profile.get("standalone")) is not bool:
-        raise Failure("Invalid HFL connection in the local .env. " + RECONNECT)
-    allow_unverified_tls = profile.get("allow_unverified_tls", False)
-    if type(allow_unverified_tls) is not bool:
-        raise Failure("Invalid saved HFL certificate mode. Reconnect from a new HFL prompt.")
-    tls_options = {"allow_unverified_tls": True} if allow_unverified_tls else {}
-    client = client_factory(profile.get("origin"), profile["standalone"], **tls_options)
+    if saas:
+        client = client_factory(SAAS_ORIGIN)
+        if args.command == "wizard" and args.wizard_action in ("checklist", "submit"):
+            return saas_wizard(saas_store_factory(), client, args)
+        profile = {"key": saas_access(saas_store_factory(), client)}
+    else:
+        profile = store_factory().load()
+        if not isinstance(profile, dict) or not matches(KEY, profile.get("key")) or type(profile.get("standalone")) is not bool:
+            raise Failure("Invalid HFL connection in the local .env. " + RECONNECT)
+        allow_unverified_tls = profile.get("allow_unverified_tls", False)
+        if type(allow_unverified_tls) is not bool:
+            raise Failure("Invalid saved HFL certificate mode. Reconnect from a new HFL prompt.")
+        tls_options = {"allow_unverified_tls": True} if allow_unverified_tls else {}
+        client = client_factory(profile.get("origin"), profile["standalone"], **tls_options)
     if args.command == "context":
         return client.context(profile["key"])
     if args.command == "operations":

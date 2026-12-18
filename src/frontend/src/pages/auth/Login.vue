@@ -30,6 +30,7 @@ import { readLoginOrganizationPreference } from '../../lib/loginOrganizationPref
 import ResetPasswordCard from '../../components/auth/ResetPasswordCard.vue'
 import { fetchDeployProfile } from '../../composables/useDeployProfile'
 import { appConfig } from '../../lib/appConfig'
+import { preserveDesktopLoginReturn } from '../../lib/desktopOAuth'
 import { resolveAuthenticatedLoginTarget } from '../../lib/loginNavigation'
 import { trackAppEvent } from '../../lib/analytics'
 import {
@@ -825,6 +826,7 @@ function startGoogleLogin() {
   googleLoading.value = true
   setStoredOrgKey('')
   setPendingLoginLocale(String(locale.value))
+  preserveDesktopLoginReturn(route.query.redirect)
   window.location.assign(googleLoginUrl.value)
 }
 

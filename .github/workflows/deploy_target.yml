@@ -427,6 +427,9 @@ jobs:
           HFL_EMAIL_SIGNUP_ENABLED: ${{ inputs.email_signup_enabled }}
           HFL_EMAIL_CODE_LOGIN_ENABLED: ${{ inputs.email_code_login_enabled }}
           HFL_GOOGLE_OAUTH_ENABLED: ${{ inputs.google_oauth_enabled }}
+          PACKAGE_SOURCE: ${{ inputs.package_source }}
+          TEST_INTEGRATION_OAUTH_ENABLED: ${{ vars.TEST_INTEGRATION_OAUTH_ENABLED }}
+          PROD_INTEGRATION_OAUTH_ENABLED: ${{ vars.PROD_INTEGRATION_OAUTH_ENABLED }}
           HFL_WEBSITE_GA_MEASUREMENT_ID: ${{ inputs.website_ga_measurement_id }}
           HFL_TENANT_GA_MEASUREMENT_ID: ${{ inputs.tenant_ga_measurement_id }}
           SENTRY_ENABLED: ${{ inputs.sentry_enabled }}
@@ -474,6 +477,13 @@ jobs:
               "GOOGLE_CLIENT_SECRET",
           )
           lines = []
+          target = os.environ.get("DEPLOY_TARGET", "")
+          if target in {"test", "prod"} and os.environ.get("PACKAGE_SOURCE") == "host-store":
+              key = f"{target.upper()}_INTEGRATION_OAUTH_ENABLED"
+              oauth = os.environ.get(key, "").strip().lower() or "true"
+              if oauth not in {"true", "false"}:
+                  sys.exit(f"{key} must be true or false")
+              lines.append(f"HFL_INTEGRATION_OAUTH_ENABLED={oauth}")
           for name in names:
               value = os.environ.get(name, "")
               if name == "HFL_DEPLOY_TARGET":

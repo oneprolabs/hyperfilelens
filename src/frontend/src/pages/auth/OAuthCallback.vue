@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 
+import { takeDesktopLoginReturn } from '../../lib/desktopOAuth'
 import { restoreOAuthOrganization } from '../../lib/oauthOrganization'
 import { useLocaleSwitch } from '../../composables/useLocaleSwitch'
 import { resolvePostLoginPath } from '../../composables/useDeployProfile'
@@ -45,7 +46,7 @@ onMounted(async () => {
     }
     clearPendingLoginLocale()
     trackAppEvent('login', { method: 'google' })
-    await router.replace(await resolvePostLoginPath())
+    await router.replace(takeDesktopLoginReturn() ?? await resolvePostLoginPath())
   } catch {
     clearLoginLocaleSelection()
     clearPendingLoginLocale()

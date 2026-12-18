@@ -75,6 +75,18 @@ const tenantProfile = {
 }
 
 describe('login route authentication guard', () => {
+  it('shows the desktop OAuth receipt without requiring a session or switching organization', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const next = vi.fn()
+    await mocks.guard?.({
+      path: '/auth/hfl-integration/result', query: { status: 'received', org: 'other-org' }, meta: {},
+    }, { path: '/' }, next)
+    expect(next).toHaveBeenCalledExactlyOnceWith()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(mocks.fetchDeployProfile).not.toHaveBeenCalled()
+  })
+
   it('accepts a verified installation context without an invented tenant role', async () => {
     const fetch = vi.fn().mockResolvedValue(jsonResponse({
       user: {

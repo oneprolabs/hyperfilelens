@@ -263,6 +263,9 @@ async function copyPrompt() {
     :menus="menus"
     :title="t('agentIntegration.title')"
   >
+    <RouterLink v-if="release?.desktopOAuthEnabled" to="/agent-integration/desktop-authorizations" class="text-sm underline">
+      {{ t('desktopOAuth.authorizationsTitle') }}
+    </RouterLink>
     <section class="integration-page">
       <section
         class="integration-section integration-clients"

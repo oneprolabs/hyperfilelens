@@ -88,6 +88,8 @@ def plugin_release(request):
         configured = settings.HFL_AGENT_UNVERIFIED_TLS_ORIGIN
         if origin and (not configured or _canonical_origin(configured) == origin):
             manifest["unverified_tls_origin"] = origin
+    if request.is_secure() and settings.HFL_INTEGRATION_OAUTH_ENABLED:
+        manifest["desktop_oauth_enabled"] = True
     response = JsonResponse(manifest)
     response["Cache-Control"] = "no-store"
     return response

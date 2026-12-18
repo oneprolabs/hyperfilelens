@@ -1,13 +1,14 @@
-"""Current key identity and staged-upgrade fences for integration operations."""
+"""Current integration identity and staged-upgrade fences for confirmed operations."""
 from django.db.migrations.recorder import MigrationRecorder
 from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied
 
-from apps.agent_integration.models import IntegrationApiKey, IntegrationDeviceCredential
+from apps.agent_integration.models import IntegrationApiKey, IntegrationDeviceCredential, IntegrationOAuthGrant
+from apps.agent_integration.services import oauth
 from apps.iam.models import Membership
 from apps.iam.services.request_access import assert_authenticated_request_allowed
 
-MIGRATION = "0009_wizard_api_key_owner"
+MIGRATION = "0010_desktop_oauth"
 
 
 class MigrationRequired(APIException):
@@ -26,6 +27,11 @@ def drafts_ready(request):
 
 def lock_identity(request):
     """Caller holds a transaction; lock key before an optional legacy device."""
+    if isinstance(request.auth, IntegrationOAuthGrant):
+        grant = IntegrationOAuthGrant.objects.select_for_update().filter(pk=request.auth.pk).first()
+        if grant is None or not oauth.enabled() or not oauth.verify_grant(request, grant):
+            raise PermissionDenied("The SaaS authorization is no longer active.")
+        return grant, None
     now = timezone.now()
     key = IntegrationApiKey.objects.select_for_update().filter(
         pk=request.auth.pk, revoked_at__isnull=True, disabled_at__isnull=True,

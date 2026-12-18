@@ -18,6 +18,7 @@ import {
   subscribeSessionNotice,
 } from '../lib/sessionNotice'
 import { clearLogoutBrowserStorage } from '../lib/logoutStorage'
+import { desktopConsentPath, desktopResultPath } from '../lib/desktopOAuth'
 import { resolveAuthenticatedLoginTarget } from '../lib/loginNavigation'
 import { operationsSiteRedirect } from '../lib/siteNavigation'
 import { isOrganizationContextFrozen, readStoredOrganizationKey } from '../lib/organizationStorage'
@@ -331,7 +332,7 @@ let sessionExpiredHandling = false
 let sessionNoticeSubscriptionStarted = false
 
 function isPublicSessionPath(path: string): boolean {
-  return ['/impersonation/', '/login', '/register', '/auth/oauth/callback', '/auth/oauth/error'].some(publicPath => path.startsWith(publicPath))
+  return path === desktopResultPath || ['/impersonation/', '/login', '/register', '/auth/oauth/callback', '/auth/oauth/error'].some(publicPath => path.startsWith(publicPath))
 }
 
 async function redirectToLoginForSession(
@@ -511,6 +512,8 @@ function authenticatedRouteRedirect(to: { path: string; meta: Record<string, unk
 // Watch for router changes to check auth state
 export function setupAuthGuard() {
   router.beforeEach(async (to, from, next) => {
+    // The result is informational and must never require a second sign-in.
+    if (to.path === desktopResultPath) { next(); return }
     if (to.path.startsWith('/impersonation/')) { next(); return }
     if (isImpersonating()) {
       if (impersonationContext.value?.ended) { next('/impersonation/ended'); return }
@@ -679,8 +682,9 @@ export function setupAuthGuard() {
           return
         }
 
-        // Invalid or no session - redirect to login
-        next('/login')
+        // Preserve only the desktop OAuth continuation through sign-in.
+        next(to.path === desktopConsentPath
+          ? { path: '/login', query: { redirect: to.fullPath } } : '/login')
         return
       } catch {
         // Network error - redirect to login

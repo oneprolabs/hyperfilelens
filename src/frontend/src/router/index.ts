@@ -12,6 +12,7 @@ import { beginRouteRequestScope } from '../lib/routeRequestAbort'
 import { beginRouteTransition, finishRouteTransition } from '../lib/routeTransition'
 import { lazyRoute } from './lazyRoute'
 import { isDynamicImportFailure, reloadOnceForChunkLoadFailure } from './chunkLoadRecovery'
+import { desktopResultPath } from '../lib/desktopOAuth'
 import { LOGIN_ROUTE_NAME, withoutLegacySessionReason } from '../lib/loginNavigation'
 import { PROTECTION_RETENTION_LEGACY_ROUTE } from './legacyRoutes'
 import { agentIntegrationPath, integrationAuditPath, integrationKeysPath } from '../lib/agentIntegrationNavigation'
@@ -80,6 +81,9 @@ export const router = createRouter({
     { path: '/register', component: RegisterPage, beforeEnter: authTurnstilePrefetch },
     { path: '/auth/oauth/callback', component: OAuthCallbackPage },
     { path: '/auth/oauth/error', component: OAuthErrorPage },
+    { path: '/auth/hfl-integration', component: lazyRoute(() => import('../pages/auth/DesktopIntegrationConsent.vue')) },
+    { path: desktopResultPath, component: lazyRoute(() => import('../pages/auth/DesktopIntegrationResult.vue')) },
+    { path: '/agent-integration/desktop-authorizations', component: lazyRoute(() => import('../pages/agent-integration/DesktopAuthorizations.vue')) },
     {
       path: '/',
       component: AppShell,

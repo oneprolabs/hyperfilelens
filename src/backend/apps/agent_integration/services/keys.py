@@ -27,6 +27,12 @@ READ_SCOPE = "backup_tasks.read"
 USER_PERMISSION_SCOPE = "user.permissions"
 AUTHORIZATION = {"mode": "user_permissions", "business_changes": "checklist_confirmation"}
 AUDIT_RESOURCE = "integration_api_key"
+OAUTH_AUDIT_RESOURCE = "integration_oauth_grant"
+
+
+def audit_resource(identity):
+    from apps.agent_integration.models import IntegrationOAuthGrant
+    return OAUTH_AUDIT_RESOURCE if isinstance(identity, IntegrationOAuthGrant) else AUDIT_RESOURCE
 
 
 def integration_key_quota(user_id):
@@ -55,7 +61,7 @@ def record_event(request, key, action, *, status_code, endpoint="", metadata=Non
         organization=key.organization,
         user=key.user,
         action=f"agent_integration.{action}",
-        resource_type=AUDIT_RESOURCE,
+        resource_type=audit_resource(key),
         resource_id=str(key.pk),
         resource_name=key.name,
         request_id=request_id,

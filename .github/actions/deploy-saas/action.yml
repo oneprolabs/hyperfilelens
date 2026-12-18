@@ -94,6 +94,10 @@ runs:
               "HFL_TENANT_GA_MEASUREMENT_ID": "Tenant",
           }
           lines = [f"HFL_DEPLOY_TARGET={os.environ['DEPLOY_TARGET']}"]
+          oauth = os.environ.get("HFL_INTEGRATION_OAUTH_ENABLED", "").strip().lower() or "true"
+          if oauth not in {"true", "false"}:
+              sys.exit("HFL_INTEGRATION_OAUTH_ENABLED must be true or false")
+          lines.append(f"HFL_INTEGRATION_OAUTH_ENABLED={oauth}")
           lines.append(f"SENTRY_ENVIRONMENT={'hfl-production' if os.environ['DEPLOY_TARGET'] == 'prod' else 'hfl-test'}")
           lines.append("SENTRY_TRACES_SAMPLE_RATE=0")
           for name in names:
