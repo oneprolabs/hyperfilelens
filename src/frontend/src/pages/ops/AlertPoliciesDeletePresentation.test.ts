@@ -33,4 +33,7 @@ describe('Alert policy deletion warning consolidation', () => {
     expect(en.ops.alertsCenter.common.confirmDeleteWarning).toContain('history')
     expect(en.ops.alertsCenter.common.confirmBatchDeleteWarning).toContain('cannot be undone')
   })
+  it('does not render the empty state while the list is loading', () => {
+    expect(page).toContain('<el-empty\n                v-if="!loading"')
+  })
 })

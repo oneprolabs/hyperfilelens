@@ -36,4 +36,7 @@ describe('Notification channel deletion risk consolidation', () => {
     expect(en.ops.notification.deleteMergedWarning).toContain('historical delivery records')
     expect(en.ops.notification.deleteMergedLinkedWarning).toContain('through them')
   })
+  it('does not render the empty state while the list is loading', () => {
+    expect(page).toContain('<el-empty\n                v-if="!loading"')
+  })
 })
