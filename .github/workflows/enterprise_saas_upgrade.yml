@@ -19,7 +19,12 @@ on:
       upgrade_prod:
         description: Upgrade the official PROD environment
         required: true
-        default: true
+        default: false
+        type: boolean
+      enable_prod_personal_billing_new_purchases:
+        description: Open new Personal billing purchases in PROD (separate approval)
+        required: true
+        default: false
         type: boolean
 
 concurrency:
@@ -902,7 +907,9 @@ jobs:
 
   deploy-prod:
     name: Deploy · PROD
-    if: ${{ github.event_name == 'push' || inputs.upgrade_prod }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.upgrade_prod }}
+    environment:
+      name: saas-production
     needs: [prepare, assemble-candidate]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -915,7 +922,7 @@ jobs:
       DEPLOY_SSH_PORT: ${{ vars.PROD_SSH_PORT }}
       DEPLOY_SSH_USER: ${{ vars.PROD_SSH_USER }}
       DEPLOY_SSH_KNOWN_HOSTS: ${{ vars.PROD_SSH_KNOWN_HOSTS }}
-      DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.PROD_SSH_PRIVATE_KEY }}
+      DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.SAAS_PRODUCTION_SSH_PRIVATE_KEY }}
       REGISTRY_HOST: ${{ vars.REGISTRY_HOST }}
       REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
       REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
@@ -931,15 +938,14 @@ jobs:
       HFL_PERSONAL_BILLING_SCHEDULE_YEARLY: ${{ vars.PROD_PERSONAL_BILLING_SCHEDULE_YEARLY }}
       HFL_PERSONAL_BILLING_DOWNGRADE: ${{ vars.PROD_PERSONAL_BILLING_DOWNGRADE }}
       HFL_PERSONAL_BILLING_LIVE_RENEWAL: ${{ vars.PROD_PERSONAL_BILLING_LIVE_RENEWAL }}
-      HFL_PERSONAL_BILLING_NEW_PURCHASES: ${{ vars.PROD_PERSONAL_BILLING_NEW_PURCHASES || '0' }}
+      HFL_PERSONAL_BILLING_NEW_PURCHASES: ${{ inputs.enable_prod_personal_billing_new_purchases && vars.PROD_PERSONAL_BILLING_NEW_PURCHASES == '1' && '1' || '0' }}
+      HFL_STRIPE_HOST_SECRETS: ${{ vars.PROD_STRIPE_HOST_SECRETS || '1' }}
       HFL_STRIPE_ACCOUNT_ID: ${{ vars.PROD_STRIPE_ACCOUNT_ID }}
       HFL_STRIPE_PORTAL_CONFIGURATION: ${{ vars.PROD_STRIPE_PORTAL_CONFIGURATION }}
       HFL_STRIPE_PRICE_PLUS_MONTHLY: ${{ vars.PROD_STRIPE_PRICE_PLUS_MONTHLY }}
       HFL_STRIPE_PRICE_PLUS_YEARLY: ${{ vars.PROD_STRIPE_PRICE_PLUS_YEARLY }}
       HFL_STRIPE_PRICE_PRO_MONTHLY: ${{ vars.PROD_STRIPE_PRICE_PRO_MONTHLY }}
       HFL_STRIPE_PRICE_PRO_YEARLY: ${{ vars.PROD_STRIPE_PRICE_PRO_YEARLY }}
-      HFL_STRIPE_SECRET_KEY: ${{ secrets.PROD_STRIPE_SECRET_KEY }}
-      HFL_STRIPE_WEBHOOK_SECRET: ${{ secrets.PROD_STRIPE_WEBHOOK_SECRET }}
       HFL_EMAIL_CODE_LOGIN_ENABLED: ${{ vars.PROD_EMAIL_CODE_LOGIN_ENABLED }}
       HFL_GOOGLE_OAUTH_ENABLED: ${{ vars.PROD_GOOGLE_OAUTH_ENABLED }}
       HFL_INTEGRATION_OAUTH_ENABLED: ${{ vars.PROD_INTEGRATION_OAUTH_ENABLED }}
