@@ -28,6 +28,17 @@ function record(value: unknown): Record<string, unknown> | null {
     : null
 }
 
+const publicDestinationRejection = 'Self-service channels require public network destinations.'
+
+export function isNotificationPublicDestinationRejection(value: unknown, depth = 0): boolean {
+  const payload = record(value)
+  if (!payload || depth > 4) return false
+  const configErrors = record(payload.fields)?.config
+  return (Array.isArray(configErrors) && configErrors.includes(publicDestinationRejection))
+    || (payload.status === 'failed' && payload.error === publicDestinationRejection)
+    || [payload.detail, payload.data].some(child => isNotificationPublicDestinationRejection(child, depth + 1))
+}
+
 /** Test errors can arrive inside either a DRF response or the API envelope. */
 function findRejection(value: unknown, depth = 0): { code: string; diagnostic: string } | null {
   const object = record(value)

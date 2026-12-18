@@ -69,6 +69,7 @@ interface ImportMeta {
 }
 
 interface HFLAppRuntimeConfig {
+  personalWebhookEnabled?: boolean
   gaMeasurementId?: string
   sentryEnabled?: boolean
   sentryDsn?: string

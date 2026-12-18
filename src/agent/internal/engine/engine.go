@@ -91,6 +91,9 @@ func (e *Engine) Run(ctx context.Context, cmd Command, sink ExecutionSink) (out 
 	}
 
 	kind := NormalizeKind(cmd.Kind)
+	if kind == "notification.personal_webhook.send" {
+		return e.runPersonalWebhook(ctx, cmd)
+	}
 	p := ParsePayload(cmd.Payload)
 	if strings.HasPrefix(kind, "cache.") {
 		return e.runCacheManagement(ctx, cmd, p, sink)
