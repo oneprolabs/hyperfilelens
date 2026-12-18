@@ -1298,7 +1298,10 @@ watch(
               </template>
             </el-table-column>
             <template #empty>
-              <el-empty :description="emptyDescription" />
+              <el-empty
+                v-if="!loading"
+                :description="emptyDescription"
+              />
             </template>
           </el-table>
         </template>
