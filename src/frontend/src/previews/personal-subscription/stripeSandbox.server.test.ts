@@ -8,7 +8,7 @@ describe('Stripe comparison session parameters', () => {
   it('uses the same currency, amount, cycle and inclusive tax in both versions', () => {
     for (const variant of ['hosted', 'elements']) {
       const params = stripeSandboxParams({ ...purchase, variant }, 'preview-token', 'txr_test')!
-      expect(params.get(`${price}[unit_amount]`)).toBe('6391')
+      expect(params.get(`${price}[unit_amount]`)).toBe('5990')
       expect(params.get(`${price}[currency]`)).toBe('usd')
       expect(params.get(`${price}[recurring][interval]`)).toBe('year')
       expect(params.get(`${price}[tax_behavior]`)).toBe('inclusive')
@@ -30,12 +30,12 @@ describe('Stripe comparison session parameters', () => {
     expect(hosted.get('cancel_url')).toBe(hosted.get('success_url'))
     expect(elements.get('success_url')).toBeNull()
     expect(hosted.get('mode')).toBe('payment')
-    expect(hosted.get(`${price}[unit_amount]`)).toBe('581')
+    expect(hosted.get(`${price}[unit_amount]`)).toBe('599')
     expect(hosted.get(`${price}[recurring][interval]`)).toBeNull()
   })
 
   it('ignores client amounts and rejects unsupported checkout requests', () => {
-    expect(stripeSandboxParams({ ...purchase, variant: 'hosted', amount: 1 }, 'token')?.get(`${price}[unit_amount]`)).toBe('6391')
+    expect(stripeSandboxParams({ ...purchase, variant: 'hosted', amount: 1 }, 'token')?.get(`${price}[unit_amount]`)).toBe('5990')
     expect(stripeSandboxParams({ ...purchase, variant: 'hosted', plan: 'free' }, 'token')).toBeNull()
     expect(stripeSandboxParams({ ...purchase, variant: 'other' }, 'token')).toBeNull()
     expect(stripeSandboxParams({ ...purchase, variant: 'hosted', automaticRenewal: 'true' }, 'token')).toBeNull()

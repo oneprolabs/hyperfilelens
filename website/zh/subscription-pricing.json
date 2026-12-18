@@ -7,7 +7,7 @@
   "cycle": "计费周期",
   "monthly": "月付",
   "yearly": "年付",
-  "discount": "省 1 个月费用",
+  "discount": "省 2 个月费用",
   "perMonth": "/ 月",
   "billedYearly": "每年支付 {price}",
   "billedMonthly": "按月付款",

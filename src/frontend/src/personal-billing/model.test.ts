@@ -174,7 +174,7 @@ describe('personal subscription preview', () => {
     const monthly = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'purchase')
     monthly.autoRenewRequested = false
     const yearly = changePurchaseCycle(account, monthly, 'yearly')!
-    expect(yearly).toMatchObject({ plan: 'pro', cycle: 'yearly', amount: 274.89, autoRenewRequested: false, status: 'pending' })
+    expect(yearly).toMatchObject({ plan: 'pro', cycle: 'yearly', amount: 249.90, autoRenewRequested: false, status: 'pending' })
     expect(yearly.end).not.toBe(monthly.end)
     expect(monthly.status).toBe('superseded')
     expect(account.orders.filter(order => order.status === 'pending')).toEqual([yearly])
@@ -189,8 +189,8 @@ describe('personal subscription preview', () => {
     }
   })
   it.each([
-    [274.89, 249.90, 24.99],
-    [5.81, 5.28, 0.53],
+    [249.90, 227.18, 22.72],
+    [5.99, 5.45, 0.54],
     [0.06, 0.05, 0.01],
     [0, 0, 0],
   ])('splits the tax-inclusive demo total %s without increasing it', (total, subtotal, tax) => {
@@ -466,12 +466,12 @@ describe('personal subscription preview', () => {
     expect(account.orders).toHaveLength(1)
   })
 
-  it('uses trial pricing for public plans without changing allowances or Max pricing', () => {
+  it('uses the approved public prices without changing allowances or Max pricing', () => {
     expect(plans.map(({ id, storage, tokens, monthly }) => [id, storage, tokens, monthly])).toEqual([
-      ['free', 1, 100_000, 0], ['plus', 50, 2_000_000, 5.81], ['pro', 200, 10_000_000, 24.99], ['max', 500, 30_000_000, 44.57],
+      ['free', 1, 100_000, 0], ['plus', 50, 2_000_000, 5.99], ['pro', 200, 10_000_000, 24.99], ['max', 500, 30_000_000, 44.57],
     ])
-    expect(plans.map(({ id }) => planPrice({ plan: id, cycle: 'yearly' }))).toEqual([0, 63.91, 274.89, 445.70])
-    expect(plans.map(({ id }) => yearlySavings(id))).toEqual([0, 5.81, 24.99, 89.14])
+    expect(plans.map(({ id }) => planPrice({ plan: id, cycle: 'yearly' }))).toEqual([0, 59.90, 249.90, 445.70])
+    expect(plans.map(({ id }) => yearlySavings(id))).toEqual([0, 11.98, 49.98, 89.14])
   })
 
   it('hides Max from new purchases without losing its order and renewal data', () => {
@@ -493,7 +493,7 @@ describe('personal subscription preview', () => {
     account.totalTokens = account.input = 1_900_000
     account.today = '2026-11-26'
     const upgrade = createOrder(account, { plan: 'pro', cycle: 'monthly' }, 'upgrade')
-    expect(upgrade).toMatchObject({ amount: 9.59, price: 24.99, end: '2026-12-11' })
+    expect(upgrade).toMatchObject({ amount: 9.50, price: 24.99, end: '2026-12-11' })
     settle(account, upgrade, 'paid')
     expect(account.totalTokens).toBe(1_900_000)
     expect(account.subscription).toMatchObject({ plan: 'pro', start: '2026-11-11', end: '2026-12-11' })
@@ -625,7 +625,7 @@ describe('personal subscription preview', () => {
     settle(account, createOrder(account, { plan: 'plus', cycle: 'yearly' }, 'purchase'), 'paid')
     account.today = '2027-10-11'
     const upgrade = createOrder(account, { plan: 'pro', cycle: 'yearly' }, 'upgrade')
-    expect(upgrade).toMatchObject({ effective: '2027-10-11', end: '2027-11-11', amount: 17.92, price: 274.89 })
+    expect(upgrade).toMatchObject({ effective: '2027-10-11', end: '2027-11-11', amount: 16.14, price: 249.90 })
     settle(account, upgrade, 'paid')
     expect(account.subscription).toMatchObject({ plan: 'pro', start: '2026-11-11', end: '2027-11-11' })
   })

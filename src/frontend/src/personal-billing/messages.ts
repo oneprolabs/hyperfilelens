@@ -431,7 +431,7 @@ const enCopy = {
   authSignUp: 'Sign Up',
   viewPaidPlans: 'View Paid Plans', viewHigherPlans: 'View Higher-Tier Plans',
   recommended: 'Recommended', monthRate: '/ Month', yearRate: '/ Year',
-  yearlySavingsBadge: 'Save 1 Month’s Fees',
+  yearlySavingsBadge: 'Save 2 Months’ Fees',
   yearlySavingsAmount: 'Save {price} vs. 12 Monthly Bills',
   subscribe: 'Subscribe', upgradeNow: 'Continue to Upgrade Review', switchNextPeriod: 'Switch Next Period',
   alreadyScheduled: 'Already Scheduled',

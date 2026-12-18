@@ -1,16 +1,10 @@
 {
-  "schema": 1,
-  "plans": {
-    "plus": {
-      "name": "HyperFileLens Personal Plus",
-      "description": "HyperFileLens Personal Edition Plus subscription",
-      "prices": {"monthly": {"amount": 581, "revision": 1}, "yearly": {"amount": 6391, "revision": 1}}
-    },
-    "pro": {
-      "name": "HyperFileLens Personal Pro",
-      "description": "HyperFileLens Personal Edition Pro subscription",
-      "prices": {"monthly": {"amount": 2499, "revision": 1}, "yearly": {"amount": 27489, "revision": 1}}
-    }
+  "schema": 2,
+  "products": {
+    "plus_monthly": {"plan": "plus", "cycle": "monthly", "name": "HyperFileLens Personal Plus Monthly", "description": "HyperFileLens Personal Plus monthly subscription", "amount": 599, "revision": 1},
+    "plus_yearly": {"plan": "plus", "cycle": "yearly", "name": "HyperFileLens Personal Plus Yearly", "description": "HyperFileLens Personal Plus yearly subscription", "amount": 5990, "revision": 1},
+    "pro_monthly": {"plan": "pro", "cycle": "monthly", "name": "HyperFileLens Personal Pro Monthly", "description": "HyperFileLens Personal Pro monthly subscription", "amount": 2499, "revision": 1},
+    "pro_yearly": {"plan": "pro", "cycle": "yearly", "name": "HyperFileLens Personal Pro Yearly", "description": "HyperFileLens Personal Pro yearly subscription", "amount": 24990, "revision": 1}
   },
   "archive_prices": []
 }

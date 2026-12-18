@@ -1,13 +1,13 @@
 export const plans = [
   { id: 'free', storage: 1, tokens: 100_000, monthly: 0 },
-  { id: 'plus', storage: 50, tokens: 2_000_000, monthly: 5.81 },
+  { id: 'plus', storage: 50, tokens: 2_000_000, monthly: 5.99 },
   { id: 'pro', storage: 200, tokens: 10_000_000, monthly: 24.99 },
   { id: 'max', storage: 500, tokens: 30_000_000, monthly: 44.57 },
 ] as const
 
 export const publicPlans = plans.filter(plan => plan.id !== 'max')
 
-const publicYearlyMonthsSaved = 1
+const publicYearlyMonthsSaved = 2
 const legacyMaxYearlyMonthsSaved = 2
 const monthsPerYear = 12
 export const publicGatewayCapacityMiB = 100

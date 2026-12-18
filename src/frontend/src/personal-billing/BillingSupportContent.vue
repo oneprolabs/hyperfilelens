@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import type { Composer } from 'vue-i18n'
 import { copyTextToClipboard } from '../lib/clipboard'
-import { PLATFORM_SUPPORT_EMAIL as email } from '../lib/platformSupport'
+import { BILLING_SUPPORT_EMAIL as email } from '../lib/platformSupport'
 
 const props = defineProps<{
   composer: Composer
