@@ -1859,9 +1859,23 @@ billing_api_pool_ids() {
 	fi
 }
 
+stripe_host_billing_enabled() {
+	local config_path=${1:-}
+	if [[ -z "${config_path}" ]]; then
+		case "$(read_env_value HFL_DEPLOY_TARGET)" in
+		test) config_path=/etc/hyperfilelens/stripe-test/stripe-test.env ;;
+		prod) config_path=/etc/hyperfilelens/stripe-live/stripe-live.env ;;
+		*) return 1 ;;
+		esac
+	fi
+	[[ -f "${config_path}" && ! -L "${config_path}" ]] \
+		&& grep -Fxq 'HFL_PERSONAL_BILLING_ENABLED=1' "${config_path}"
+}
+
 billing_api_configured() {
 	[[ "$(read_env_value HFL_PERSONAL_BILLING_ENABLED)" == 1 \
-		|| "$(read_env_value HFL_PERSONAL_BILLING_ORDER_ONLY)" == 1 ]]
+		|| "$(read_env_value HFL_PERSONAL_BILLING_ORDER_ONLY)" == 1 ]] \
+		|| stripe_host_billing_enabled "${1:-}"
 }
 
 record_previous_billing_api_mode() {
