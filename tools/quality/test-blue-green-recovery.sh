@@ -8,6 +8,30 @@ ORIGINAL_WAIT_FOR_SOURCELENS_HEALTH="$(declare -f wait_for_sourcelens_health)"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp}"' EXIT
+assert_api_http_keepalive_timeout() {
+	if ! awk '
+		{ sub(/#.*/, "") }
+		/^upstream hfl_api_http[[:space:]]*\{/ { api_http = 1 }
+		api_http && /[[:space:]]keepalive_timeout[[:space:]]+1s[[:space:]]*;/ { found++ }
+		/}/ { api_http = 0 }
+		END { exit (found != 1) }
+	' "$1"; then
+		printf 'ERROR: %s must expire idle HTTP API connections after 1s\n' "$1" >&2
+		return 1
+	fi
+}
+
+# Check both templates and the actual renderer before stubbing lifecycle calls.
+assert_api_http_keepalive_timeout "${ROOT_REPO}/deploy/nginx/snippets/hfl-active-upstreams.conf"
+assert_api_http_keepalive_timeout "${ROOT_REPO}/deploy/nginx/development-upstreams.conf"
+(
+	ROOT="${tmp}/render"
+	for api_color in blue green legacy; do
+		render_active_upstreams "${api_color}" blue
+		assert_api_http_keepalive_timeout "${ROOT}/deploy/nginx/snippets/hfl-active-upstreams.conf"
+	done
+)
+
 ROOT="${tmp}/install"
 mkdir -p "${ROOT}"
 SOURCELENS_INSTALL_DIR="${ROOT}/sourcelens"
