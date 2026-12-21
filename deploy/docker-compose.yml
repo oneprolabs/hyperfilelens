@@ -49,6 +49,7 @@ x-api: &api
     SENTRY_SERVICE: api
     SENTRY_RELEASE: hyperfilelens-backend@${APP_VERSION:-unknown}
     HFL_INTEGRATION_KEYRING_FILE: /run/hfl-integration-secrets/integration_api_keyring.json
+    HFL_STRIPE_ENV_FILE: ${HFL_STRIPE_ENV_FILE:-/dev/null}
   volumes:
     - *backend-language-volume
     - *backend-media-volume
@@ -58,6 +59,10 @@ x-api: &api
     - *backend-sourcelens-volume
     - *backend-runtime-volume
     - *backend-usage-volume
+    - type: bind
+      source: ${HFL_STRIPE_HOST_CONFIG_DIR:-./data/stripe-live}
+      target: /run/hfl-stripe
+      read_only: true
     - <<: *integration-keyring-mount
       read_only: true
   depends_on:
@@ -223,16 +228,10 @@ services:
   api-blue:
     <<: *api
     profiles: ["blue"]
-    env_file:
-      - ${HFL_ENV_FILE:-./.env}
-      - ${HFL_STRIPE_ENV_FILE:-/dev/null}
 
   api-green:
     <<: *api
     profiles: ["green"]
-    env_file:
-      - ${HFL_ENV_FILE:-./.env}
-      - ${HFL_STRIPE_ENV_FILE:-/dev/null}
 
   web-blue:
     <<: *web
