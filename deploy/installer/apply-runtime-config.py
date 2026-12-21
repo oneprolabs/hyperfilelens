@@ -22,7 +22,10 @@ PERSONAL_BILLING_ORIGIN = "HFL_PERSONAL_BILLING_ORIGIN"
 STRIPE_PRICE_KEYS = tuple(
     f"HFL_STRIPE_PRICE_{plan}_{cycle}" for plan in ("PLUS", "PRO") for cycle in ("MONTHLY", "YEARLY")
 )
-STRIPE_HOST_ENV_FILE = pathlib.Path("/etc/hyperfilelens/stripe-live.env")
+STRIPE_HOST_ENV_DIR = pathlib.Path("/etc/hyperfilelens/stripe-live")
+STRIPE_HOST_ENV_FILE = STRIPE_HOST_ENV_DIR / "stripe-live.env"
+STRIPE_HOST_ENV_TEMPLATE = STRIPE_HOST_ENV_DIR / "stripe-live.env.example"
+STRIPE_CONTAINER_ENV_FILE = pathlib.Path("/run/hfl-stripe/stripe-live.env")
 STRIPE_LIVE_PATTERNS = {
     "HFL_STRIPE_ACCOUNT_ID": r"acct_[A-Za-z0-9]+",
     "HFL_STRIPE_PORTAL_CONFIGURATION": r"bpc_[A-Za-z0-9]+",
@@ -32,10 +35,15 @@ STRIPE_HOST_SECRET_PATTERNS = {
     "HFL_STRIPE_SECRET_KEY": r"rk_live_[A-Za-z0-9_]+",
     "HFL_STRIPE_WEBHOOK_SECRET": r"whsec_[A-Za-z0-9_]+",
 }
+STRIPE_HOST_CONFIG_PATTERNS = {
+    **STRIPE_LIVE_PATTERNS,
+    **STRIPE_HOST_SECRET_PATTERNS,
+    "HFL_PERSONAL_BILLING_NEW_PURCHASES": r"[01]",
+}
+STRIPE_HOST_CONFIG_FLAG = "HFL_STRIPE_HOST_CONFIG"
 
 RUNTIME_KEYS = {
     *PERSONAL_BILLING_FLAGS,
-    *STRIPE_LIVE_PATTERNS,
     PERSONAL_BILLING_ORIGIN,
     "HFL_EMAIL_SIGNUP_ENABLED",
     "HFL_EMAIL_CODE_LOGIN_ENABLED",
@@ -46,7 +54,7 @@ RUNTIME_KEYS = {
     "HFL_INSECURE_TLS",
     "HFL_PLATFORM_GATEWAY_AUTO_DEPLOY",
     "HFL_DEPLOY_TARGET",
-    "HFL_STRIPE_HOST_SECRETS",
+    STRIPE_HOST_CONFIG_FLAG,
     "SENTRY_ENABLED",
     "SENTRY_BACKEND_DSN",
     "SENTRY_FRONTEND_DSN",
@@ -72,6 +80,7 @@ GA4_MEASUREMENT_ID_PATTERN = re.compile(r"^G-[A-Z0-9]+$")
 SENTRY_ENVIRONMENT_PATTERN = re.compile(
     r"^hfl-(test|community|preprod|production)$"
 )
+CONFIG_PLACEHOLDER_PATTERN = re.compile(r"REPLACE|TODO|CHANGEME|PLACEHOLDER", re.IGNORECASE)
 
 
 def warn(message: str) -> None:
@@ -149,7 +158,72 @@ def read_runtime_values(path: Optional[pathlib.Path]) -> Dict[str, str]:
     return values
 
 
-def validate_stripe_host_env_file(path: pathlib.Path, require_root: bool = True) -> None:
+def ensure_stripe_host_env_template(
+    path: pathlib.Path = STRIPE_HOST_ENV_TEMPLATE, require_root: bool = True
+) -> None:
+    parent = path.parent
+    if parent.is_symlink():
+        raise SystemExit("Stripe Live host configuration directory must not be a symlink")
+    if not parent.exists():
+        parent.mkdir(mode=0o700, parents=True)
+    parent_stat = parent.lstat()
+    if not stat.S_ISDIR(parent_stat.st_mode):
+        raise SystemExit("Stripe Live host configuration directory must be a real directory")
+    if require_root and parent_stat.st_uid != 0:
+        raise SystemExit("Stripe Live host configuration directory must be root-owned")
+    if stat.S_IMODE(parent_stat.st_mode) & 0o022:
+        raise SystemExit("Stripe Live host configuration directory must not be writable by group or others")
+    if path.exists() or path.is_symlink():
+        require_regular_file(path, "Stripe Live host configuration template")
+        file_stat = path.stat()
+        if require_root and file_stat.st_uid != 0:
+            raise SystemExit("Stripe Live host configuration template must be root-owned")
+        if stat.S_IMODE(file_stat.st_mode) & 0o077:
+            raise SystemExit("Stripe Live host configuration template must not be accessible by group or others")
+    else:
+        template = (
+            "# Fill every value, save as stripe-live.env, then verify the Live configuration.\n"
+            "# Keep new purchases disabled until separately approved; set to 1 to open without redeploying.\n"
+            "# This template is not loaded by HyperFileLens.\n"
+            + "\n".join(
+                f"{name}={'0' if name == 'HFL_PERSONAL_BILLING_NEW_PURCHASES' else ''}"
+                for name in STRIPE_HOST_CONFIG_PATTERNS
+            )
+            + "\n"
+        )
+        try:
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return ensure_stripe_host_env_template(path, require_root)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(template)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+    active_file = path.parent / "stripe-live.env"
+    if active_file.exists() or active_file.is_symlink():
+        require_regular_file(active_file, "Stripe Live host configuration file")
+        active_stat = active_file.stat()
+        if require_root and active_stat.st_uid != 0:
+            raise SystemExit("Stripe Live host configuration file must be root-owned")
+        if stat.S_IMODE(active_stat.st_mode) & 0o077:
+            raise SystemExit("Stripe Live host configuration file must not be accessible by group or others")
+    else:
+        blank_config = "\n".join(
+            f"{name}={'0' if name == 'HFL_PERSONAL_BILLING_NEW_PURCHASES' else ''}"
+            for name in STRIPE_HOST_CONFIG_PATTERNS
+        ) + "\n"
+        try:
+            descriptor = os.open(active_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return ensure_stripe_host_env_template(path, require_root)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(blank_config)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+
+def validate_stripe_host_env_file(path: pathlib.Path, require_root: bool = True) -> Dict[str, str]:
     require_regular_file(path, "Stripe Live host secret file")
     file_stat = path.stat()
     parent_stat = path.parent.lstat()
@@ -166,13 +240,18 @@ def validate_stripe_host_env_file(path: pathlib.Path, require_root: bool = True)
         if not line or line.startswith("#"):
             continue
         key, separator, value = line.partition("=")
-        if not separator or key not in STRIPE_HOST_SECRET_PATTERNS or key in parsed:
-            raise SystemExit("Stripe Live host secret file must contain exactly the two runtime credentials")
-        if not re.fullmatch(STRIPE_HOST_SECRET_PATTERNS[key], value):
-            raise SystemExit(f"Stripe Live host secret file has an invalid {key} value")
+        if not separator or key not in STRIPE_HOST_CONFIG_PATTERNS or key in parsed:
+            raise SystemExit("Stripe Live host configuration contains an unknown or duplicate setting")
+        if CONFIG_PLACEHOLDER_PATTERN.search(value) or not re.fullmatch(
+            STRIPE_HOST_CONFIG_PATTERNS[key], value
+        ):
+            raise SystemExit(f"Stripe Live host configuration has an invalid or incomplete {key} value")
         parsed[key] = value
-    if set(parsed) != set(STRIPE_HOST_SECRET_PATTERNS):
-        raise SystemExit("Stripe Live host secret file must contain exactly the two runtime credentials")
+    if set(parsed) != set(STRIPE_HOST_CONFIG_PATTERNS):
+        raise SystemExit("Stripe Live host configuration must contain all nine required settings")
+    if len({parsed[name] for name in STRIPE_PRICE_KEYS}) != len(STRIPE_PRICE_KEYS):
+        raise SystemExit("Stripe Live Price IDs must be distinct")
+    return parsed
 
 
 def personal_billing_runtime_updates(
@@ -192,26 +271,39 @@ def personal_billing_runtime_updates(
         if not origin or origin.scheme != "https" or not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]+", origin.netloc):
             raise SystemExit(f"{PERSONAL_BILLING_ORIGIN} must be a plain HTTPS origin")
         updates[PERSONAL_BILLING_ORIGIN] = urlunsplit((origin.scheme, origin.netloc, "", "", ""))
-    stripe = {name: values.get(name, "") for name in STRIPE_LIVE_PATTERNS}
-    host_secrets = values.get("HFL_STRIPE_HOST_SECRETS", "")
-    if host_secrets not in {"", "0", "1"}:
-        raise SystemExit("HFL_STRIPE_HOST_SECRETS must be 0 or 1")
-    if host_secrets == "1":
-        if values.get("HFL_DEPLOY_TARGET") != "prod":
-            raise SystemExit("Stripe host secrets can only be enabled for PROD")
-        validate_stripe_host_env_file(stripe_host_env_file, require_root_owned_secrets)
-        updates["HFL_STRIPE_ENV_FILE"] = str(stripe_host_env_file)
-    if any(stripe.values()):
-        if values.get("HFL_DEPLOY_TARGET") != "prod":
-            raise SystemExit("Stripe Live configuration can only be staged for PROD")
-        if host_secrets != "1":
-            raise SystemExit("PROD Stripe configuration requires host-managed secrets")
-        for name, pattern in STRIPE_LIVE_PATTERNS.items():
-            if not re.fullmatch(pattern, stripe[name]):
-                raise SystemExit(f"Incomplete or invalid Stripe Live configuration: {name}")
-        if len({stripe[name] for name in STRIPE_PRICE_KEYS}) != len(STRIPE_PRICE_KEYS):
-            raise SystemExit("Stripe Live Price IDs must be distinct")
-        updates.update(stripe)
+    deploy_target = values.get("HFL_DEPLOY_TARGET", "").strip()
+    host_config = values.get(STRIPE_HOST_CONFIG_FLAG, "0")
+    if host_config not in {"0", "1"}:
+        raise SystemExit(f"{STRIPE_HOST_CONFIG_FLAG} must be 0 or 1")
+    if deploy_target == "prod":
+        billing_enabled = values.get("HFL_PERSONAL_BILLING_ENABLED", "")
+        new_purchases = values.get("HFL_PERSONAL_BILLING_NEW_PURCHASES", "")
+        if billing_enabled not in {"0", "1"}:
+            raise SystemExit("PROD_PERSONAL_BILLING_ENABLED must be explicitly set to 0 or 1")
+        if new_purchases not in {"0", "1"}:
+            raise SystemExit("PROD_PERSONAL_BILLING_NEW_PURCHASES must be explicitly set to 0 or 1")
+        if new_purchases == "1" and billing_enabled != "1":
+            raise SystemExit("PROD new purchases require Personal billing to be enabled")
+        if host_config == "1":
+            require_regular_file(stripe_host_env_file, "Stripe Live host configuration file")
+            file_stat = stripe_host_env_file.stat()
+            parent_stat = stripe_host_env_file.parent.lstat()
+            if require_root_owned_secrets and (file_stat.st_uid != 0 or parent_stat.st_uid != 0):
+                raise SystemExit("Stripe Live host configuration file and directory must be root-owned")
+            if stat.S_IMODE(file_stat.st_mode) & 0o077 or stat.S_IMODE(parent_stat.st_mode) & 0o022:
+                raise SystemExit("Stripe Live host configuration file or directory permissions are insecure")
+            updates["HFL_STRIPE_ENV_FILE"] = str(STRIPE_CONTAINER_ENV_FILE)
+            updates["HFL_STRIPE_HOST_CONFIG_DIR"] = str(stripe_host_env_file.parent)
+            updates["HFL_PERSONAL_BILLING_NEW_PURCHASES"] = "0"
+        else:
+            if billing_enabled != "0":
+                raise SystemExit("PROD Personal billing must remain disabled until the host Stripe configuration is ready")
+            if new_purchases != "0":
+                raise SystemExit("PROD new purchases must remain disabled until the host Stripe configuration is ready")
+            updates["HFL_STRIPE_ENV_FILE"] = "/dev/null"
+            updates["HFL_STRIPE_HOST_CONFIG_DIR"] = "./data/stripe-live"
+    elif host_config == "1":
+        raise SystemExit("Host-managed Stripe Live configuration can only be enabled for PROD")
     return updates
 
 
@@ -463,6 +555,9 @@ def apply_configuration(
     public_url: str,
     admin_public_url: str,
     runtime_path: Optional[pathlib.Path],
+    stripe_host_env_file: pathlib.Path = STRIPE_HOST_ENV_FILE,
+    stripe_host_env_template: pathlib.Path = STRIPE_HOST_ENV_TEMPLATE,
+    require_root_owned_stripe_config: bool = True,
 ) -> None:
     require_regular_file(env_path, "environment file")
     lines = env_path.read_text(encoding="utf-8").splitlines()
@@ -478,8 +573,13 @@ def apply_configuration(
     removals: Set[str] = {"HFL_" + "GA_MEASUREMENT_ID", "HFL_DEPLOYMENT_MODE"}
     runtime_values = read_runtime_values(runtime_path)
     if runtime_path is not None:
-        if runtime_values.get("HFL_STRIPE_HOST_SECRETS") == "1":
-            removals.update({"HFL_STRIPE_SECRET_KEY", "HFL_STRIPE_WEBHOOK_SECRET"})
+        if runtime_values.get("HFL_DEPLOY_TARGET") == "prod":
+            ensure_stripe_host_env_template(
+                stripe_host_env_template, require_root_owned_stripe_config
+            )
+            removals.update(STRIPE_HOST_CONFIG_PATTERNS)
+            removals.add("HFL_STRIPE_HOST_SECRETS")
+            removals.add("HFL_STRIPE_HOST_CONFIG_DIR")
         signup_enabled = runtime_values.get("HFL_EMAIL_SIGNUP_ENABLED", "").lower()
         if signup_enabled in {"true", "false"}:
             updates["HFL_EMAIL_SIGNUP_ENABLED"] = signup_enabled
@@ -500,7 +600,9 @@ def apply_configuration(
                 raise SystemExit("HFL_INSECURE_TLS must be 0 or 1")
             updates["HFL_INSECURE_TLS"] = insecure_tls
         updates.update(smtp_runtime_updates(runtime_values))
-        updates.update(personal_billing_runtime_updates(runtime_values))
+        updates.update(personal_billing_runtime_updates(
+            runtime_values, stripe_host_env_file, require_root_owned_stripe_config
+        ))
         updates.update(google_runtime_updates(runtime_values))
         if "HFL_INTEGRATION_OAUTH_ENABLED" in runtime_values:
             integration_oauth = runtime_values["HFL_INTEGRATION_OAUTH_ENABLED"].strip().lower()
