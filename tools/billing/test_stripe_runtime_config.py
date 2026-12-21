@@ -96,6 +96,57 @@ class StripeRuntimeConfigTests(unittest.TestCase):
                 {"HFL_DEPLOY_TARGET": "test", "HFL_STRIPE_HOST_CONFIG": "1"}
             )
 
+    def test_empty_host_config_flag_defaults_to_disabled_for_test(self):
+        self.assertEqual(
+            config.personal_billing_runtime_updates(
+                {"HFL_DEPLOY_TARGET": "test", "HFL_STRIPE_HOST_CONFIG": ""}
+            ),
+            {},
+        )
+
+    def test_validation_only_rejects_invalid_config_without_changing_env(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            env_path = Path(temporary) / ".env"
+            runtime_path = Path(temporary) / "runtime.env"
+            original = "HFL_DEPLOY_TARGET=test\nHFL_INSECURE_TLS=0\n"
+            env_path.write_text(original)
+            runtime_path.write_text(
+                "HFL_DEPLOY_TARGET=test\nHFL_STRIPE_HOST_CONFIG=invalid\n"
+            )
+
+            with self.assertRaisesRegex(SystemExit, "HFL_STRIPE_HOST_CONFIG must be 0 or 1"):
+                config.apply_configuration(
+                    env_path, "", "", "", runtime_path, validate_only=True
+                )
+
+            self.assertEqual(env_path.read_text(), original)
+
+    def test_valid_test_config_preflight_does_not_change_env(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            env_path = Path(temporary) / ".env"
+            runtime_path = Path(temporary) / "runtime.env"
+            original = "HFL_DEPLOY_TARGET=test\nHFL_INSECURE_TLS=0\n"
+            env_path.write_text(original)
+            runtime_path.write_text(
+                "HFL_DEPLOY_TARGET=test\nHFL_STRIPE_HOST_CONFIG=\nHFL_INSECURE_TLS=0\n"
+            )
+
+            config.apply_configuration(
+                env_path, "", "", "", runtime_path, validate_only=True
+            )
+
+            self.assertEqual(env_path.read_text(), original)
+
+    def test_upgrade_validates_runtime_before_stopping_services(self):
+        installer = (
+            Path(__file__).resolve().parents[2] / "deploy/installer/install.sh"
+        ).read_text()
+        upgrade = installer.split("cmd_upgrade() {", 1)[1]
+        self.assertLess(
+            upgrade.index("validate_runtime_configuration \"${src_root}/deploy/installer/apply-runtime-config.py\""),
+            upgrade.index("compose_in_root stop scheduler"),
+        )
+
     def test_template_is_created_blank_and_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "stripe-live.env.example"

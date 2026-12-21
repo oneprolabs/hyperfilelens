@@ -272,7 +272,7 @@ def personal_billing_runtime_updates(
             raise SystemExit(f"{PERSONAL_BILLING_ORIGIN} must be a plain HTTPS origin")
         updates[PERSONAL_BILLING_ORIGIN] = urlunsplit((origin.scheme, origin.netloc, "", "", ""))
     deploy_target = values.get("HFL_DEPLOY_TARGET", "").strip()
-    host_config = values.get(STRIPE_HOST_CONFIG_FLAG, "0")
+    host_config = values.get(STRIPE_HOST_CONFIG_FLAG, "").strip() or "0"
     if host_config not in {"0", "1"}:
         raise SystemExit(f"{STRIPE_HOST_CONFIG_FLAG} must be 0 or 1")
     if deploy_target == "prod":
@@ -558,6 +558,7 @@ def apply_configuration(
     stripe_host_env_file: pathlib.Path = STRIPE_HOST_ENV_FILE,
     stripe_host_env_template: pathlib.Path = STRIPE_HOST_ENV_TEMPLATE,
     require_root_owned_stripe_config: bool = True,
+    validate_only: bool = False,
 ) -> None:
     require_regular_file(env_path, "environment file")
     lines = env_path.read_text(encoding="utf-8").splitlines()
@@ -574,9 +575,10 @@ def apply_configuration(
     runtime_values = read_runtime_values(runtime_path)
     if runtime_path is not None:
         if runtime_values.get("HFL_DEPLOY_TARGET") == "prod":
-            ensure_stripe_host_env_template(
-                stripe_host_env_template, require_root_owned_stripe_config
-            )
+            if not validate_only:
+                ensure_stripe_host_env_template(
+                    stripe_host_env_template, require_root_owned_stripe_config
+                )
             removals.update(STRIPE_HOST_CONFIG_PATTERNS)
             removals.add("HFL_STRIPE_HOST_SECRETS")
             removals.add("HFL_STRIPE_HOST_CONFIG_DIR")
@@ -724,6 +726,10 @@ def apply_configuration(
     updates["CSRF_TRUSTED_ORIGINS"] = ",".join(csrf_origins)
     updates["CORS_ALLOWED_ORIGINS"] = ",".join(cors_origins)
 
+    if validate_only:
+        print("[runtime-config] Runtime configuration is valid")
+        return
+
     updated = []
     seen = set()
     for line in lines:
@@ -764,6 +770,7 @@ def main() -> None:
     parser.add_argument("--public-url", default="")
     parser.add_argument("--admin-public-url", default="")
     parser.add_argument("--runtime-env-file", type=pathlib.Path)
+    parser.add_argument("--validate-only", action="store_true")
     arguments = parser.parse_args()
     apply_configuration(
         arguments.env_file,
@@ -771,6 +778,7 @@ def main() -> None:
         arguments.public_url,
         arguments.admin_public_url,
         arguments.runtime_env_file,
+        validate_only=arguments.validate_only,
     )
 
 
