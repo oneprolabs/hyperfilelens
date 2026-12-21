@@ -122,9 +122,36 @@ for deploy_job in deploy-test deploy-prod; do
 	' "${ROOT}/.github/workflows/enterprise_saas_upgrade.yml")"
 	# shellcheck disable=SC2016 # GitHub expression is an intentional literal.
 	grep -Fq 'ref: ${{ needs.prepare.outputs.commit }}' <<<"${job_definition}"
+	grep -Fxq '    needs: [prepare, assemble-candidate]' <<<"${job_definition}"
+	if [[ "${deploy_job}" == deploy-prod ]]; then
+		grep -Fxq "      DEPLOY_SSH_PRIVATE_KEY: \${{ secrets.PROD_SSH_PRIVATE_KEY }}" <<<"${job_definition}"
+		grep -Fxq "    if: \${{ github.event_name == 'push' || inputs.upgrade_prod }}" <<<"${job_definition}"
+		grep -Fxq "      HFL_STRIPE_HOST_CONFIG: '1'" <<<"${job_definition}"
+		if grep -Eq 'HFL_PERSONAL_BILLING_(ENABLED|NEW_PURCHASES):' <<<"${job_definition}"; then
+			printf 'ERROR: PROD billing switches must be host-managed\n' >&2
+			exit 1
+		fi
+		if grep -q '^    environment:' <<<"${job_definition}"; then
+			printf 'ERROR: PROD must not require a GitHub Environment\n' >&2
+			exit 1
+		fi
+	else
+		grep -Fxq "    if: \${{ github.event_name == 'push' || inputs.upgrade_test }}" <<<"${job_definition}"
+		grep -Fxq '      HFL_STRIPE_HOST_CONFIG: "1"' <<<"${job_definition}"
+		if grep -Fq 'HFL_PERSONAL_BILLING_ENABLED:' <<<"${job_definition}"; then
+			printf 'ERROR: TEST billing enable switch must be host-managed\n' >&2
+			exit 1
+		fi
+	fi
 done
 grep -Fq "format('hyperfilelens-package-{0}', github.event_name == 'push' && github.ref_name || inputs.tag)" \
 	"${ROOT}/.github/workflows/enterprise_saas_upgrade.yml"
+grep -Fq 'Verified deployed version:' "${ROOT}/.github/actions/deploy-saas/action.yml"
+grep -Fq 'ps --status running -q api api-blue api-green worker scheduler' \
+	"${ROOT}/.github/actions/deploy-saas/action.yml"
+grep -Fq 'ps --status running -q web-blue web-green' \
+	"${ROOT}/.github/actions/deploy-saas/action.yml"
+grep -Fq 'actual != expected' "${ROOT}/.github/actions/deploy-saas/action.yml"
 
 deployment_state_function="$(awk '
 	/^resolve_deployment_action\(\) \{/ { capture = 1 }
