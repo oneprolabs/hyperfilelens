@@ -51,9 +51,14 @@ from apps.source.constants import (
     ResourceType,
     SelectableSourceKind,
 )
-from apps.source.models import BackupSourceRepositoryPurgePending, SourceResource
+from apps.source.models import (
+    BackupSourceRepositoryPurgePending,
+    SourceResource,
+    SourceUnregisterDispatch,
+)
 from apps.source.services.internal.selectable_ids import parse_selectable_id
 from apps.source.services.internal.source_pipeline import delete_pipeline_entry
+from apps.source.services.internal.source_unregister_submission import SourceUnregisterSubmissionTiming
 from apps.source.services.interface import unmount_resource
 from apps.storage.repositories.models import (
     Repository,
@@ -486,6 +491,8 @@ def _create_source_unregister_task(
     force: bool,
     group_uuid: UUID | None = None,
     idempotency_key: str | None = None,
+    submitted_user_id: int | None = None,
+    notify: bool = True,
 ) -> Task:
     display_name = "Deregister backup source"
     return create_task(
@@ -496,6 +503,7 @@ def _create_source_unregister_task(
         request_payload={
             "source_ids": [selectable_id],
             "force": bool(force),
+            **({"user_id": submitted_user_id} if submitted_user_id is not None else {}),
             "cleanup_plan": _source_unregister_cleanup_plan(
                 org=org,
                 selectable_id=selectable_id,
@@ -505,6 +513,7 @@ def _create_source_unregister_task(
         steps=_SOURCE_UNREGISTER_STEPS,
         group_uuid=group_uuid,
         idempotency_key=idempotency_key,
+        notify=notify,
     )
 
 
@@ -1201,6 +1210,7 @@ def _prepare_delete_batch(
     force: bool,
     executing_task_uuid: str | None = None,
     check_snapshot_usage: bool = False,
+    check_own_snapshot_usage: bool = False,
 ) -> list[tuple[SourceDeleteContext, dict[str, int], list[DeleteWarning]]]:
     prepared: list[tuple[SourceDeleteContext, dict[str, int], list[DeleteWarning]]] = []
     for selectable_id in ids:
@@ -1238,7 +1248,7 @@ def _prepare_delete_batch(
                     )
                 ],
             )
-        if check_snapshot_usage and not owns_unregister:
+        if check_snapshot_usage and (not owns_unregister or check_own_snapshot_usage):
             usage_reasons = _snapshot_usage_delete_reasons(
                 organization_id=org.id, ctx=ctx
             )
@@ -3255,18 +3265,29 @@ def queue_delete_backup_sources(
     force: bool = False,
     user=None,
     idempotency_key: str = "",
+    timing: SourceUnregisterSubmissionTiming | None = None,
 ) -> dict[str, Any]:
     """Create durable source-unregister tasks and queue those ready to run."""
+    timing = timing or SourceUnregisterSubmissionTiming()
+    eager = getattr(settings, "SOURCE_UNREGISTER_EAGER", False)
     normalized = _normalize_delete_ids(ids)
     user_id = getattr(user, "id", None)
     accepted_pairs: list[tuple[str, Task]] = []
     rejected: list[dict[str, Any]] = []
+    rejected_reasons: list[DeleteReason] = []
     ready_task_ids: set[int] = set()
-    ready_source_ids: list[str] = []
+    new_task_ids: set[int] = set()
     operation_group_uuid = uuid4()
     clean_idempotency_key = idempotency_key.strip()
+
+    def reject(source_id: str, reasons: Iterable[DeleteReason]) -> None:
+        reasons = list(reasons)
+        rejected_reasons.extend(reasons)
+        rejected.append({"source_id": source_id, "reasons": [reason.as_dict() for reason in reasons]})
+
     with transaction.atomic():
-        _lock_delete_identities(organization_id=org.id, ids=normalized)
+        with timing.measure("identity_lock"):
+            _lock_delete_identities(organization_id=org.id, ids=normalized)
         idempotency_keys = {
             selectable_id: f"{clean_idempotency_key}:{selectable_id}"
             for selectable_id in normalized
@@ -3317,10 +3338,11 @@ def queue_delete_backup_sources(
                 assert_no_active_backup_for_sources,
             )
 
-            assert_no_active_backup_for_sources(
-                organization_id=org.id,
-                sources=sources_to_guard,
-            )
+            with timing.measure("workload_guard"):
+                assert_no_active_backup_for_sources(
+                    organization_id=org.id,
+                    sources=sources_to_guard,
+                )
         for selectable_id in normalized:
             task_idempotency_key = idempotency_keys.get(selectable_id)
             if task_idempotency_key:
@@ -3339,9 +3361,7 @@ def queue_delete_backup_sources(
                     detail="Backup source was not found.",
                     source_id=selectable_id,
                 )
-                rejected.append(
-                    {"source_id": selectable_id, "reasons": [reason.as_dict()]}
-                )
+                reject(selectable_id, [reason])
                 continue
             existing = _active_unregister_task_for_source(
                 organization_id=org.id,
@@ -3355,98 +3375,66 @@ def queue_delete_backup_sources(
                     accepted_pairs.append((selectable_id, existing))
                     continue
 
-            decision = evaluate_source_deregistration(
-                org=org,
-                selectable_id=selectable_id,
-                force=force,
-            )
-            if decision.disposition == "invalid":
-                rejected.append(
-                    {
-                        "source_id": selectable_id,
-                        "reasons": [reason.as_dict() for reason in decision.reasons],
-                    }
-                )
-                continue
-
-            unregister_task = _create_source_unregister_task(
-                org=org,
-                selectable_id=selectable_id,
-                force=force,
-                group_uuid=operation_group_uuid,
-                idempotency_key=task_idempotency_key,
-            )
-            payload = dict(unregister_task.request_payload or {})
-            if user_id:
-                payload["user_id"] = int(user_id)
-            unregister_task.request_payload = payload
-            unregister_task.save(update_fields=["request_payload", "updated_at"])
-            if decision.disposition in {"waiting", "blocked"}:
-                unregister_task = _fail_unregister_before_start(
-                    task=unregister_task,
-                    reasons=list(decision.reasons),
-                )
+            # The production admission transaction reserves the source but never
+            # waits for Agent readiness, external notifications, or the broker.
+            # Eager mode is only used by tests to execute the legacy inline path.
+            if eager:
+                with timing.measure("eligibility"):
+                    decision = evaluate_source_deregistration(
+                        org=org, selectable_id=selectable_id, force=force,
+                    )
+                if decision.disposition == "invalid":
+                    reject(selectable_id, decision.reasons)
+                    continue
             else:
-                unregister_task = start_task(
-                    task_uuid=unregister_task.task_uuid,
-                    organization_id=org.id,
+                with timing.measure("snapshot_usage_guard"):
+                    usage_reasons = _snapshot_usage_delete_reasons(organization_id=org.id, ctx=ctx)
+                if usage_reasons:
+                    reject(selectable_id, usage_reasons)
+                    continue
+
+            with timing.measure("plan_and_task_create"):
+                unregister_task = _create_source_unregister_task(
+                    org=org,
+                    selectable_id=selectable_id,
+                    force=force,
+                    group_uuid=operation_group_uuid,
+                    idempotency_key=task_idempotency_key,
+                    submitted_user_id=user_id,
+                    notify=eager,
                 )
-                _set_unregister_step(
-                    task=unregister_task,
-                    step_name="prepare_source_unregister",
-                    status=TaskStep.Status.SUCCESS,
-                    progress=15,
-                    message="Source deregistration prepared",
-                    metadata={"source_ids": [selectable_id], "force": bool(force)},
-                )
-                ready_task_ids.add(int(unregister_task.id))
-                ready_source_ids.append(selectable_id)
+            with timing.measure("task_state"):
+                if not eager:
+                    SourceUnregisterDispatch.objects.create(task=unregister_task)
+                    new_task_ids.add(int(unregister_task.id))
+                elif decision.disposition in {"waiting", "blocked"}:
+                    unregister_task = _fail_unregister_before_start(
+                        task=unregister_task,
+                        reasons=list(decision.reasons),
+                    )
+                else:
+                    unregister_task = _start_prepared_unregister(unregister_task, [selectable_id])
+                    ready_task_ids.add(int(unregister_task.id))
             accepted_pairs.append((selectable_id, unregister_task))
 
-        if ready_source_ids:
-            _set_source_nas_removal_status(
-                organization_id=org.id,
-                ids=ready_source_ids,
-                status=ResourceStatus.REMOVING,
-                message="Source deregistration is in progress.",
-            )
-
         if not accepted_pairs:
-            reasons = [
-                DeleteReason(
-                    code=str(reason.get("code") or "invalid_source"),
-                    detail=str(
-                        reason.get("detail") or "Backup source was not accepted."
-                    ),
-                    source_id=str(item.get("source_id") or ""),
-                )
-                for item in rejected
-                for reason in item.get("reasons") or []
-            ]
             raise BackupSourceDeleteFailed(
                 message="No backup source deregistration was accepted.",
-                reasons=reasons,
+                reasons=rejected_reasons,
             )
-
-    from apps.source.tasks.source_unregister import execute_source_unregister_task
-
-    def _dispatch(task_id: int) -> None:
-        execute_source_unregister_task.delay(task_id=task_id)
-
-    from django.conf import settings
 
     unregister_tasks = [task for _source_id, task in accepted_pairs]
-    ready_tasks = [task for task in unregister_tasks if task.id in ready_task_ids]
-    if getattr(settings, "SOURCE_UNREGISTER_EAGER", False) and ready_tasks:
-        for task in ready_tasks:
-            run_source_unregister_task(
-                organization_id=org.id, task_uuid=str(task.task_uuid)
-            )
-    else:
-        for task in ready_tasks:
-            transaction.on_commit(lambda task_id=task.id: _dispatch(task_id))
+    if eager:
+        for task in unregister_tasks:
+            if task.id in ready_task_ids:
+                run_source_unregister_task(organization_id=org.id, task_uuid=str(task.task_uuid))
 
-    refreshed_tasks = Task.objects.in_bulk({task.id for task in unregister_tasks})
+    # A new enqueue response is the committed receipt, even if the worker has
+    # already begun. Only replay/eager paths need to re-read prior outcomes.
+    with timing.measure("receipt_read"):
+        refreshed_tasks = Task.objects.in_bulk({
+            task.id for task in unregister_tasks if eager or task.id not in new_task_ids
+        })
     accepted_pairs = [
         (source_id, refreshed_tasks.get(task.id, task))
         for source_id, task in accepted_pairs
@@ -3477,8 +3465,10 @@ def queue_delete_backup_sources(
         aggregate_status = Task.Status.BLOCKED
     elif Task.Status.WAITING in statuses:
         aggregate_status = Task.Status.WAITING
-    elif statuses & {Task.Status.PENDING, Task.Status.RUNNING}:
+    elif Task.Status.RUNNING in statuses:
         aggregate_status = Task.Status.RUNNING
+    elif Task.Status.PENDING in statuses:
+        aggregate_status = Task.Status.PENDING
     elif statuses & {Task.Status.FAILED, Task.Status.TIMEOUT}:
         aggregate_status = Task.Status.FAILED
     elif Task.Status.CANCELLED in statuses:
@@ -3487,6 +3477,7 @@ def queue_delete_backup_sources(
         aggregate_status = Task.Status.SUCCESS
 
     accepted = aggregate_status in {
+        Task.Status.PENDING,
         Task.Status.BLOCKED,
         Task.Status.WAITING,
         Task.Status.RUNNING,
@@ -3545,6 +3536,43 @@ def queue_delete_backup_sources(
     }
 
 
+def _start_prepared_unregister(task: Task, source_ids: list[str]) -> Task:
+    task = start_task(task_uuid=task.task_uuid, organization_id=task.organization_id)
+    _set_unregister_step(
+        task=task,
+        step_name="prepare_source_unregister",
+        status=TaskStep.Status.SUCCESS,
+        progress=15,
+        message="Source deregistration prepared",
+        metadata={"source_ids": source_ids, "force": bool(task.request_payload.get("force"))},
+    )
+    _set_source_nas_removal_status(
+        organization_id=task.organization_id,
+        ids=source_ids,
+        status=ResourceStatus.REMOVING,
+        message="Source deregistration is in progress.",
+    )
+    return task
+
+
+@transaction.atomic
+def _ack_initial_unregister_dispatch(
+    *, task_id: int, source_ids: list[str], owner_token: str,
+    rejected: list[DeleteReason] | None = None,
+) -> Task:
+    """Acknowledge the handoff only with a durable start or terminal rejection."""
+    task = Task.objects.select_for_update().get(pk=task_id)
+    if task.status != Task.Status.PENDING:
+        return task
+    _renew_unregister_execution_lease(task=task, owner_token=owner_token)
+    if rejected is not None:
+        task = _fail_unregister_before_start(task=task, reasons=rejected)
+    else:
+        task = _start_prepared_unregister(task, source_ids)
+    SourceUnregisterDispatch.objects.filter(task_id=task_id).delete()
+    return task
+
+
 def run_source_unregister_task(
     *,
     organization_id: int,
@@ -3577,6 +3605,10 @@ def run_source_unregister_task(
     ]
     force = bool(payload.get("force"))
     user = _resolve_unregister_user(org=org, task=task)
+    initial_dispatch = (
+        task.status == Task.Status.PENDING
+        and SourceUnregisterDispatch.objects.filter(task_id=task.id).exists()
+    )
     try:
         if not normalized:
             raise BackupSourceDeleteFailed(
@@ -3590,8 +3622,16 @@ def run_source_unregister_task(
             ids=normalized,
             force=force,
             executing_task_uuid=str(task.task_uuid),
+            check_snapshot_usage=initial_dispatch,
+            check_own_snapshot_usage=initial_dispatch,
         )
     except BackupSourceDeleteFailed as exc:
+        if initial_dispatch:
+            task = _ack_initial_unregister_dispatch(
+                task_id=task.id, source_ids=normalized, owner_token=lease_owner_token,
+                rejected=exc.reasons,
+            )
+            return task.result_payload or {}
         _set_source_nas_removal_status(
             organization_id=organization_id,
             ids=normalized,
@@ -3622,6 +3662,12 @@ def run_source_unregister_task(
             error_message=exc.message,
         )
         raise
+    if initial_dispatch:
+        task = _ack_initial_unregister_dispatch(
+            task_id=task.id, source_ids=normalized, owner_token=lease_owner_token,
+        )
+        if task.status != Task.Status.RUNNING:
+            return task.result_payload or {}
     return _execute_source_unregister_work(
         org=org,
         prepared=prepared,

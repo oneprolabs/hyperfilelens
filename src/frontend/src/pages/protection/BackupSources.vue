@@ -9,6 +9,7 @@ import { ArrowLeft, Plus, RefreshCw, Search, ChevronDown, Pencil, Trash2, Triang
 import { ElMessage, ElTooltip, type ElTable } from 'element-plus'
 import ModulePage from '../../components/ModulePage.vue'
 import BackupSourceDeleteDialog from '../../components/BackupSourceDeleteDialog.vue'
+import SourceUnregisterReceiptPanel from '../../components/SourceUnregisterReceiptPanel.vue'
 import NodeLifecycleStatusCell from '../../components/node-lifecycle/NodeLifecycleStatusCell.vue'
 import NodeVersionCell from '../../components/node-lifecycle/NodeVersionCell.vue'
 import NodeLifecycleBanner from '../../components/node-lifecycle/NodeLifecycleBanner.vue'
@@ -2300,6 +2301,7 @@ onUnmounted(() => {
     body-fill
   >
     <div class="hfl-list-shell hfl-list-shell--fill">
+      <SourceUnregisterReceiptPanel />
       <div class="hfl-list-panel hfl-list-panel--fill">
         <div class="hfl-list-toolbar">
           <ElButton

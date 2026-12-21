@@ -39,6 +39,14 @@ def register_periodic_tasks() -> None:
         enabled=True,
     )
     TASK_REGISTRY.add(
+        name="source_dispatch_initial_unregister_tasks",
+        task="apps.source.tasks.source_unregister.dispatch_due_source_unregisters_task",
+        schedule=2,
+        queue="source.remote-io",
+        enabled=True,
+        expire_seconds=15,
+    )
+    TASK_REGISTRY.add(
         name="source_reconcile_stuck_source_unregister_tasks",
         task="apps.source.tasks.source_unregister.reconcile_stuck_source_unregister_tasks_task",
         schedule=60,

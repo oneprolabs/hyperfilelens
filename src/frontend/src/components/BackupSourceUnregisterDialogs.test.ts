@@ -9,6 +9,7 @@ import BackupSourceDeleteDialog from './BackupSourceDeleteDialog.vue'
 import BackupSourceStep3DeleteDialog from './BackupSourceStep3DeleteDialog.vue'
 import type { BackupSourceDeletePreflight } from '../lib/sourceApi'
 import type { TaskRow } from '../lib/taskApi'
+import { dismissUnregisterReceipt, uncertainUnregisterReceipts } from '../lib/sourceUnregisterReceipts'
 
 const { preflightDeleteBackupSources, bulkDeleteBackupSources, latestUnregisterFailure } = vi.hoisted(() => ({
   preflightDeleteBackupSources: vi.fn(),
@@ -445,6 +446,22 @@ describe.each([
     })
     await flushPromises()
     wrapper.unmount()
+  })
+
+  it('recovers after a lost response without reporting a cleanup failure or posting again', async () => {
+    preflightDeleteBackupSources.mockResolvedValue(successfulPreflight)
+    bulkDeleteBackupSources.mockRejectedValue(new TypeError('Connection lost'))
+    const wrapper = mountDialog(component, ['agent:325'])
+    await flushPromises()
+    await wrapper.get('[data-test="strict-confirmation"]').trigger('click')
+    await wrapper.get('[data-test="confirm-delete"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')).toContainEqual([false])
+    expect(wrapper.emitted('deleted')).toBeUndefined()
+    expect(uncertainUnregisterReceipts.value.some(row => row.ids.includes('agent:325'))).toBe(true)
+    expect(bulkDeleteBackupSources).toHaveBeenCalledOnce()
+    wrapper.unmount()
+    for (const row of uncertainUnregisterReceipts.value) dismissUnregisterReceipt(row.key)
   })
 
   it('emits an active-backup conflict and refreshes preflight', async () => {

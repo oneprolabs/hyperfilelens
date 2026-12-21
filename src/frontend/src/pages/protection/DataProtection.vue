@@ -224,6 +224,7 @@ import { buildGeneratedNasMountDir, buildGeneratedNasName } from '../../lib/nasM
 import type { ApiNode } from '../../types/node'
 import Modal from '../../components/Modal.vue'
 import BackupSourceDeleteDialog from '../../components/BackupSourceDeleteDialog.vue'
+import SourceUnregisterReceiptPanel from '../../components/SourceUnregisterReceiptPanel.vue'
 import BackupSourceResetDialogBody from '../../components/BackupSourceResetDialogBody.vue'
 import BackupSourceStep3DeleteDialog from '../../components/BackupSourceStep3DeleteDialog.vue'
 import DangerConfirmDialog from '../../components/DangerConfirmDialog.vue'
@@ -10561,6 +10562,7 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
     </div>
     <template v-else-if="inlineEditorMode === null">
       <div class="protection-flow-workspace">
+        <SourceUnregisterReceiptPanel />
         <div class="dp-flow-steps-row flex flex-col gap-2 xl:flex-row xl:items-stretch shrink-0">
           <button
             type="button"
