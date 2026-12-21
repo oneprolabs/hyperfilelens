@@ -688,8 +688,17 @@ def record_gateway_sidecar_upgrade_progress(
         for key in ("phase", "bytes_done", "bytes_total", "percent", "label")
         if key in progress
     }
+    if snapshot.get("phase") == "download":
+        artifact = progress.get("artifact")
+        if artifact in ("image", "installer"):
+            snapshot["artifact"] = artifact
+        rate = progress.get("bytes_per_second")
+        if type(rate) is int and rate > 0:
+            snapshot["bytes_per_second"] = rate
     snapshot["reported_at"] = now.isoformat()
     merged["sidecar_progress"] = snapshot
+    if snapshot.get("phase") == "reuse_image":
+        merged["sidecar_image_reused"] = True
     merged["last_progress"] = {
         "phase": "sidecar_upgrade",
         "mode": "local_detached",
@@ -1231,11 +1240,13 @@ def upgrade_stage_results(task: NodeTask) -> dict[str, Any]:
         "host_upgrade_status": host_status,
         "verification_status": verification_status,
     }
+    if result.get("sidecar_image_reused") is True:
+        stages["sidecar_image_reused"] = True
     progress = result.get("sidecar_progress")
     if isinstance(progress, dict):
         stages["sidecar_progress"] = {
             key: progress[key]
-            for key in ("phase", "bytes_done", "bytes_total", "percent", "reported_at")
+            for key in ("phase", "bytes_done", "bytes_total", "percent", "reported_at", "artifact", "bytes_per_second")
             if key in progress
         }
     return stages

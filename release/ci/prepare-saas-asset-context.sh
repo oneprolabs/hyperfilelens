@@ -98,6 +98,7 @@ gateway)
 	partial="${gateway_dir}/lensnode-image-linux-amd64.tar.gz.part"
 	docker save "${local_ref}" hyperfilelens-sourcelens-lensnode:latest \
 		| gzip -1 -n >"${partial}"
+	python3 "${ROOT}/tools/sourcelens/stamp-gateway-lensnode-bundle.py" "${partial}"
 	mv "${partial}" "${gateway_dir}/lensnode-image-linux-amd64.tar.gz"
 	;;
 language)

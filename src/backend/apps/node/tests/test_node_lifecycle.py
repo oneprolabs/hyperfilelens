@@ -27,6 +27,7 @@ from apps.node.services.internal.node_lifecycle import (
     compute_node_lifecycle,
     preview_batch_operations,
     queue_detached_remove_verification,
+    record_gateway_sidecar_upgrade_progress,
     record_upgrade_disconnect,
     record_upgrade_session_observation,
     start_node_remove,
@@ -941,6 +942,23 @@ class NodeLifecycleTests(TestCase):
         self.assertEqual(lifecycle["phase"], "sidecar_upgrade")
         self.assertEqual(lifecycle["sidecar_progress"]["percent"], 16)
         self.assertEqual(lifecycle["verification_status"], "not_started")
+
+        updated = record_gateway_sidecar_upgrade_progress(
+            gateway=self.node,
+            progress={"phase": "download", "artifact": "image", "bytes_done": 60_000_000,
+                      "bytes_total": 300_000_000, "bytes_per_second": 2_000_000},
+        )
+        lifecycle = _upgrade_lifecycle_payload(org=self.org, node=self.node, task=updated)
+        self.assertEqual(lifecycle["sidecar_progress"]["artifact"], "image")
+        self.assertEqual(lifecycle["sidecar_progress"]["bytes_per_second"], 2_000_000)
+        record_gateway_sidecar_upgrade_progress(gateway=self.node, progress={"phase": "reuse_image"})
+        updated = record_gateway_sidecar_upgrade_progress(
+            gateway=self.node,
+            progress={"phase": "install_script", "bytes_done": 8, "bytes_per_second": 2_000_000},
+        )
+        lifecycle = _upgrade_lifecycle_payload(org=self.org, node=self.node, task=updated)
+        self.assertIs(lifecycle["sidecar_image_reused"], True)
+        self.assertNotIn("bytes_per_second", lifecycle["sidecar_progress"])
 
     @patch("apps.node.services.internal.node_lifecycle.agent_ws_routable", return_value=False)
     def test_gateway_upgrade_waits_without_progress_until_hard_timeout(self, _routable):

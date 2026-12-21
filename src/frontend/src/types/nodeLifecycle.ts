@@ -71,10 +71,13 @@ export type NodeLifecycleInfo = {
   download?: UpgradeDownloadProgress | null
   host_upgrade_status?: 'pending' | 'success' | 'failed' | 'unknown'
   verification_status?: 'not_started' | 'pending' | 'verifying' | 'verified' | 'failed' | 'recovered'
+  sidecar_image_reused?: boolean
   sidecar_progress?: {
     phase?: string
     bytes_done?: number
     bytes_total?: number
+    bytes_per_second?: number
+    artifact?: 'image' | 'installer'
     percent?: number
     reported_at?: string
   }

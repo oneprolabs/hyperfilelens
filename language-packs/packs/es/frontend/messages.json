@@ -5331,6 +5331,14 @@
     "confirmUpgradeTargetVersion": "Destino {version}"
   },
   "nodeUpgradeProgress": {
+    "gatewayPreparing": "Preparando el motor de IA",
+    "gatewayDownloading": "Descargando la imagen del motor de IA",
+    "gatewayReusing": "Reutilizando la imagen local del motor de IA",
+    "gatewayImageReused": "Se reutilizó la imagen local del motor de IA",
+    "gatewayImporting": "Importando la imagen del motor de IA",
+    "gatewayConfiguring": "Aplicando la configuración del motor de IA",
+    "gatewayDownloadEta": "Descarga: quedan unos {duration}",
+    "gatewayLastProgress": "Última actualización: {time}",
     "title": "Progreso de actualización",
     "completed": "Completado",
     "inProgress": "En curso",
