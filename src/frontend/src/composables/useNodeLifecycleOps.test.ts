@@ -38,6 +38,10 @@ describe('useNodeLifecycleOps batch start', () => {
       lifecycle: { kind: 'upgrade', state: 'upgrading', phase: 'sidecar_upgrade' },
     }
     expect(lifecycleOps.resolveDisplayStatus(node).labelKey).toBe('nodeLifecycle.state.upgrading_ai_engine')
+    node.lifecycle = { ...node.lifecycle!, source_version: '0.3.24', target_version: '0.3.25' }
+    expect(lifecycleOps.resolveVersionDisplay(node, '0.3.25')).toEqual({
+      upgrading: true, versionLabel: '0.3.24', targetVersion: '0.3.25',
+    })
     node.lifecycle = { kind: 'upgrade', state: 'verification_pending', verification_status: 'pending' }
     expect(lifecycleOps.resolveDisplayStatus(node).labelKey).toBe('nodeLifecycle.state.verification_pending')
     node.lifecycle = { kind: 'upgrade', state: 'failed', host_upgrade_status: 'success', verification_status: 'failed' }

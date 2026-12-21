@@ -69,6 +69,7 @@ import {
 import { defineLazyDrawer, useDrawerMounted } from '../../composables/useLazyDrawer'
 import { gatewayAiFromInsight } from './gatewayAiStatus'
 import GatewayCompositeStatusCell from './GatewayCompositeStatusCell.vue'
+import GatewayUpgradeProgress from './GatewayUpgradeProgress.vue'
 import PlatformOpsPagination from '../../platform-ops/components/PlatformOpsPagination.vue'
 import {
   fetchPublicGatewayCapacities,
@@ -1127,6 +1128,10 @@ onUnmounted(() => {
                 <NodeLifecycleStatusCell
                   :node="row"
                   :resolve-display-status="lifecycleOps.resolveDisplayStatus"
+                />
+                <GatewayUpgradeProgress
+                  v-if="row.lifecycle?.kind === 'upgrade'"
+                  :lifecycle="row.lifecycle"
                 />
               </div>
             </template>

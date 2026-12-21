@@ -33,7 +33,7 @@ const display = computed(() => {
     ['upgrading', 'restarting', 'verifying', 'queued'].includes(lc.state)
   return {
     upgrading,
-    versionLabel: props.versionLabel,
+    versionLabel: upgrading && lc?.source_version ? lc.source_version : props.versionLabel,
     targetVersion: lc?.target_version || '',
   }
 })

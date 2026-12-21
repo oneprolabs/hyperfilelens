@@ -42,6 +42,7 @@ COMPOSE_PROJECT="hyperfilelens-gateway"
 DEFAULT_LENSNODE_IMAGE="hyperfilelens-sourcelens-lensnode:latest"
 OWNED_LENSNODE_IMAGES=("${DEFAULT_LENSNODE_IMAGE}")
 RESOLVED_LENSNODE_IMAGE="${DEFAULT_LENSNODE_IMAGE}"
+REUSED_LENSNODE_IMAGE_ID=""
 MIN_COMPOSE_VERSION="${HFL_COMPOSE_MIN_VERSION:-2.20.0}"
 COMPOSE=()
 
@@ -324,21 +325,24 @@ PY
 }
 
 report_sidecar_download_progress() {
-	local label=$1 bytes=$2 total=$3
-	local percent=0 progress
+	local label=$1 bytes=$2 total=$3 rate=${4:-0}
+	local percent=0 progress artifact=installer
+	[[ "${label}" != "AI engine image bundle" ]] || artifact=image
 	[[ -n "${HFL_API_BASE}" ]] || return 0
 	if ((total > 0)); then
 		percent=$((bytes * 100 / total))
 		((percent > 100)) && percent=100
 	fi
-	progress="$(python3 - "${label}" "${bytes}" "${total}" "${percent}" <<'PY'
+	progress="$(python3 - "${label}" "${bytes}" "${total}" "${percent}" "${artifact}" "${rate}" <<'PY'
 import json, sys
-label, bytes_done, bytes_total, percent = sys.argv[1:5]
+label, bytes_done, bytes_total, percent, artifact, rate = sys.argv[1:]
 print(json.dumps({
     "phase": "download",
     "label": label,
     "bytes_done": int(bytes_done),
     "bytes_total": int(bytes_total),
+    "artifact": artifact,
+    "bytes_per_second": int(rate),
     "percent": float(percent),
 }))
 PY
@@ -422,7 +426,7 @@ compose_down_sidecar() {
 download_bootstrap_file() {
 	local name=$1 dest=$2 partial="${2}.part"
 	local label="${name}" attempt curl_rc delay headers curl_pid started elapsed bytes total last_report
-	local last_api_report=0 last_api_bytes=0
+	local last_api_report=0 last_api_bytes=0 rate
 	case "${name}" in
 		"${LENSNODE_IMAGE_ARCHIVE}") label="AI engine image bundle" ;;
 		"${SIDECAR_INSTALL_SCRIPT}") label="AI engine installer" ;;
@@ -461,7 +465,11 @@ download_bootstrap_file() {
 			# Keep the control-plane upgrade stall window alive while the AI
 			# engine image download is still advancing (every 30s or 10 MiB).
 			if ((elapsed - last_api_report >= 30 || bytes - last_api_bytes >= 10485760)); then
-				report_sidecar_download_progress "${label}" "${bytes}" "${total}"
+				rate=0
+				if ((last_api_report > 0 && elapsed - last_api_report >= 5 && bytes > last_api_bytes)); then
+					rate=$(((bytes - last_api_bytes) / (elapsed - last_api_report)))
+				fi
+				report_sidecar_download_progress "${label}" "${bytes}" "${total}" "${rate}"
 				last_api_report=${elapsed}
 				last_api_bytes=${bytes}
 			fi
@@ -488,7 +496,7 @@ download_bootstrap_file() {
 				report_sidecar_download_progress "${label}" "${bytes}" "${total}"
 				rm -f "${headers}"
 				mv -f "${partial}" "${dest}"
-				hfl_log "Downloaded ${label} ($(hfl_format_bytes "${bytes}"))."
+				hfl_log "Downloaded ${label} ($(hfl_format_bytes "${bytes}")) in $(hfl_format_duration "${elapsed}")."
 				chmod +x "${dest}" 2>/dev/null || true
 				return 0
 			fi
@@ -510,13 +518,117 @@ download_bootstrap_file() {
 }
 
 lensnode_image_supports_insecure_tls() {
-	local ref=$1
-	docker run --rm \
+	local ref=$1 container=${2:-}
+	local -a command=(docker run --rm)
+	if [[ -n "${container}" ]]; then
+		command=(timeout 4 docker exec)
+		ref=${container}
+	fi
+	"${command[@]}" \
 		-e LENSNODE_TLS_SKIP_VERIFY=1 \
 		-e LENSNODE_INSECURE_TLS=1 \
 		"${ref}" python -c \
 		'import ssl; import lensnode.tls as tls; from lensnode.config import load_config; config = load_config(); native = getattr(config, "tls_skip_verify", False) and hasattr(tls, "create_ssl_context") and tls.create_ssl_context(skip_verify=True).verify_mode == ssl.CERT_NONE; legacy = hasattr(tls, "tls_insecure_enabled") and tls.tls_insecure_enabled(); raise SystemExit(0 if native or legacy else 1)' \
 		>/dev/null 2>&1
+}
+
+probe_gateway_bundle_image() {
+	local work_dir=$1 response_code
+	# The optional identity is in the very gzip representation the legacy URL
+	# serves. Never read a separate manifest that can race a bundle publication.
+	response_code="$(curl "${curl_tls[@]}" -fsS --connect-timeout 2 --max-time 4 \
+		--range 0-511 --max-filesize 512 --header 'Cache-Control: no-cache' \
+		--dump-header "${work_dir}/image-prefix.headers" \
+		--output "${work_dir}/image-prefix" --write-out '%{http_code}' \
+		"${GATEWAY_BOOTSTRAP_BASE}/${LENSNODE_IMAGE_ARCHIVE}?hfl-probe=$(date +%s)-$$-${RANDOM}")" || return 1
+	[[ "${response_code}" == 206 ]] || return 1
+	grep -Eiq '^Content-Range: bytes 0-[0-9]+/[0-9]+' "${work_dir}/image-prefix.headers" || return 1
+	python3 - "${work_dir}/image-prefix" <<'PY'
+import re
+import struct
+import sys
+
+with open(sys.argv[1], "rb") as source:
+    prefix = source.read(512)
+if len(prefix) < 16 or prefix[:4] != b"\x1f\x8b\x08\x04" or prefix[12:14] != b"HL":
+    sys.exit(1)
+extra_length = struct.unpack_from("<H", prefix, 10)[0]
+length = struct.unpack_from("<H", prefix, 14)[0]
+if length + 4 != extra_length or 16 + length > len(prefix):
+    sys.exit(1)
+identity = prefix[16 : 16 + length]
+if not re.fullmatch(
+    rb"linux/amd64 sha256:[0-9a-f]{64}(?:,sha256:[0-9a-f]{64}){0,2} "
+    rb"(?:oneprolabs/sourcelens-lensnode:[0-9]+\.[0-9]+\.[0-9]+"
+    rb"|hyperfilelens-sourcelens-lensnode:latest)", identity,
+):
+    sys.exit(1)
+print(identity.decode("ascii"))
+PY
+}
+
+gateway_sidecar_reports_ready() {
+	local started_at=$1 response
+	response="$(curl "${curl_tls[@]}" -fsS --connect-timeout 2 --max-time 5 \
+		-H "X-Org-Key: ${HFL_ORG_KEY}" -H "X-Node-Token: ${HFL_NODE_TOKEN}" \
+		"${HFL_API_BASE%/}/api/v1/node/enrollment/gateway-install-status?node_id=${HFL_NODE_ID}")" || return 1
+	python3 -c '
+import datetime, json, re, sys
+
+def parse(value):
+    # Docker may use nanoseconds; support Python 3.8 on Ubuntu 20.04.
+    return datetime.datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", value).replace("Z", "+00:00"))
+
+try:
+    status = json.load(sys.stdin)
+    if isinstance(status, dict) and "data" in status:
+        status = status["data"]
+    heartbeat = parse(status["last_heartbeat_at"])
+    started = parse(sys.argv[1])
+    sys.exit(0 if status["ready"] is True and heartbeat > started else 1)
+except (TypeError, ValueError, KeyError):
+    sys.exit(1)
+' "${started_at}" <<<"${response}"
+}
+
+try_reuse_lensnode_image() {
+	local work_dir=$1 installer=$2 enabled identity os archive_ids image_id ref local_image local_os containers running started_at
+	local current_image current_ref health extra
+	enabled="${HFL_GATEWAY_REUSE_LENSNODE_IMAGE:-$(read_env_value "${ENV_FILE}" HFL_GATEWAY_REUSE_LENSNODE_IMAGE || true)}"
+	[[ "${enabled}" == 1 && "${HFL_FORCE_SIDECAR_RECREATE:-0}" != 1 ]] || return 1
+	[[ -f "${COMPOSE_DIR}/docker-compose.yml" && -f "${LENS_ENV_FILE}" ]] || return 1
+	grep -Fxq '# HFL_GATEWAY_INSTALLER_SUPPORTS_EXPECTED_IMAGE_ID=1' "${installer}" || return 1
+	if [[ "${LEGACY_MIGRATION_ENABLED}" == 1 ]] \
+		&& [[ -e "${LEGACY_LENS_ENV_FILE}" || -d "${LEGACY_COMPOSE_DIR}" ]]; then
+		return 1
+	fi
+	command -v timeout >/dev/null 2>&1 || return 1
+	identity="$(probe_gateway_bundle_image "${work_dir}")" || return 1
+	read -r os archive_ids ref extra <<<"${identity}"
+	[[ "${os}" == linux/amd64 && -z "${extra}" ]] || return 1
+	local_image="$(timeout 3 docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' "${ref}")" || return 1
+	read -r local_os image_id extra <<<"${local_image}"
+	[[ "${local_os}" == "${os}" && "${image_id}" =~ ^sha256:[0-9a-f]{64}$ \
+		&& -z "${extra}" && ",${archive_ids}," == *",${image_id},"* ]] || return 1
+	containers="$(timeout 3 docker ps -q \
+		--filter "label=com.docker.compose.project=${COMPOSE_PROJECT}" \
+		--filter "label=com.docker.compose.project.working_dir=${COMPOSE_DIR}" \
+		--filter 'label=com.docker.compose.service=lensnode' \
+		--filter 'label=com.hyperfilelens.managed=true' \
+		--filter 'label=com.hyperfilelens.component=gateway-lensnode')" || return 1
+	[[ "${containers}" =~ ^[0-9a-f]{12,64}$ ]] || return 1
+	identity="$(timeout 3 docker inspect --format '{{.Image}} {{.Config.Image}} {{.State.Running}} {{.State.StartedAt}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "${containers}")" || return 1
+	read -r current_image current_ref running started_at health extra <<<"${identity}"
+	[[ "${current_image}" == "${image_id}" && "${current_ref}" == "${ref}" \
+		&& "${running}" == true && ("${health}" == healthy || "${health}" == none) && -z "${extra}" ]] || return 1
+	gateway_sidecar_reports_ready "${started_at}" || return 1
+	# This is the same capability check as the load path. Never pull a local
+	# reuse candidate, and do not leave a temporary validation container behind.
+	lensnode_image_supports_insecure_tls "${image_id}" "${containers}" || return 1
+	RESOLVED_LENSNODE_IMAGE="${ref}"
+	REUSED_LENSNODE_IMAGE_ID="${image_id}"
+	hfl_log "Reusing the matching local AI engine image."
+	report_lifecycle_status "sidecar_upgrade" "running" "" '{"phase":"reuse_image"}'
 }
 
 load_lensnode_image() {
@@ -558,6 +670,7 @@ PY
 		load_rc=$?
 	fi
 	((load_rc == 0)) || hfl_fail "docker load failed for AI engine image (exit=${load_rc})" 5
+	hfl_log "AI engine image import took $(hfl_format_duration "$((SECONDS - load_started))")."
 	report_lifecycle_status "sidecar_upgrade" "running" "" \
 		"{\"phase\":\"load_image\",\"label\":\"AI engine image load\",\"bytes_done\":$((SECONDS - load_started)),\"percent\":100}"
 	compatibility_id="$(docker image inspect "${DEFAULT_LENSNODE_IMAGE}" \
@@ -609,6 +722,7 @@ run_sidecar_install_script() {
 	HFL_AGENT_ROOT="${AGENT_ROOT}" \
 		HFL_INSECURE_TLS="${HFL_INSECURE_TLS}" \
 		LENSNODE_IMAGE="${RESOLVED_LENSNODE_IMAGE}" \
+	HFL_EXPECTED_LENSNODE_IMAGE_ID="${REUSED_LENSNODE_IMAGE_ID}" \
 		bash "${script}" &
 	install_pid=$!
 	install_started=${SECONDS}
@@ -638,6 +752,7 @@ PY
 		install_rc=$?
 	fi
 	((install_rc == 0)) || return "${install_rc}"
+	hfl_log "Applying the AI engine configuration took $(hfl_format_duration "$((SECONDS - install_started))")."
 	report_lifecycle_status "sidecar_upgrade" "running" "" \
 		"{\"phase\":\"install_script\",\"label\":\"AI engine installer\",\"bytes_done\":$((SECONDS - install_started)),\"percent\":100}"
 	return 0
@@ -653,10 +768,17 @@ cmd_upgrade_sidecar() {
 	trap 'gateway_upgrade_exit "$?" "${tmp}"' EXIT
 	tmp="$(mktemp -d)"
 	ensure_docker_ready
+	local legacy_present=0
+	if [[ "${LEGACY_MIGRATION_ENABLED}" == 1 ]] \
+		&& [[ -e "${LEGACY_LENS_ENV_FILE}" || -d "${LEGACY_COMPOSE_DIR}" ]]; then
+		legacy_present=1
+	fi
 	migrate_legacy_layout
 	script="${tmp}/${SIDECAR_INSTALL_SCRIPT}"
 	download_bootstrap_file "${SIDECAR_INSTALL_SCRIPT}" "${script}"
-	load_lensnode_image "${tmp}"
+	if [[ "${legacy_present}" == 1 ]] || ! try_reuse_lensnode_image "${tmp}" "${script}"; then
+		load_lensnode_image "${tmp}"
+	fi
 	# Keep the existing container available while the downloaded installer
 	# validates and starts its replacement. The installer removes an owned
 	# legacy container only after the replacement is confirmed running and

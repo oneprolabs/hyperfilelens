@@ -594,6 +594,126 @@ test_uninstall_without_credentials_purges_legacy_layout() (
 	[[ ! -e "${LEGACY_COMPOSE_DIR}" ]]
 )
 
+
+test_sidecar_image_reuse() (
+	source "${LIFECYCLE}"
+	local state="${tmp}/reuse" scenario="${1}" archive calls expected_id expected_ref
+	archive="${state}/archive.gz"; calls="${state}/${scenario}.calls"
+	mkdir -p "${state}/config" "${state}/runtime/lensnode"
+	if [[ ! -f "${archive}" ]]; then
+		# Match a Docker save layout: the config blob precedes manifest.json.
+		python3 - "${archive}" <<'PY'
+import gzip, hashlib, io, json, sys, tarfile
+with gzip.GzipFile(filename="", fileobj=open(sys.argv[1], "wb"), mode="wb", mtime=0) as out:
+    with tarfile.open(fileobj=out, mode="w|") as archive:
+        config = b'{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[]}}'
+        config_path = "blobs/sha256/" + hashlib.sha256(config).hexdigest()
+        manifest = [{"Config": config_path, "RepoTags": [
+            "oneprolabs/sourcelens-lensnode:0.63.8", "hyperfilelens-sourcelens-lensnode:latest",
+        ], "Layers": []}]
+        leaf = json.dumps({"config": {"digest": "sha256:" + config_path.rsplit("/", 1)[-1]}}).encode()
+        leaf_id = hashlib.sha256(leaf).hexdigest()
+        index = json.dumps({"manifests": [{"digest": "sha256:" + leaf_id,
+                                          "platform": {"architecture": "amd64", "os": "linux"}}]}).encode()
+        index_id = hashlib.sha256(index).hexdigest()
+        top_index = json.dumps({"manifests": [{"digest": "sha256:" + index_id,
+                     "annotations": {"io.containerd.image.name": "docker.io/oneprolabs/sourcelens-lensnode:0.63.8"}}]}).encode()
+        for name, content in ((config_path, config), ("manifest.json", json.dumps(manifest).encode()),
+                              ("blobs/sha256/" + leaf_id, leaf), ("blobs/sha256/" + index_id, index),
+                              ("index.json", top_index)):
+            member = tarfile.TarInfo(name)
+            member.size = len(content)
+            archive.addfile(member, io.BytesIO(content))
+PY
+		cp "${archive}" "${archive}.legacy"
+		python3 "${ROOT}/tools/sourcelens/stamp-gateway-lensnode-bundle.py" "${archive}" --required
+		cmp <(gzip -dc "${archive}") <(gzip -dc "${archive}.legacy")
+	fi
+	expected_id="sha256:$(gzip -dc "${archive}" | tar -t | sed -n '1s@.*/@@p')"
+	if [[ "${scenario}" == containerd ]]; then
+		expected_id="$(gzip -dc "${archive}" | tar -xOf - index.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["manifests"][0]["digest"])')"
+	fi
+	expected_ref=oneprolabs/sourcelens-lensnode:0.63.8
+	AGENT_ROOT="${state}"
+	ENV_FILE="${state}/config/agent.env"; LENS_ENV_FILE="${state}/config/lensnode.env"
+	COMPOSE_DIR="${state}/runtime/lensnode"
+	printf '%s\n' HFL_API_BASE=https://console.example HFL_ORG_KEY=org-test HFL_NODE_TOKEN=node-test \
+		HFL_NODE_ID=42 >"${ENV_FILE}"
+	if [[ "${scenario}" != disabled ]]; then printf 'HFL_GATEWAY_REUSE_LENSNODE_IMAGE=1\n' >>"${ENV_FILE}"; fi
+	touch "${LENS_ENV_FILE}" "${COMPOSE_DIR}/docker-compose.yml"
+	if [[ "${scenario}" == forced ]]; then HFL_FORCE_SIDECAR_RECREATE=1; fi
+	ensure_docker_ready() { :; }
+	timeout() { shift; "$@"; }
+	docker() {
+		case "$*" in
+		"image inspect "*)
+			if [[ "${scenario}" == mismatch ]]; then
+				printf 'linux/amd64 sha256:wrong\n'
+			else
+				printf 'linux/amd64 %s\n' "${expected_id}"
+			fi ;;
+		"ps -q "*) printf '123456abcdef\n' ;;
+		"inspect --format "*) printf '%s %s true 2026-12-16T10:00:00.123456789Z none\n' "${expected_id}" "${expected_ref}" ;;
+		"exec -e "*) : ;;
+		*) return 1 ;;
+		esac
+	}
+	curl() {
+		case "${*: -1}" in
+		*/gateway-install-status\?node_id=42)
+			if [[ "${scenario}" == unhealthy ]]; then
+				printf '{"ready":false,"last_heartbeat_at":null}'
+			elif [[ "${scenario}" == old_heartbeat ]]; then
+				printf '{"ready":true,"last_heartbeat_at":"2026-12-16T09:59:00Z"}'
+			else
+				printf '{"code":200,"message":"success","data":{"ready":true,"last_heartbeat_at":"2026-12-16T10:01:00Z"}}'
+			fi ;;
+		*/lensnode-image-linux-amd64.tar.gz\?hfl-probe=*)
+			printf 'prefix\n' >>"${calls}"
+			while [[ "$1" != --dump-header ]]; do shift; done
+			printf 'Content-Range: bytes 0-511/2048\r\n' >"$2"
+			shift 2
+			[[ "$1" == --output ]] || return 1
+			if [[ "${scenario}" == legacy ]]; then
+				head -c 512 "${archive}.legacy" >"$2"
+			else
+				head -c 512 "${archive}" >"$2"
+			fi
+			printf 206 ;;
+		*) return 1 ;;
+		esac
+	}
+	download_bootstrap_file() {
+		[[ "${1}" == "${SIDECAR_INSTALL_SCRIPT}" ]] || return 92
+		if [[ "${scenario}" == legacy_installer ]]; then
+			printf '# Older installer without image guard\n' >"${2}"
+		else
+			printf '# HFL_GATEWAY_INSTALLER_SUPPORTS_EXPECTED_IMAGE_ID=1\n' >"${2}"
+		fi
+	}
+	load_lensnode_image() { printf 'full-load\n' >>"${calls}"; }
+	report_lifecycle_status() {
+		printf '%s\n' "$2" >>"${calls}"
+	}
+	run_sidecar_install_script() {
+		printf 'installer:%s\n' "${REUSED_LENSNODE_IMAGE_ID:-full}" >>"${calls}"
+		if [[ "${scenario}" == installer_failure ]]; then hfl_fail 'simulated installer failure' 23; fi
+	}
+
+	cmd_upgrade_sidecar
+	case "${scenario}" in
+	reuse|containerd)
+		grep -Fx "installer:${expected_id}" "${calls}" >/dev/null
+		! grep -Fx full-load "${calls}" ;;
+	*)
+		grep -Fx full-load "${calls}" >/dev/null
+		grep -Fx installer:full "${calls}" >/dev/null
+		if [[ "${scenario}" == disabled || "${scenario}" == forced || "${scenario}" == legacy_installer ]]; then
+			! grep -Fx prefix "${calls}"
+		fi ;;
+	esac
+)
+
 test_resume_after_interruption
 test_retry_exhaustion_keeps_partial
 test_failed_staging_reports_and_preserves_sidecar
@@ -604,6 +724,15 @@ test_forced_sidecar_recreate_is_opt_in
 test_upgrade_keeps_existing_sidecar_until_replacement_starts
 test_lensnode_resolution_ignores_unrelated_newer_image
 test_lifecycle_passes_exact_loaded_lensnode_image
+for scenario in reuse containerd disabled forced legacy legacy_installer mismatch unhealthy old_heartbeat; do
+	test_sidecar_image_reuse "${scenario}"
+done
+if test_sidecar_image_reuse installer_failure; then
+	printf 'Fast path unexpectedly recovered an installer failure\n' >&2
+	exit 1
+fi
+grep -Fx failed "${tmp}/reuse/installer_failure.calls" >/dev/null
+if grep -Fx full-load "${tmp}/reuse/installer_failure.calls"; then exit 1; fi
 test_lifecycle_accepts_persisted_node_credential
 test_lifecycle_rejects_relative_persisted_agent_root
 test_lifecycle_rejects_relative_agent_env_path

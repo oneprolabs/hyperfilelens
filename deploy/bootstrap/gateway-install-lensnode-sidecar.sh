@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# HFL_GATEWAY_INSTALLER_SUPPORTS_EXPECTED_IMAGE_ID=1
 # SourceLens LensNode sidecar install for HyperFileLens Data Gateways.
 # Invoked by hfl-enroll gateway-install after agent registration.
 set -euo pipefail
@@ -270,6 +271,12 @@ prepare_sentry_privacy_adapter() {
 prepare_sentry_privacy_adapter
 
 resolve_lensnode_image() {
+	if [[ -n "${HFL_EXPECTED_LENSNODE_IMAGE_ID:-}" ]]; then
+		# Keep the running container's reference on reuse to avoid a Compose
+		# recreate for a tag-only change. The ID is rechecked before mutation.
+		printf '%s' "${LENSNODE_IMAGE:-${DEFAULT_LENSNODE_IMAGE}}"
+		return 0
+	fi
 	local candidate compatibility_id candidate_id
 	if command -v docker >/dev/null 2>&1; then
 		if [[ -n "${LENSNODE_IMAGE:-}" \
@@ -464,6 +471,10 @@ EOF
 		cp -p "${compose_file}" "${previous_compose}"
 	fi
 	desired_image_id="$(docker image inspect --format '{{.Id}}' "${image}")"
+	if [[ -n "${HFL_EXPECTED_LENSNODE_IMAGE_ID:-}" && "${desired_image_id}" != "${HFL_EXPECTED_LENSNODE_IMAGE_ID}" ]]; then
+		rm -f "${compose_temporary}" "${previous_compose}"
+		hfl_fail "The local AI engine image changed before applying the configuration. Retry the upgrade." 4
+	fi
 	current_container="$(
 		cd "${COMPOSE_DIR}"
 		"${COMPOSE[@]}" -p "${COMPOSE_PROJECT}" ps -q lensnode 2>/dev/null || true

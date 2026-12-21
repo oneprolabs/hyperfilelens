@@ -905,7 +905,7 @@ export function useNodeLifecycleOps(options: {
     if (lc?.kind === 'upgrade' && isUpgradeLifecycleState(lc.state)) {
       return {
         upgrading: true,
-        versionLabel,
+        versionLabel: lc.source_version || versionLabel,
         targetVersion: lc.target_version || '',
       }
     }

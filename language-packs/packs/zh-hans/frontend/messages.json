@@ -5331,6 +5331,14 @@
     "confirmUpgradeTargetVersion": "目标版本 {version}"
   },
   "nodeUpgradeProgress": {
+    "gatewayPreparing": "正在准备 AI 引擎",
+    "gatewayDownloading": "正在下载 AI 引擎镜像",
+    "gatewayReusing": "正在复用本地 AI 引擎镜像",
+    "gatewayImageReused": "已复用本地 AI 引擎镜像",
+    "gatewayImporting": "正在导入 AI 引擎镜像",
+    "gatewayConfiguring": "正在应用 AI 引擎配置",
+    "gatewayDownloadEta": "下载约剩余 {duration}",
+    "gatewayLastProgress": "最后更新：{time}",
     "title": "升级进度",
     "completed": "已完成",
     "inProgress": "进行中",

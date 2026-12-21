@@ -1356,7 +1356,8 @@ sourcelens_publish_gateway_lensnode_bundle() {
 		exec 9>"${dest}.lock"
 		flock 9
 		trap 'rm -f "${temporary}"' EXIT INT TERM
-		docker save "${refs[@]}" | gzip -c >"${temporary}"
+		docker save "${refs[@]}" | gzip -n -c >"${temporary}"
+		python3 "${HFL_ROOT}/tools/sourcelens/stamp-gateway-lensnode-bundle.py" "${temporary}"
 		gzip -t "${temporary}"
 		local exported_id
 		exported_id="$(sourcelens_gateway_lensnode_bundle_image_id "${temporary}")"

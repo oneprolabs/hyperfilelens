@@ -5,8 +5,10 @@ import hashlib
 import hmac
 import json
 import uuid
+from datetime import timedelta
 from unittest.mock import patch
 
+from django.utils import timezone
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 from rest_framework.test import APIClient, APIRequestFactory
@@ -346,6 +348,36 @@ class GatewayTransportIdentityTests(TestCase):
             with self.subTest(length=len(node_id)):
                 response = self.node_status(node_id=node_id)
                 self.assertEqual(response.status_code, 400, response.data)
+
+    def sidecar_readiness(self, secret=None):
+        return APIClient().get(
+            "/api/v1/node/enrollment/gateway-install-status",
+            {"node_id": self.node.pk},
+            HTTP_X_ORG_KEY=self.namespace,
+            HTTP_X_NODE_TOKEN=self.secret if secret is None else secret,
+        )
+
+    @patch("apps.node.api.views.gateway_install_status.sl_client.request_json")
+    def test_readiness_requires_fresh_heartbeat_without_mutating_gateway(self, request_json):
+        self.link.sl_lensnode_uuid = uuid.uuid4()
+        self.link.save(update_fields=["sl_lensnode_uuid"])
+        request_json.return_value = {
+            "status": "online", "last_heartbeat_at": (timezone.now() - timedelta(seconds=5)).isoformat(),
+        }
+        self.assertEqual(self.sidecar_readiness(secret="invalid").status_code, 401)
+        request_json.assert_not_called()
+        before = self.link.updated_at
+        response = self.sidecar_readiness()
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIs(response.data["ready"], True)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        request_json.assert_called_once()
+        self.assertEqual(request_json.call_args.args, ("GET", f"/api/lens/admin/lensnodes/{self.link.sl_lensnode_uuid}/"))
+        self.link.refresh_from_db()
+        self.assertEqual(self.link.updated_at, before)
+
+        request_json.return_value["last_heartbeat_at"] = (timezone.now() - timedelta(minutes=2)).isoformat()
+        self.assertEqual(self.sidecar_readiness().data, {"ready": False, "last_heartbeat_at": None})
 
     def install_result(self, *, namespace=None, secret=None, node_id=None):
         return APIClient().post(

@@ -234,6 +234,7 @@ save_image_archives() {
 		lensnode_refs+=("${SOURCELENS_LENSNODE_IMAGE}")
 	fi
 	save_image_archive "${archive}" "${lensnode_refs[@]}"
+	python3 "${ROOT}/tools/sourcelens/stamp-gateway-lensnode-bundle.py" "${archive}"
 	log "  wrote $(du -h "${archive}" | awk '{print $1}') ${archive##*/}"
 
 	log "Saving hyperfilelens-sourcelens-nginx:stable-alpine..."
