@@ -3054,6 +3054,17 @@ apply_runtime_configuration() {
 	chmod 600 "${ROOT}/.env"
 }
 
+validate_runtime_configuration() {
+	local helper="$1"
+	local -a args=(--env-file "${ROOT}/.env" --direct-host "${PUBLIC_HOST}" --public-url "${PUBLIC_URL}" --admin-public-url "${ADMIN_PUBLIC_URL}" --validate-only)
+	[[ -f "${helper}" ]] || die "missing runtime configuration helper: ${helper}"
+	if [[ -n "${RUNTIME_ENV_FILE}" ]]; then
+		args+=(--runtime-env-file "${RUNTIME_ENV_FILE}")
+	fi
+	step "Validating staged runtime configuration before pausing services ..."
+	python3 "${helper}" "${args[@]}"
+}
+
 preflight_package_layout() {
 	local require_blue_green=${1:-1}
 	local delivery_mode
@@ -8227,6 +8238,7 @@ cmd_upgrade() {
 	step "Preloading verified target images before the maintenance window ..."
 	load_images_from_manifest "$([[ "${upgrade_sourcelens}" -eq 0 ]] && echo 1 || echo 0)" "${src_root}"
 	record_upgrade_transaction_phase images_loaded
+	validate_runtime_configuration "${src_root}/deploy/installer/apply-runtime-config.py"
 	if online_console_enabled; then
 		online_console_line "  [ OK ] Upgrade package and prepared images are ready"
 	fi

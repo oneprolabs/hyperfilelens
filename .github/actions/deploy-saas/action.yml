@@ -99,6 +99,8 @@ runs:
           lines.append("SENTRY_TRACES_SAMPLE_RATE=0")
           for name in names:
               value = os.environ.get(name, "")
+              if name == "HFL_STRIPE_HOST_CONFIG" and not value.strip():
+                  continue
               if name.startswith("HFL_STRIPE_") and ("\n" in value or "\r" in value or "\0" in value):
                   sys.exit(f"Invalid Stripe runtime setting: {name}")
               if "\n" in value or "\r" in value or "\0" in value:
