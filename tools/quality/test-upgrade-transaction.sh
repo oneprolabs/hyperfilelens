@@ -208,6 +208,16 @@ complete_shortcut_line="$(grep -n -F 'is already complete' \
 
 	printf 'HFL_PERSONAL_BILLING_ORDER_ONLY=1\n' >"${ROOT}/.env"
 	billing_api_configured
+	printf 'HFL_DEPLOY_TARGET=prod\n' >"${ROOT}/.env"
+	printf 'HFL_PERSONAL_BILLING_ENABLED=1\nHFL_PERSONAL_BILLING_NEW_PURCHASES=0\n' \
+		>"${state_dir}/stripe-live.env"
+	billing_api_configured "${state_dir}/stripe-live.env"
+	printf 'HFL_PERSONAL_BILLING_ENABLED=0\nHFL_PERSONAL_BILLING_NEW_PURCHASES=1\n' \
+		>"${state_dir}/stripe-live.env"
+	if billing_api_configured "${state_dir}/stripe-live.env"; then
+		printf 'ERROR: disabled host billing was treated as active\n' >&2
+		exit 1
+	fi
 	printf 'HFL_PERSONAL_BILLING_ENABLED=0\n' >"${ROOT}/.env"
 	installed_billing_flag=1
 	record_previous_billing_api_mode blue
