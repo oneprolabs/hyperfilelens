@@ -6,6 +6,7 @@ from apps.source.api.views.source_tag import SourceTagListView, SourceTagDetailV
 from apps.source.api.views.backup_selectable import (
     BackupSelectableBulkDeleteView,
     BackupSelectableDeletePreflightView,
+    BackupSelectableDeleteReceiptView,
     BackupSelectableDirectoryView,
     BackupSelectableDirectoryCreateView,
     BackupSelectableListView,
@@ -45,6 +46,11 @@ urlpatterns = [
         "backup-selectable/bulk-delete/",
         BackupSelectableBulkDeleteView.as_view(),
         name="source-backup-selectable-bulk-delete",
+    ),
+    path(
+        "backup-selectable/bulk-delete/receipt/",
+        BackupSelectableDeleteReceiptView.as_view(),
+        name="source-backup-selectable-delete-receipt",
     ),
     path(
         "backup-selectable/revert-preflight/",

@@ -154,6 +154,7 @@ def create_task(
     group_uuid: UUID | str | None = None,
     idempotency_key: str | None = None,
     notify_on_commit: bool = False,
+    notify: bool = True,
 ) -> Task:
     if task_type not in {value for value, _label in Task.Type.choices}:
         raise ValidationError({"task_type": "Unsupported task type."})
@@ -295,9 +296,9 @@ def create_task(
             progress=float(current.progress),
         )
 
-    if notify_on_commit:
+    if notify and notify_on_commit:
         transaction.on_commit(notify_task_created_after_commit)
-    else:
+    elif notify:
         task_updated.send(
             sender=Task,
             task_uuid=str(task.task_uuid),

@@ -3457,6 +3457,73 @@ class BackupSourceBulkDeleteTests(TestCase):
         self.assertEqual(replay.data["task_uuid"], str(task.task_uuid))
 
     @override_settings(SOURCE_UNREGISTER_EAGER=False)
+    def test_receipt_recovers_original_task_after_source_is_deleted(self):
+        self._make_agent_uninstall_ready()
+        source_id = f"agent:{self.agent.id}"
+        key = "source-unregister:lost-response"
+        submit_url = "/api/v1/source/backup-selectable/bulk-delete/"
+        receipt_url = f"{submit_url}receipt/"
+        with self.captureOnCommitCallbacks(execute=False):
+            submitted = self.client.post(
+                submit_url,
+                {"ids": [source_id], "confirmation": "DEREGISTER"},
+                format="json",
+                HTTP_IDEMPOTENCY_KEY=key,
+                **self._headers(),
+            )
+        self.assertEqual(submitted.status_code, status.HTTP_202_ACCEPTED, submitted.data)
+        task_uuid = submitted.data["task_uuid"]
+        complete_task(
+            task_uuid=task_uuid,
+            organization_id=self.org.id,
+            result_payload={"result": "success", "deleted": [source_id]},
+        )
+        Node.objects.filter(pk=self.agent.id).update(is_deleted=True)
+
+        payload = {"ids": [source_id], "idempotency_key": key}
+        with patch(
+            "apps.source.api.views.backup_selectable.queue_delete_backup_sources"
+        ) as queue:
+            response = self.client.post(receipt_url, payload, format="json", **self._headers())
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+            self.assertEqual(response.data, {"tasks": [{
+                "source_id": source_id, "task_uuid": task_uuid, "status": Task.Status.SUCCESS,
+            }]})
+            queue.assert_not_called()
+        self.assertEqual(Task.objects.filter(task_type=Task.Type.SOURCE_UNREGISTER).count(), 1)
+
+        wrong_pairs = [
+            {**payload, "idempotency_key": "source-unregister:different-key"},
+            {**payload, "ids": [f"nas:{self.agent.id}"]},
+        ]
+        for wrong in wrong_pairs:
+            response = self.client.post(receipt_url, wrong, format="json", **self._headers())
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+            self.assertEqual(response.data, {"tasks": []})
+
+        with patch(
+            "apps.source.api.views.backup_selectable.filter_task_queryset",
+            side_effect=lambda _request, queryset: queryset.none(),
+        ):
+            response = self.client.post(receipt_url, payload, format="json", **self._headers())
+            self.assertEqual(response.data, {"tasks": []})
+
+        other_org = Organization.objects.create(key="receipt-other-org", name="Other Org")
+        Membership.objects.create(user=self.user, organization=other_org, role=Membership.Role.ADMIN)
+        response = self.client.post(
+            receipt_url, payload, format="json", HTTP_X_ORG_KEY=other_org.key,
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(response.data, {"tasks": []})
+
+        other_user = get_user_model().objects.create_user(username="receipt-other-user")
+        Membership.objects.create(user=other_user, organization=self.org, role=Membership.Role.ADMIN)
+        self.client.force_authenticate(user=other_user)
+        response = self.client.post(receipt_url, payload, format="json", **self._headers())
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.assertEqual(response.data, {"tasks": []})
+
+    @override_settings(SOURCE_UNREGISTER_EAGER=False)
     def test_partial_cleanup_result_survives_idempotent_replay(self):
         self._make_agent_uninstall_ready()
         agent_key = f"agent:{self.agent.id}"

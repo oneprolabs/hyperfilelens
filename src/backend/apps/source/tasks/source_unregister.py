@@ -205,7 +205,11 @@ def execute_source_unregister_task(self, *, task_id: int) -> dict:
             "idempotent": True,
         }
     if not lease.acquired:
-        if task.status in {"waiting", "blocked"}:
+        from apps.source.models import SourceUnregisterDispatch
+
+        if task.status in {"waiting", "blocked"} or (
+            task.status == "pending" and SourceUnregisterDispatch.objects.filter(task=task).exists()
+        ):
             return {
                 "status": str(task.status),
                 "task_id": int(task.id),
@@ -252,6 +256,16 @@ def execute_source_unregister_task(self, *, task_id: int) -> dict:
         }
     finally:
         _release_source_unregister_lease(lease=lease)
+
+
+@shared_task(
+    name="apps.source.tasks.source_unregister.dispatch_due_source_unregisters_task",
+    ignore_result=True,
+)
+def dispatch_due_source_unregisters_task(*, limit: int = 20) -> dict[str, int]:
+    from apps.source.services.internal.source_unregister_dispatch import dispatch_due_source_unregisters
+
+    return dispatch_due_source_unregisters(limit=int(limit))
 
 
 @shared_task(

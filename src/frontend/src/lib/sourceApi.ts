@@ -672,6 +672,27 @@ export async function bulkDeleteBackupSources(
   )
 }
 
+export type SourceUnregisterReceiptTask = {
+  source_id: string
+  task_uuid: string
+  status?: string
+}
+
+export async function lookupSourceUnregisterReceipt(
+  idempotencyKey: string,
+  ids: readonly string[],
+  signal?: AbortSignal,
+) {
+  return unwrapApiPayload<{ tasks: SourceUnregisterReceiptTask[] }>(
+    await api<unknown>(`${backupSelectableBase}/bulk-delete/receipt/`, {
+      method: 'POST',
+      body: JSON.stringify({ idempotency_key: idempotencyKey, ids }),
+      headers: orgHeaders(),
+      signal,
+    }),
+  )
+}
+
 export async function deleteSourceResource(id: number, force = false): Promise<SourceDeleteResult> {
   const selectableId = `nas:${id}`
   const result = await bulkDeleteBackupSources(

@@ -1,3 +1,5 @@
+import re
+
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -5,7 +7,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.iam.org_context import require_org
-from apps.iam.resource_access import filter_resource_queryset, visible_resource_refs
+from apps.iam.resource_access import (
+    filter_resource_queryset,
+    filter_task_queryset,
+    visible_resource_refs,
+)
 from apps.iam.permissions_org import IsOrgAuthorizedMember, IsOrgOperator, IsOrgStaffReader
 from common.extension_spi import get_authz_provider
 from apps.node.models import Node
@@ -44,6 +50,8 @@ from apps.source.services.internal.source_pipeline import (
     set_pipeline_steps,
 )
 from apps.source.services.internal.selectable_ids import parse_selectable_id
+from apps.source.services.internal.source_unregister_submission import SourceUnregisterSubmissionTiming
+from apps.task.models import Task
 from apps.source.services.internal.step3_configurations import configuration_source_ids, visible_configurations
 from apps.source.models import SourceTag, SourceTagAssignment
 
@@ -636,8 +644,16 @@ class BackupSelectableBulkDeleteView(ScopedSelectableView):
                 {"detail": "ids must be a list of agent:/nas: keys."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        _assert_selectable_access(request, ids, action="resource.delete")
-        assert_source_cleanup(request, ids, source_action="resource.delete")
+        timing = SourceUnregisterSubmissionTiming()
+        try:
+            return self._submit(request, org, ids, timing)
+        finally:
+            timing.log_if_slow(source_count=len(ids))
+
+    def _submit(self, request, org, ids, timing):
+        with timing.measure("authorization"):
+            _assert_selectable_access(request, ids, action="resource.delete")
+            assert_source_cleanup(request, ids, source_action="resource.delete")
         force = _query_bool(request.data.get("force"))
         confirmation_keyword = "FORCE DEREGISTER" if force else "DEREGISTER"
         if request.data.get("confirmation") != confirmation_keyword:
@@ -655,6 +671,7 @@ class BackupSelectableBulkDeleteView(ScopedSelectableView):
                 ids=ids,
                 force=force,
                 user=request.user,
+                timing=timing,
                 idempotency_key=str(
                     request.headers.get("Idempotency-Key")
                     or request.data.get("idempotency_key")
@@ -671,6 +688,41 @@ class BackupSelectableBulkDeleteView(ScopedSelectableView):
                 status=status.HTTP_422_UNPROCESSABLE_ENTITY,
             )
         return Response(result, status=status.HTTP_202_ACCEPTED)
+
+
+class BackupSelectableDeleteReceiptView(ScopedSelectableView):
+    """Read the caller's receipts without authorizing a new resource mutation."""
+
+    permission_classes = [IsAuthenticated, IsOrgOperator]
+
+    def post(self, request):
+        org = require_org(request)
+        key = request.data.get("idempotency_key")
+        raw_ids = request.data.get("ids")
+        ids = _parse_id_list(raw_ids) if isinstance(raw_ids, list) and len(raw_ids) <= 500 else None
+        if not isinstance(key, str) or not re.fullmatch(r"source-unregister:[a-z0-9-]{1,64}", key):
+            raise ValidationError({"idempotency_key": "Invalid deregistration request identifier."})
+        if not ids or any(
+            not re.fullmatch(r"(?:agent|nas):[0-9]{1,19}", source_id) for source_id in ids
+        ):
+            raise ValidationError({"ids": "Provide up to 500 valid backup source identifiers."})
+
+        by_key = {f"{key}:{source_id}": source_id for source_id in ids}
+        tasks = filter_task_queryset(
+            request,
+            Task.objects.filter(
+                organization_id=org.id,
+                task_type=Task.Type.SOURCE_UNREGISTER,
+                idempotency_key__in=by_key,
+                request_payload__user_id=request.user.pk,
+            ),
+        ).values_list("idempotency_key", "task_uuid", "status")
+        return Response({
+            "tasks": [
+                {"source_id": by_key[task_key], "task_uuid": str(task_uuid), "status": task_status}
+                for task_key, task_uuid, task_status in tasks
+            ],
+        })
 
 
 class BackupSelectableRevertPreflightView(ScopedSelectableView):

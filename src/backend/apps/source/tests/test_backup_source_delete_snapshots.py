@@ -33,7 +33,7 @@ from apps.protection.services.snapshot_delete import (
     reconcile_snapshot_delete_tasks,
     run_snapshot_delete_task,
 )
-from apps.source.models import BackupSourceRepositoryPurgePending, SourceResource
+from apps.source.models import BackupSourceRepositoryPurgePending, SourceResource, SourceUnregisterDispatch
 from apps.source.services.internal.backup_source_delete import (
     BackupSourceDeleteFailed,
     _create_source_unregister_task,
@@ -1005,17 +1005,41 @@ class BackupSourceDeleteSnapshotTaskTests(TestCase):
             consumer_id="restore-record",
         )
         with patch(
-            "apps.source.tasks.source_unregister.execute_source_unregister_task.delay"
+            "apps.source.services.internal.source_unregister_dispatch._publish_initial_unregister"
         ) as dispatch:
-            result = queue_delete_backup_sources(
-                org=self.org, ids=[f"nas:{self.resource.id}"], force=True,
-                user=self.user,
-            )
+            with self.assertRaises(BackupSourceDeleteFailed) as raised:
+                queue_delete_backup_sources(
+                    org=self.org, ids=[f"nas:{self.resource.id}"], force=True,
+                    user=self.user,
+                )
         dispatch.assert_not_called()
+        self.assertEqual(raised.exception.reasons[0].code, "snapshot_in_use")
+        self.assertFalse(Task.objects.filter(task_type=Task.Type.SOURCE_UNREGISTER).exists())
+        self.assertFalse(SourceUnregisterDispatch.objects.exists())
+
+
+    def test_queued_unregister_rechecks_a_new_snapshot_lease_before_starting_cleanup(self):
+        from apps.source.tasks.source_unregister import execute_source_unregister_task
+
+        result = queue_delete_backup_sources(
+            org=self.org, ids=[f"nas:{self.resource.id}"], force=True, user=self.user,
+        )
         task = Task.objects.get(pk=result["task_id"])
-        self.assertEqual(task.error_code, "SOURCE_UNREGISTER_PREFLIGHT_FAILED")
-        self.assertEqual(task.current_step, "prepare_source_unregister")
+        self.assertEqual(task.status, Task.Status.PENDING)
+        lease = SnapshotUsageLease.objects.create(
+            organization_id=self.org.id,
+            snapshot_id=self.snapshot.id,
+            consumer_type=SnapshotUsageLease.ConsumerType.RESTORE,
+            consumer_id="late-restore",
+        )
+        with patch("apps.source.services.internal.backup_source_delete._execute_source_unregister_work") as cleanup:
+            execute_source_unregister_task.run(task_id=task.id)
+        cleanup.assert_not_called()
+        task.refresh_from_db()
+        self.assertEqual(task.status, Task.Status.FAILED)
         self.assertEqual(task.result_payload["reasons"][0]["code"], "snapshot_in_use")
+        self.assertTrue(SnapshotUsageLease.objects.filter(pk=lease.pk).exists())
+        self.assertFalse(SourceUnregisterDispatch.objects.filter(task_id=task.id).exists())
 
     def test_execution_still_blocks_lease_acquired_after_admission(self):
         parent = self._create_unregister_parent()

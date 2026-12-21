@@ -9,6 +9,7 @@ import {
 } from '../lib/backupSourceUnregisterDialog'
 import type { ErrorDetailsPayload } from '../lib/errors/details'
 import { toApiError } from '../lib/errors/normalizer'
+import { hasUnresolvedUnregister, submitWithUnregisterReceipt } from '../lib/sourceUnregisterReceipts'
 import {
   bulkDeleteBackupSources,
   parseBackupSourceDeleteError,
@@ -61,7 +62,6 @@ const loading = ref(false)
 const submitErrorReasons = ref<BackupSourceDeleteReason[]>([])
 const lastFailureDetails = ref<ErrorDetailsPayload | null>(null)
 const confirmText = ref('')
-const idempotencyKey = ref('')
 const frozenSourceIds = ref<string[]>([])
 const frozenSources = ref<BackupSourceUnregisterDisplayRow[]>([])
 const confirmationKeyword = computed(() => force.value
@@ -113,7 +113,10 @@ const previousFailureSummary = computed(() =>
   unregisterFailureBannerText(activePreviousFailure.value),
 )
 
+const unresolvedSubmission = computed(() => hasUnresolvedUnregister(dialogSourceIds.value))
+
 const deleteDisabled = computed(() => {
+  if (unresolvedSubmission.value) return true
   if (loading.value || preflightLoading.value) return true
   if (preflightError.value || !preflight.value) return true
   if (preflight.value?.delete_disabled) return true
@@ -126,7 +129,6 @@ function resetDialogState() {
   resetPreflight()
   force.value = false
   confirmText.value = ''
-  idempotencyKey.value = ''
   submitErrorReasons.value = []
   lastFailureDetails.value = null
 }
@@ -159,7 +161,6 @@ watch(
 watch(force, () => {
   if (!props.modelValue) return
   confirmText.value = ''
-  idempotencyKey.value = ''
   void loadPreflight()
 })
 
@@ -175,18 +176,13 @@ async function confirmDelete() {
   const confirmation = confirmText.value
   loading.value = true
   try {
-    if (!idempotencyKey.value) {
-      const requestId = typeof globalThis.crypto?.randomUUID === 'function'
-        ? globalThis.crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(36).slice(2)}`
-      idempotencyKey.value = `source-unregister:${requestId}`
-    }
-    const result = await bulkDeleteBackupSources(
-      sourceIds,
-      forceDelete,
-      confirmation,
-      idempotencyKey.value,
+    const result = await submitWithUnregisterReceipt(sourceIds, key =>
+      bulkDeleteBackupSources(sourceIds, forceDelete, confirmation, key),
     )
+    if (!result) {
+      visible.value = false
+      return
+    }
     submitErrorReasons.value = []
     lastFailureDetails.value = null
     visible.value = false
@@ -252,6 +248,13 @@ async function confirmDelete() {
     :close-on-press-escape="!loading"
     @close="close"
   >
+    <p
+      v-if="unresolvedSubmission && !loading"
+      class="mb-3 text-sm"
+      role="status"
+    >
+      {{ t('protection.backupsPage.unregisterReceiptUnresolved') }}
+    </p>
     <BackupSourceUnregisterDialogBody
       v-model:expanded="advancedExpanded"
       v-model:force="force"
