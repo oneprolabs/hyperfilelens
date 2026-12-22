@@ -783,6 +783,7 @@ PY
 	/opt/hyperfilelens/extensions/hyperfilelens-ee "${candidate_archive}"
 tar -xzf "${candidate_archive}" -C "${candidate_extract}"
 assembled_root="${candidate_extract}/hyperfilelens-1.0.0-ee-saas"
+[[ -x "${assembled_root}/apply-runtime-config.py" ]]
 grep -Fx 'HFL_POSTGRES_IMAGE=postgres:17' "${assembled_root}/.env.example" >/dev/null
 grep -Fx 'HFL_REDIS_IMAGE=redis:alpine' "${assembled_root}/.env.example" >/dev/null
 grep -F 'image: oneprolabs/sourcelens-backend:0.63.8' \
