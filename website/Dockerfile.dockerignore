@@ -1,0 +1,9 @@
+**
+!website/
+!website/**
+website/node_modules
+website/.vitepress/cache
+website/.vitepress/dist
+!tools/
+!tools/billing/
+!tools/billing/personal-catalog.json

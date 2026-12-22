@@ -73,7 +73,7 @@ build_args=(
 )
 [[ "${NO_CACHE}" -eq 0 ]] || build_args+=(--no-cache)
 [[ "${PULL}" -eq 0 ]] || build_args+=(--pull)
-build_args+=("${SCRIPT_DIR}")
+build_args+=("${SCRIPT_DIR}/..")
 
 docker "${build_args[@]}"
 container_id="$(docker create --platform "${PLATFORM}" "${IMAGE_TAG}")"
