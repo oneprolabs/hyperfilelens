@@ -7,6 +7,9 @@ import { after, afterEach, before, beforeEach, test } from 'node:test'
 const zhCopy = JSON.parse(await readFile(
   new URL('../zh/.test-fixtures/managed-storage.json', import.meta.url), 'utf8',
 ))
+const { products } = JSON.parse(await readFile(
+  new URL('../../tools/billing/personal-catalog.json', import.meta.url), 'utf8',
+))
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const baseUrl = process.env.WEBSITE_BASE_URL || 'http://127.0.0.1:4174'
 let browser
@@ -45,6 +48,33 @@ async function assertNoOverflow() {
   }))
   assert.ok(dimensions.document <= dimensions.viewport + 1, JSON.stringify(dimensions))
 }
+
+test('homepage monthly and yearly prices match the billing catalog', async () => {
+  const money = new Intl.NumberFormat('en', { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol' })
+  await page.goto(`${baseUrl}/#personal-plans`)
+  const pricing = page.locator('#personal-plans')
+  const monthly = pricing.getByRole('radio', { name: 'Monthly', exact: true })
+  const yearly = pricing.getByRole('radio', { name: /^Yearly/ })
+  assert.equal(await yearly.isChecked(), true)
+
+  for (const cycle of ['yearly', 'monthly']) {
+    await (cycle === 'yearly' ? yearly : monthly).check()
+    for (const plan of ['Plus', 'Pro']) {
+      const key = plan.toLowerCase()
+      const card = pricing.locator('article').filter({ has: page.getByRole('heading', { name: plan, exact: true }) })
+      const monthlyCents = products[`${key}_monthly`].amount
+      const yearlyCents = products[`${key}_yearly`].amount
+      const displayedRate = money.format(cycle === 'yearly' ? yearlyCents / 1200 : monthlyCents / 100)
+      assert.equal((await card.locator('.plan-price').innerText()).trim().split(/\s+/)[0], displayedRate)
+      if (cycle === 'yearly') {
+        assert.equal(await card.locator('.plan-billing p').first().innerText(), `${money.format(yearlyCents / 100)} billed yearly`)
+        assert.equal(await card.locator('.plan-savings').innerText(), `Save ${money.format((monthlyCents * 12 - yearlyCents) / 100)} vs. 12 monthly payments`)
+      } else {
+        assert.equal(await card.locator('.plan-billing').innerText(), 'Billed monthly')
+      }
+    }
+  }
+})
 
 test('desktop docs switch languages repeatedly without corrupting Vue nodes', async () => {
   await page.goto(`${baseUrl}/zh/docs/governance/`)

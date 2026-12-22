@@ -5,9 +5,10 @@ ARG NPM_REGISTRY
 
 WORKDIR /website
 
-COPY package.json package-lock.json ./
+COPY website/package.json website/package-lock.json ./
 RUN if [ -n "${NPM_REGISTRY}" ]; then npm config set registry "${NPM_REGISTRY}"; fi
 RUN npm ci
 
-COPY . ./
+COPY website/ ./
+COPY tools/billing/personal-catalog.json /tools/billing/personal-catalog.json
 RUN npm run build

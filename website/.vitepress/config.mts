@@ -164,9 +164,12 @@ export default defineConfig({
           : new URL('./theme/personalPlanCatalog.ts', import.meta.url)),
       },
     },
-    server: showSubscriptionPreview ? {
-      fs: { allow: [fileURLToPath(new URL('../', import.meta.url)), fileURLToPath(modelDirectory)] },
-    } : undefined,
+    server: {
+      fs: { allow: [
+        fileURLToPath(new URL('../', import.meta.url)),
+        fileURLToPath(showSubscriptionPreview ? modelDirectory : new URL('../../tools/billing/personal-catalog.json', import.meta.url)),
+      ] },
+    },
   },
   lang: 'en-US',
   title: 'HyperFileLens',
