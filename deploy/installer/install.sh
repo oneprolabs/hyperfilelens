@@ -3081,6 +3081,19 @@ validate_runtime_configuration() {
 	python3 "${helper}" "${args[@]}"
 }
 
+runtime_configuration_helper_from_source() {
+	local source_root=$1
+	if [[ -f "${source_root}/apply-runtime-config.py" ]]; then
+		printf '%s' "${source_root}/apply-runtime-config.py"
+		return 0
+	fi
+	if [[ -f "${source_root}/deploy/installer/apply-runtime-config.py" ]]; then
+		printf '%s' "${source_root}/deploy/installer/apply-runtime-config.py"
+		return 0
+	fi
+	return 1
+}
+
 preflight_package_layout() {
 	local require_blue_green=${1:-1}
 	local delivery_mode
@@ -3965,8 +3978,15 @@ PY
 		return 0
 	fi
 	step "Checking Redis RDB integrity and recovery memory requirement ..."
-	if ! output="$(compose_in_root exec -T redis redis-check-rdb /data/dump.rdb 2>&1)"; then
+	local checker_status=0
+	if output="$(compose_in_root exec -T redis redis-check-rdb /data/dump.rdb 2>&1)"; then
+		:
+	else
+		checker_status=$?
 		printf '%s\n' "${output}" >&2
+		if [[ "${checker_status}" -eq 137 ]]; then
+			die "Redis RDB checker was killed by the container memory limit; RDB corruption was not confirmed. Increase HFL_REDIS_MEMORY_LIMIT or run the checker with a separate memory budget after confirming host capacity; current services were not stopped"
+		fi
 		die "Redis RDB integrity check failed before the maintenance window"
 	fi
 	creation_bytes="$(printf '%s\n' "${output}" | python3 -c '
@@ -4273,7 +4293,10 @@ apply_upgrade_files() {
 	cp "${from_root}/MANIFEST.json" "${ROOT}/MANIFEST.json"
 	[[ -f "${from_root}/.env.example" ]] && cp "${from_root}/.env.example" "${ROOT}/.env.example"
 	[[ -f "${from_root}/sync-env.py" ]] && cp "${from_root}/sync-env.py" "${ROOT}/sync-env.py" && chmod +x "${ROOT}/sync-env.py"
-	[[ -f "${from_root}/apply-runtime-config.py" ]] && cp "${from_root}/apply-runtime-config.py" "${ROOT}/apply-runtime-config.py" && chmod +x "${ROOT}/apply-runtime-config.py"
+	if runtime_helper="$(runtime_configuration_helper_from_source "${from_root}")"; then
+		cp "${runtime_helper}" "${ROOT}/apply-runtime-config.py"
+		chmod +x "${ROOT}/apply-runtime-config.py"
+	fi
 	[[ -f "${from_root}/configure-sl-queue-monitor.py" ]] && cp "${from_root}/configure-sl-queue-monitor.py" "${ROOT}/configure-sl-queue-monitor.py"
 	[[ -f "${from_root}/LICENSE" ]] && cp "${from_root}/LICENSE" "${ROOT}/LICENSE"
 	[[ -f "${from_root}/install.sh" ]] && cp "${from_root}/install.sh" "${ROOT}/install.sh" && chmod +x "${ROOT}/install.sh"
@@ -8254,7 +8277,9 @@ cmd_upgrade() {
 	step "Preloading verified target images before the maintenance window ..."
 	load_images_from_manifest "$([[ "${upgrade_sourcelens}" -eq 0 ]] && echo 1 || echo 0)" "${src_root}"
 	record_upgrade_transaction_phase images_loaded
-	validate_runtime_configuration "${src_root}/deploy/installer/apply-runtime-config.py"
+	runtime_helper="$(runtime_configuration_helper_from_source "${src_root}")" \
+		|| die "missing runtime configuration helper in release package; expected apply-runtime-config.py at the package root or under deploy/installer"
+	validate_runtime_configuration "${runtime_helper}"
 	if online_console_enabled; then
 		online_console_line "  [ OK ] Upgrade package and prepared images are ready"
 	fi

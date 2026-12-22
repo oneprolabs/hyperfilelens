@@ -214,9 +214,10 @@ class StripeRuntimeConfigTests(unittest.TestCase):
         ).read_text()
         upgrade = installer.split("cmd_upgrade() {", 1)[1]
         self.assertLess(
-            upgrade.index("validate_runtime_configuration \"${src_root}/deploy/installer/apply-runtime-config.py\""),
+            upgrade.index('runtime_helper="$(runtime_configuration_helper_from_source "${src_root}")"'),
             upgrade.index("compose_in_root stop scheduler"),
         )
+        self.assertIn('validate_runtime_configuration "${runtime_helper}"', upgrade)
 
     def test_template_is_created_blank_and_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as temporary:

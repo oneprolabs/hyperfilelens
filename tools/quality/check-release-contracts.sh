@@ -1537,6 +1537,11 @@ grep -F './tools/quality/test-compose-command-compatibility.sh' \
 	"${ROOT}/.github/workflows/release_pipeline.yml" >/dev/null
 grep -F 'cp "${ROOT}/deploy/installer/apply-runtime-config.py" "${pkg_root}/apply-runtime-config.py"' \
 	"${ROOT}/release/ci/assemble-release.sh" >/dev/null
+grep -F 'cp "${ROOT}/deploy/installer/apply-runtime-config.py" "${pkg_root}/apply-runtime-config.py"' \
+	"${ROOT}/release/ci/assemble-saas-candidate.sh" >/dev/null
+grep -F 'runtime_configuration_helper_from_source' "${installer}" >/dev/null
+grep -F 'validate_runtime_configuration "${runtime_helper}"' "${installer}" >/dev/null
+grep -F 'Redis RDB checker was killed by the container memory limit' "${installer}" >/dev/null
 grep -F 'stage_default_tls_bundle "${pkg_root}"' \
 	"${ROOT}/release/ci/assemble-release.sh" >/dev/null
 grep -F 'hyperfilelens-root-ca.crt' "${workflow}" >/dev/null
