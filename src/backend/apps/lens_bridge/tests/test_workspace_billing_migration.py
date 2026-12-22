@@ -18,10 +18,11 @@ class WorkspaceBillingMigrationTests(TransactionTestCase):
         executor.migrate(old_targets)
         historical = executor.loader.project_state(old_targets).apps
         Binding = historical.get_model("lens_bridge", "LensWorkspaceBinding")
-
-        from apps.iam.models import Organization
-        from apps.lens_bridge.models import LensGatewayLink, LensKnowledgeSource, LensSessionLink
-        from apps.node.models import Node
+        Organization = historical.get_model("iam", "Organization")
+        LensGatewayLink = historical.get_model("lens_bridge", "LensGatewayLink")
+        LensKnowledgeSource = historical.get_model("lens_bridge", "LensKnowledgeSource")
+        LensSessionLink = historical.get_model("lens_bridge", "LensSessionLink")
+        Node = historical.get_model("node", "Node")
 
         org = Organization.objects.create(key="billing-migration", name="Migration")
         user = get_user_model().objects.create_user(username="billing-migration")
