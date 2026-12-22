@@ -14,7 +14,9 @@ from django.utils import timezone
 from common.errors import AppError
 from apps.lens_bridge.models import (
     LensGatewayChatSlot,
+    LensGatewayChatUpdateSlot,
     LensGatewayLink,
+    LensKnowledgeSource,
     LensSessionLink,
 )
 
@@ -114,6 +116,71 @@ def _occupied_slots(gateway_link_id: int):
 
 def active_chat_prepare_count(*, gateway_link_id: int) -> int:
     return _occupied_slots(gateway_link_id).count()
+
+
+def active_chat_update_count(gateway_link_id: int) -> int:
+    # Pre-upgrade running updates must be allowed to finish, but still count
+    # against admission even though they never acquired a durable slot.
+    return LensGatewayChatUpdateSlot.objects.filter(gateway_link_id=gateway_link_id).count() + (
+        LensKnowledgeSource.objects.filter(
+            gateway_link_id=gateway_link_id,
+            lifecycle_status__in=(
+                LensKnowledgeSource.LifecycleStatus.READY,
+                LensKnowledgeSource.LifecycleStatus.DELETING,
+            ),
+            chat_update_slot__isnull=True,
+            sync_state_json__chat_data_update__status="running",
+        ).count()
+    )
+
+
+def pending_manual_chat_updates(gateway_link_id: int):
+    return (
+        LensKnowledgeSource.objects.filter(
+            gateway_link_id=gateway_link_id,
+            lifecycle_status=LensKnowledgeSource.LifecycleStatus.READY,
+            sync_state_json__chat_data_update__status="pending",
+        )
+        .filter(
+            Q(sync_state_json__chat_data_update__automatic=False)
+            | Q(sync_state_json__chat_data_update__automatic__isnull=True)
+        )
+        .order_by("updated_at", "pk")
+    )
+
+
+def try_acquire_chat_update_slot(
+    *, gateway: LensGatewayLink, knowledge_source_id: int, generation: int, automatic: bool,
+) -> bool:
+    """Admit under the same Gateway row lock used by Chat preparation."""
+    slot = LensGatewayChatUpdateSlot.objects.filter(gateway_link=gateway).first()
+    if slot is not None:
+        return slot.knowledge_source_id == knowledge_source_id and slot.generation == generation
+    updates = active_chat_update_count(gateway.id)
+    if (
+        updates
+        or active_chat_prepare_count(gateway_link_id=gateway.id) >= gateway.chat_prepare_concurrency
+        or _schedulable_sessions(gateway.id).exists()
+    ):
+        return False
+    first_manual = pending_manual_chat_updates(gateway.id).values_list("pk", flat=True).first()
+    if first_manual is not None and (automatic or first_manual != knowledge_source_id):
+        return False
+    LensGatewayChatUpdateSlot.objects.create(
+        gateway_link=gateway, knowledge_source_id=knowledge_source_id, generation=generation,
+    )
+    return True
+
+
+def release_chat_update_slot(
+    *, knowledge_source_id: int, generation: int,
+) -> None:
+    slots = LensGatewayChatUpdateSlot.objects.filter(
+        knowledge_source_id=knowledge_source_id, generation=generation,
+    )
+    gateway_id = slots.values_list("gateway_link_id", flat=True).first()
+    if gateway_id is not None and slots.delete()[0]:
+        transaction.on_commit(lambda: wake_gateway_queue(gateway_id), robust=True)
 
 
 def chat_queue_positions(*, gateway_link_id: int) -> dict[int, int]:
@@ -237,7 +304,9 @@ def assert_chat_queue_admission(*, gateway_link: LensGatewayLink) -> LensGateway
     )
     _cleanup_releasable_slots(gateway_link_id=locked.id)
     active = active_chat_prepare_count(gateway_link_id=locked.id)
-    free_slots = max(0, int(locked.chat_prepare_concurrency) - active)
+    free_slots = max(
+        0, int(locked.chat_prepare_concurrency) - active - active_chat_update_count(locked.id),
+    )
     pending_without_slot = _admitted_sessions_without_slot(locked.id).count()
     projected_waiting = max(0, pending_without_slot + 1 - free_slots)
     if projected_waiting > int(locked.chat_queue_capacity):
@@ -354,7 +423,7 @@ def try_acquire_chat_prepare_slot(
         .order_by("slot_number")
     )
     concurrency = int(gateway.chat_prepare_concurrency)
-    available = max(0, concurrency - len(active_slots))
+    available = max(0, concurrency - len(active_slots) - active_chat_update_count(gateway.id))
     position = chat_queue_position(session=session)
     if available <= 0:
         return ChatSlotResult(acquired=False, position=position)
@@ -419,7 +488,9 @@ def wake_gateway_queue(gateway_link_id: int) -> None:
     if gateway is None:
         return
     active = active_chat_prepare_count(gateway_link_id=gateway.id)
-    available = max(0, int(gateway.chat_prepare_concurrency) - active)
+    available = max(
+        0, int(gateway.chat_prepare_concurrency) - active - active_chat_update_count(gateway.id),
+    )
     if available <= 0:
         return
     candidates = list(

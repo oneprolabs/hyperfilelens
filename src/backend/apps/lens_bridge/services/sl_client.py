@@ -30,6 +30,7 @@ class LensBridgeError(APIException):
     status_code = 502
     default_detail = "SourceLens request failed."
     default_code = "lens_bridge_error"
+    conflict_payload: dict[str, Any] | None = None
 
 
 class LensBridgeNotConfigured(LensBridgeError):
@@ -42,6 +43,10 @@ class LensBridgeUnavailable(LensBridgeError):
     status_code = 503
     default_detail = "SourceLens is temporarily unavailable."
     default_code = "lens_bridge_unavailable"
+
+
+class LensBridgeRequestNotSent(LensBridgeUnavailable):
+    """No attempt could have executed the mutation (unsent or rejected by auth)."""
 
 
 def _transport_error(exc: requests.RequestException) -> LensBridgeUnavailable:
@@ -410,6 +415,10 @@ def _raise_for_response(response: requests.Response) -> Any:
         body = detail
     exc = LensBridgeError(detail=str(detail))
     exc.status_code = response.status_code if 400 <= response.status_code < 600 else 502
+    if exc.status_code == 409 and isinstance(body, dict):
+        payload = body.get("data") if "code" in body else body
+        if isinstance(payload, dict):
+            exc.conflict_payload = payload
     raise exc
 
 
@@ -423,24 +432,36 @@ def request_json(
     timeout: int = 60,
     hfl_user: AbstractBaseUser | None = None,
     deadline: float | None = None,
+    track_dispatch: bool = False,
 ) -> Any:
     """Authenticated JSON request to SourceLens.
 
     ``deadline`` optionally bounds admin authentication, lock contention and
     retries within the caller's monotonic status-refresh budget. Existing
     callers retain their original timeouts when no deadline is supplied.
+    ``track_dispatch`` lets conversion callers distinguish proven pre-send
+    failures from ambiguous outcomes, without following redirects.
     """
 
     if not path.startswith("/"):
         path = f"/{path}"
-    url = urljoin(_base_url() + "/", path.lstrip("/"))
-    headers = _auth_headers(
-        {"Accept": "application/json", **(extra_headers or {})},
-        hfl_user=hfl_user,
-        **({"deadline": deadline} if deadline is not None else {}),
-    )
+    try:
+        url = urljoin(_base_url() + "/", path.lstrip("/"))
+        headers = _auth_headers(
+            {"Accept": "application/json", **(extra_headers or {})},
+            hfl_user=hfl_user,
+            **({"deadline": deadline} if deadline is not None else {}),
+        )
+        request_timeout = _remaining_timeout(timeout, deadline)
+    except LensBridgeError as exc:
+        if track_dispatch:
+            raise LensBridgeRequestNotSent() from exc
+        raise
     if json_body is not None:
         headers["Content-Type"] = "application/json"
+    # With redirects disabled, a ConnectTimeout cannot be from
+    # a redirected request after the original mutation already ran.
+    send_options = {"allow_redirects": False} if track_dispatch else {}
     try:
         response = requests.request(
             method.upper(),
@@ -448,21 +469,32 @@ def request_json(
             headers=headers,
             params=params,
             json=json_body,
-            timeout=_remaining_timeout(timeout, deadline),
+            timeout=request_timeout,
+            **send_options,
         )
     except requests.RequestException as exc:
+        if track_dispatch and isinstance(exc, requests.ConnectTimeout):
+            raise LensBridgeRequestNotSent() from exc
         raise _transport_error(exc) from exc
     if response.status_code == 401:
         response.close()
-        _invalidate_access_token(
-            hfl_user,
-            **({"deadline": deadline} if deadline is not None else {}),
-        )
-        headers = _auth_headers(
-            {"Accept": "application/json", **(extra_headers or {})},
-            hfl_user=hfl_user,
-            **({"deadline": deadline} if deadline is not None else {}),
-        )
+        try:
+            _invalidate_access_token(
+                hfl_user,
+                **({"deadline": deadline} if deadline is not None else {}),
+            )
+            headers = _auth_headers(
+                {"Accept": "application/json", **(extra_headers or {})},
+                hfl_user=hfl_user,
+                **({"deadline": deadline} if deadline is not None else {}),
+            )
+            request_timeout = _remaining_timeout(timeout, deadline)
+        except LensBridgeError as exc:
+            # The first attempt was rejected by authentication, and there
+            # has been no second request to the mutation endpoint.
+            if track_dispatch:
+                raise LensBridgeRequestNotSent() from exc
+            raise
         if json_body is not None:
             headers["Content-Type"] = "application/json"
         try:
@@ -472,11 +504,16 @@ def request_json(
                 headers=headers,
                 params=params,
                 json=json_body,
-                timeout=_remaining_timeout(timeout, deadline),
+                timeout=request_timeout,
+                **send_options,
             )
         except requests.RequestException as exc:
+            if track_dispatch and isinstance(exc, requests.ConnectTimeout):
+                raise LensBridgeRequestNotSent() from exc
             raise _transport_error(exc) from exc
     try:
+        if track_dispatch and response.status_code == 401:
+            raise LensBridgeRequestNotSent()
         return _raise_for_response(response)
     finally:
         response.close()
@@ -718,28 +755,38 @@ def create_managed_datasource(
     return raw
 
 
+CONVERSION_OPERATION_POLICY_KEY = "_hfl_operation_id"
+
+
 def start_managed_datasource_conversion(
     *,
     datasource_uuid: str,
     conversion: dict[str, Any],
     operation_id: str,
     force: bool = False,
+    track_dispatch: bool = False,
 ) -> dict[str, Any]:
     """Start one explicit managed-workspace conversion task.
 
-    SourceLens v0.21 safely ignores the operation headers. A newer SourceLens
-    contract can persist them as task metadata and make ambiguous POST recovery
-    exact without changing the HFL client again.
+    The pinned SourceLens version copies the conversion JSON into task
+    metadata but does not persist the operation headers. For Chat updates,
+    echo the same correlation marker in that JSON. LensNode uses known policy
+    keys only, including for its cache fingerprint. This is not a replay key.
     """
 
+    wire_conversion = (
+        {**conversion, CONVERSION_OPERATION_POLICY_KEY: operation_id}
+        if track_dispatch else conversion
+    )
     raw = request_json(
         "POST",
         f"/api/lens/admin/datasources/{datasource_uuid}/convert/",
-        json_body={"conversion": conversion, "force": force},
+        json_body={"conversion": wire_conversion, "force": force},
         extra_headers={
             "Idempotency-Key": operation_id,
             "X-HFL-Operation-ID": operation_id,
         },
+        **({"track_dispatch": True} if track_dispatch else {}),
     )
     if not isinstance(raw, dict) or not raw.get("task_id"):
         raise LensBridgeError(
@@ -787,14 +834,52 @@ def get_managed_datasource_conversion_recovery(
 def resume_managed_datasource_conversion(
     datasource_uuid: str,
     task_id: str,
+    *,
+    track_dispatch: bool = False,
 ) -> dict[str, Any]:
     """Ask SourceLens to resume one orphaned managed conversion idempotently."""
 
-    raw = request_json(
-        "POST",
-        f"/api/lens/admin/datasources/{datasource_uuid}/"
-        f"conversion-tasks/{task_id}/resume/",
-    )
+    try:
+        raw = request_json(
+            "POST",
+            f"/api/lens/admin/datasources/{datasource_uuid}/"
+            f"conversion-tasks/{task_id}/resume/",
+            **({"track_dispatch": True} if track_dispatch else {}),
+        )
+    except LensBridgeError as exc:
+        payload = exc.conflict_payload or {}
+        if not (
+            track_dispatch
+            and exc.status_code == 409
+            and (
+                (
+                    payload.get("reason") == "EXECUTOR_AND_CHECKPOINT_UNAVAILABLE"
+                    and payload.get("restart_required") is True
+                    and payload.get("resumed") is False
+                    and payload.get("task_id")
+                    == payload.get("original_task_id")
+                    == task_id
+                )
+                or payload.get("detail") == "DATASOURCE_DISABLED"
+            )
+        ):
+            raise
+        # The pinned Resume endpoint returns its normal typed result with
+        # HTTP 409 when it did not dispatch. Keep only the two explicit
+        # contracts here; other conflicts remain errors.
+        raw = (
+            payload
+            if payload.get("reason") == "EXECUTOR_AND_CHECKPOINT_UNAVAILABLE"
+            else {
+                "task_id": task_id,
+                "original_task_id": task_id,
+                "status": "FAILURE",
+                "resumable": False,
+                "resumed": False,
+                "restart_required": False,
+                "reason": "DATASOURCE_DISABLED",
+            }
+        )
     if not isinstance(raw, dict) or not raw.get("task_id"):
         raise LensBridgeError(
             "SourceLens conversion resume returned no task id."
@@ -818,13 +903,17 @@ def get_task_by_id(task_id: str) -> dict[str, Any] | None:
     return raw if isinstance(raw, dict) else None
 
 
-def cancel_managed_datasource_conversion(datasource_uuid: str) -> bool:
-    """Cancel active conversion and report whether SourceLens found one."""
+def cancel_managed_datasource_conversion(
+    datasource_uuid: str, *, task_id: str | None = None, deadline: float | None = None,
+) -> bool:
+    """Request a stop for an exact conversion, or the active one for legacy callers."""
 
     try:
         request_json(
             "POST",
             f"/api/lens/admin/datasources/{datasource_uuid}/cancel-conversion/",
+            **({"json_body": {"task_id": task_id}} if task_id is not None else {}),
+            **({"deadline": deadline} if deadline is not None else {}),
         )
     except LensBridgeError as exc:
         if exc.status_code == 404:

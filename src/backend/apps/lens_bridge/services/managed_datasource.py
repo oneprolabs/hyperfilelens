@@ -411,7 +411,12 @@ def _task_conversion_policy(task: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(metadata, dict):
         return None
     conversion = metadata.get("conversion")
-    return conversion if isinstance(conversion, dict) else None
+    if not isinstance(conversion, dict):
+        return None
+    return {
+        key: value for key, value in conversion.items()
+        if key != sl_client.CONVERSION_OPERATION_POLICY_KEY
+    }
 
 
 def _task_operation_id(task: dict[str, Any]) -> str:
@@ -420,12 +425,20 @@ def _task_operation_id(task: dict[str, Any]) -> str:
     metadata = task.get("metadata")
     if not isinstance(metadata, dict):
         return ""
-    return str(
+    header_id = str(
         metadata.get("hfl_operation_id")
         or metadata.get("operation_id")
         or metadata.get("idempotency_key")
         or ""
     ).strip()
+    conversion = metadata.get("conversion")
+    policy_id = (
+        str(conversion.get(sl_client.CONVERSION_OPERATION_POLICY_KEY) or "").strip()
+        if isinstance(conversion, dict) else ""
+    )
+    if header_id and policy_id and header_id != policy_id:
+        return ""
+    return policy_id or header_id
 
 
 def _recover_started_conversion(
@@ -445,7 +458,7 @@ def _recover_started_conversion(
         if requested_at
         else None
     )
-    matches: list[dict[str, Any]] = []
+    matches: dict[str, dict[str, Any]] = {}
     rows = sl_client.list_managed_datasource_conversion_tasks(datasource_uuid)
     for row in rows:
         task = row
@@ -454,12 +467,23 @@ def _recover_started_conversion(
             continue
         if not isinstance(row.get("metadata"), dict):
             task = sl_client.get_task_by_id(task_id) or row
-        created_at = _parse_timestamp(task.get("created_at") or row.get("created_at"))
-        if earliest and (created_at is None or created_at < earliest):
+        if str(task.get("task_id") or "").strip() != task_id:
             continue
-        remote_operation_id = _task_operation_id(task)
+        metadata = _task_metadata(task)
+        remote_datasource = str(metadata.get("datasource_uuid") or "")
+        if remote_datasource and remote_datasource != datasource_uuid:
+            continue
         if operation_id:
-            if remote_operation_id != operation_id:
+            if metadata.get("resume_of") or _task_operation_id(task) != operation_id:
+                continue
+            # Checkpoint children copy the conversion JSON, including its
+            # marker. The marker identifies the initial Start, not a Resume.
+            wire_policy = metadata.get("conversion")
+            if (
+                isinstance(wire_policy, dict)
+                and sl_client.CONVERSION_OPERATION_POLICY_KEY in wire_policy
+                and remote_datasource != datasource_uuid
+            ):
                 continue
             policy = _task_conversion_policy(task)
             if (
@@ -467,22 +491,106 @@ def _recover_started_conversion(
                 and conversion_policy_fingerprint(policy) != fingerprint
             ):
                 continue
-            matches.append(task)
+            matches[task_id] = task
+            continue
+        created_at = _parse_timestamp(task.get("created_at") or row.get("created_at"))
+        if earliest and (created_at is None or created_at < earliest):
             continue
         policy = _task_conversion_policy(task)
         if policy is None:
             continue
         if conversion_policy_fingerprint(policy) == fingerprint:
-            matches.append(task)
+            matches[task_id] = task
+    if operation_id:
+        # Two different tasks with the same Start marker are ambiguous. Never
+        # pick the newest and assume that the other executor cannot write.
+        return next(iter(matches.values())) if len(matches) == 1 else None
     if not matches:
         return None
-    matches.sort(
+    return max(
+        matches.values(),
         key=lambda row: _parse_timestamp(row.get("created_at")) or datetime.min.replace(
             tzinfo=timezone.get_current_timezone()
         ),
-        reverse=True,
     )
-    return matches[0]
+
+
+def _task_metadata(task: dict[str, Any]) -> dict[str, Any]:
+    metadata = task.get("metadata")
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _recover_pending_resume(
+    *, ks: LensKnowledgeSource, sync_state: dict[str, Any], state: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Resolve an ambiguous Resume with the pinned SourceLens task lineage."""
+    pending = state.get("resume_pending") or {}
+    parent_id = str(state.get("task_id") or "")
+    datasource_id = str(ks.sl_datasource_uuid or "")
+    if not parent_id or not datasource_id or pending.get("task_id") != parent_id:
+        return None
+    parent = sl_client.get_task_by_id(parent_id)
+    if not parent or str(parent.get("task_id") or "") != parent_id:
+        return None
+    metadata = _task_metadata(parent)
+    if str(metadata.get("datasource_uuid") or "") != datasource_id:
+        return None
+    child_id = str(metadata.get("resumed_by") or "")
+    resumed_at = str(metadata.get("resumed_at") or "")
+    if child_id == pending.get("previous_child") or not child_id:
+        # The idempotent Resume reply may identify a child that was already
+        # linked before this request. Its own task metadata still has to match.
+        child_id = str(pending.get("reported_child") or "")
+    if child_id and child_id != parent_id:
+        child = sl_client.get_task_by_id(child_id)
+        if not child or str(child.get("task_id") or "") != child_id:
+            return None
+        child_metadata = _task_metadata(child)
+        if (
+            str(child_metadata.get("datasource_uuid") or "") != datasource_id
+            or str(child_metadata.get("resume_of") or "") != parent_id
+        ):
+            return None
+        task, source = child, "checkpoint"
+        if child_id != pending.get("previous_child") and not (
+            child_id == pending.get("reported_child")
+            and pending.get("reported_existing_child")
+        ):
+            state["resume_attempts"] = int(state.get("resume_attempts") or 0) + 1
+        state.pop("update_rebound_task_id", None)
+    elif (
+        resumed_at
+        and resumed_at != pending.get("previous_resumed_at")
+        and metadata.get("resume_source") == "lensnode_executor"
+    ):
+        task, source = parent, "lensnode_executor"
+        state["update_rebound_task_id"] = parent_id
+        attempts = int(state.get("rebind_attempts") or 0) + 1
+        state["rebind_attempts"] = attempts
+        backoff = CONVERSION_REBIND_BASE_SECONDS * (2 ** min(attempts, 5))
+        state["rebind_next_retry_at"] = (
+            timezone.now() + timedelta(seconds=min(300, backoff))
+        ).isoformat()
+    else:
+        return None
+    state.pop("resume_pending")
+    state.pop("chat_update_stop_evidence", None)
+    state.pop("manual_stop_confirmation", None)
+    state.pop("error", None)
+    state.pop("finished_at", None)
+    _clear_missing_conversion(state)
+    _clear_transient_state(state)
+    state.update(
+        task_id=str(task["task_id"]),
+        task_execution_id=task.get("id"),
+        status=str(task.get("status") or "PENDING"),
+        original_task_id=str(state.get("original_task_id") or parent_id),
+        resume_source=source,
+        resumed_at=resumed_at,
+        resume_started_at=resumed_at,
+    )
+    _persist_conversion_state(ks=ks, sync_state=sync_state, state=state)
+    return task
 
 
 def _final_callback_acknowledged(task: dict[str, Any]) -> bool:
@@ -508,6 +616,24 @@ class ConversionStopAssessment:
     reason: str = ""
 
 
+def _resume_blocker_stopped(ks: LensKnowledgeSource, task_id: str) -> bool:
+    """Check a competing conversion for stop evidence, not for an update result."""
+    if not ks.sl_datasource_uuid:
+        return False
+    task = sl_client.get_task_by_id(task_id)
+    if not task:
+        return False
+    metadata = _task_metadata(task)
+    if str(metadata.get("datasource_uuid") or "") != str(ks.sl_datasource_uuid):
+        return False
+    if task.get("status") != "SUCCESS" and "stop_confirmation_state" not in metadata:
+        return False
+    state = {}
+    if metadata.get("resume_source") == "lensnode_executor":
+        state["update_rebound_task_id"] = task_id
+    return _assess_known_conversion_stop(ks, state, task_id, task).confirmed
+
+
 def assess_conversion_stop(
     ks: LensKnowledgeSource,
     *,
@@ -522,6 +648,19 @@ def assess_conversion_stop(
     conversion_state = (ks.sync_state_json or {}).get("conversion")
     if not isinstance(conversion_state, dict):
         return ConversionStopAssessment(True, reason="no_conversion")
+    blocker_id = str(conversion_state.get("resume_busy_task_id") or "")
+    if blocker_id and not _resume_blocker_stopped(ks, blocker_id):
+        # Do not pass a competing writer's ID to the update's exact-stop path.
+        return ConversionStopAssessment(False, reason="resume_datasource_busy")
+    if conversion_state.get("resume_pending"):
+        conversion_state = dict(conversion_state)
+        task_response = _recover_pending_resume(
+            ks=ks, sync_state=dict(ks.sync_state_json or {}), state=conversion_state,
+        )
+        if task_response is None:
+            return ConversionStopAssessment(
+                False, task_id=str(conversion_state.get("task_id") or ""), reason="unresolved_resume",
+            )
     task_id = str(conversion_state.get("task_id") or "").strip()
     if not task_id:
         if str(conversion_state.get("status") or "").upper() != "STARTING":
@@ -548,6 +687,14 @@ def assess_conversion_stop(
     else:
         task = task_response
     task = task or sl_client.get_task_by_id(task_id)
+    return _assess_known_conversion_stop(ks, conversion_state, task_id, task)
+
+
+def _assess_known_conversion_stop(
+    ks: LensKnowledgeSource, conversion_state: dict[str, Any],
+    task_id: str, task: dict[str, Any] | None,
+) -> ConversionStopAssessment:
+    """Apply stop-proof checks to the identified task."""
     if task is None:
         return ConversionStopAssessment(
             False,
@@ -595,6 +742,29 @@ def assess_conversion_stop(
     )
     completion_source = str(metadata.get("completion_source") or "").strip()
     stop_source = str(metadata.get("stop_confirmation_source") or "").strip()
+    rebound = conversion_state.get("update_rebound_task_id") == task_id
+    if rebound or "stop_confirmation_state" in metadata:
+        # The pinned SourceLens runtime exposes the same durable proof here
+        # as in stop-status. A newer negative verdict must not fall through
+        # to a legacy summary or callback left by a prior execution.
+        stopped_at = _parse_timestamp(metadata.get("stop_confirmed_at"))
+        rebound_at = _parse_timestamp(metadata.get("resumed_at")) if rebound else None
+        remote_datasource = str(metadata.get("datasource_uuid") or "")
+        confirmed = bool(
+            stopped_at
+            and metadata.get("stop_confirmation_state") == "confirmed"
+            and str(metadata.get("stop_confirmation_task_id") or "") == task_id
+            and stop_source in {"lensnode_callback", "lensnode_absent_fenced", "queued_before_dispatch"}
+            and (not remote_datasource or remote_datasource == str(ks.sl_datasource_uuid or ""))
+            and (not rebound or (rebound_at and stopped_at > rebound_at))
+        )
+        return ConversionStopAssessment(
+            confirmed,
+            task_id=task_id,
+            remote_status=status,
+            stop_confirmation_source=stop_source if confirmed else "",
+            reason="structured_stop_confirmed" if confirmed else "structured_stop_unconfirmed",
+        )
     if stop_source == "queued_before_dispatch":
         return ConversionStopAssessment(
             True,
@@ -625,6 +795,9 @@ def assess_conversion_stop(
     if not (
         metadata.get("timeout_cancelled_at")
         or metadata.get("manual_revoked_at")
+        or metadata.get("recovery_reason")
+        or completion_source
+        or stop_source
     ):
         # Older SourceLens versions exposed the completed conversion summary
         # before adding explicit callback provenance.
@@ -662,8 +835,9 @@ def convert_documents(
     conversion: dict[str, Any],
     force: bool = False,
     progress: Callable[[str], None] | None = None,
+    update_dispatch_guard: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
-    """Start or poll one conversion, yielding while durable work continues."""
+    """Start or poll conversion; Chat updates supply a guard for remote writes."""
 
     if not ks.sl_datasource_uuid:
         raise ManagedDatasourceError("Knowledge source has no SourceLens datasource.")
@@ -676,6 +850,30 @@ def convert_documents(
             "A previous document conversion must finish before applying "
             "the updated conversion policy."
         )
+    blocker_id = str(state.get("resume_busy_task_id") or "")
+    if blocker_id:
+        if not _resume_blocker_stopped(ks, blocker_id):
+            raise ManagedDatasourcePending(
+                "Waiting for another document conversion on this data source to stop.",
+                retry_after_seconds=CONVERSION_IDLE_RETRY_MAX_SECONDS,
+            )
+        state.pop("resume_busy_task_id", None)
+        _persist_conversion_state(ks=ks, sync_state=sync_state, state=state)
+    if state.get("resume_pending"):
+        try:
+            task = _recover_pending_resume(ks=ks, sync_state=sync_state, state=state)
+        except sl_client.LensBridgeUnavailable as exc:
+            retry_after = _record_transient_state(
+                ks=ks, sync_state=sync_state, state=state, operation="recover_conversion_resume",
+            )
+            raise ManagedDatasourcePending(
+                "SourceLens is temporarily unavailable while checking conversion recovery.",
+                retry_after_seconds=retry_after,
+            ) from exc
+        if task is None:
+            detail = _record_missing_conversion(ks=ks, sync_state=sync_state, state=state)
+            raise ManagedDatasourcePending(detail, retry_after_seconds=CONVERSION_IDLE_RETRY_MAX_SECONDS)
+        task_id = str(task["task_id"])
     if (
         not task_id
         and state.get("policy_fingerprint") == fingerprint
@@ -908,12 +1106,24 @@ def convert_documents(
                                 1, int((rebind_due - timezone.now()).total_seconds()),
                             ),
                         )
+                    if update_dispatch_guard is not None:
+                        update_dispatch_guard()
+                        task_metadata = _task_metadata(task)
+                        state["resume_pending"] = {
+                            "task_id": task_id,
+                            "previous_child": str(task_metadata.get("resumed_by") or ""),
+                            "previous_resumed_at": str(task_metadata.get("resumed_at") or ""),
+                        }
+                        _persist_conversion_state(ks=ks, sync_state=sync_state, state=state)
                     try:
                         resumed = sl_client.resume_managed_datasource_conversion(
                             str(ks.sl_datasource_uuid),
                             task_id,
+                            **({"track_dispatch": True} if update_dispatch_guard is not None else {}),
                         )
                     except sl_client.LensBridgeUnavailable as exc:
+                        if isinstance(exc, sl_client.LensBridgeRequestNotSent):
+                            state.pop("resume_pending", None)
                         retry_after = _record_transient_state(
                             ks=ks,
                             sync_state=sync_state,
@@ -926,6 +1136,74 @@ def convert_documents(
                             retry_after_seconds=retry_after,
                         ) from exc
                     next_task_id = str(resumed.get("task_id") or "")
+                    resume_reason = str(resumed.get("reason") or "")
+                    if "resume_pending" in state:
+                        original_id = str(resumed.get("original_task_id") or "")
+                        if original_id != task_id or not next_task_id or (
+                            resumed.get("resumed") is True and resumed.get("restart_required") is True
+                        ):
+                            raise ManagedDatasourcePending(
+                                "Waiting for SourceLens to confirm the conversion resume.",
+                            )
+                        if resumed.get("reason") == "DATASOURCE_DISABLED":
+                            state.pop("resume_pending")
+                            state["status"] = "FAILURE"
+                            state["error"] = "DATASOURCE_DISABLED"
+                            _persist_conversion_state(
+                                ks=ks, sync_state=sync_state, state=state,
+                            )
+                            raise ManagedDatasourceError(
+                                "SourceLens disabled this Chat's document conversion datasource."
+                            )
+                        if (
+                            resume_reason == "CONVERSION_ALREADY_RUNNING"
+                            and resumed.get("resumed") is False
+                        ):
+                            # The pinned endpoint did not dispatch this Resume.
+                            # A different task is a writer to wait for, not our result.
+                            state.pop("resume_pending")
+                            if next_task_id != task_id:
+                                state["resume_busy_task_id"] = next_task_id
+                            _persist_conversion_state(ks=ks, sync_state=sync_state, state=state)
+                            raise ManagedDatasourcePending(
+                                "Waiting for another document conversion on this data source to stop.",
+                                retry_after_seconds=CONVERSION_IDLE_RETRY_MAX_SECONDS,
+                            )
+                        if next_task_id != task_id:
+                            if (
+                                resumed.get("resumed") is True
+                                and resumed.get("resume_source") == "checkpoint"
+                            ):
+                                state["resume_pending"]["reported_child"] = next_task_id
+                                state["resume_pending"]["reported_existing_child"] = (
+                                    resume_reason == "ALREADY_RESUMED"
+                                )
+                                _persist_conversion_state(ks=ks, sync_state=sync_state, state=state)
+                            # Verify the child's by-ID datasource and resume_of
+                            # before polling or using its conversion result.
+                            raise ManagedDatasourcePending(
+                                "Waiting for SourceLens to confirm the conversion resume.",
+                            )
+                        if resumed.get("resumed") is False and resume_reason in {
+                            "CONVERSION_ALREADY_COMPLETED", "CONVERSION_CANCELLED", "LENSNODE_UNAVAILABLE",
+                        }:
+                            state.pop("resume_pending")
+                            _persist_conversion_state(ks=ks, sync_state=sync_state, state=state)
+                            raise ManagedDatasourcePending(
+                                "Waiting for SourceLens conversion status to refresh.",
+                                retry_after_seconds=(
+                                    CONVERSION_IDLE_RETRY_MAX_SECONDS
+                                    if resume_reason == "LENSNODE_UNAVAILABLE" else CONVERSION_RETRY_SECONDS
+                                ),
+                            )
+                        if not (
+                            (resumed.get("resumed") is False and resumed.get("restart_required") is True)
+                            or (resumed.get("resumed") is True and resumed.get("resume_source") == "lensnode_executor")
+                        ):
+                            raise ManagedDatasourcePending(
+                                "Waiting for SourceLens to confirm the conversion resume.",
+                            )
+                        state.pop("resume_pending")
                     if resumed.get("restart_required"):
                         state["status"] = "FAILURE"
                         state["error"] = (
@@ -937,7 +1215,6 @@ def convert_documents(
                             state=state,
                         )
                         raise ManagedDatasourceError(state["error"])
-                    resume_reason = str(resumed.get("reason") or "")
                     task_already_running = resume_reason in {
                         "ALREADY_RESUMED",
                         "CONVERSION_ALREADY_RUNNING",
@@ -950,6 +1227,16 @@ def convert_documents(
                             or task_already_running
                         )
                     ):
+                        if update_dispatch_guard is not None:
+                            state.pop("chat_update_stop_evidence", None)
+                            state.pop("manual_stop_confirmation", None)
+                            if next_task_id != task_id:
+                                state.pop("update_rebound_task_id", None)
+                            elif (
+                                resumed.get("resumed") is True
+                                and resumed.get("resume_source") == "lensnode_executor"
+                            ):
+                                state["update_rebound_task_id"] = task_id
                         resumed_at = timezone.now().isoformat()
                         original_task_id = str(
                             state.get("original_task_id") or task_id
@@ -1053,6 +1340,8 @@ def convert_documents(
             raise ManagedDatasourceError(error)
 
     if task is None:
+        if update_dispatch_guard is not None:
+            update_dispatch_guard()
         requested_at = timezone.now().isoformat()
         operation_id = str(uuid.uuid4())
         state = {
@@ -1075,7 +1364,16 @@ def convert_documents(
                 conversion=conversion,
                 operation_id=operation_id,
                 force=force,
+                **({"track_dispatch": True} if update_dispatch_guard is not None else {}),
             )
+        except sl_client.LensBridgeRequestNotSent as exc:
+            # Only pre-dispatch evidence permits discarding the start intent.
+            # Read timeouts and upstream errors still require remote recovery.
+            sync_state.pop("conversion", None)
+            _save_sync_state(ks, sync_state)
+            raise ManagedDatasourcePending(
+                "SourceLens is temporarily unavailable before conversion could be sent.",
+            ) from exc
         except sl_client.LensBridgeError as exc:
             state["start_error"] = str(exc.detail)[:500]
             if 400 <= exc.status_code < 500:

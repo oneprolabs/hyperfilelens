@@ -248,6 +248,7 @@ def _chat_create_request_identity(
     analysis_type: str | None = None,
     analysis_mode: str | None = None,
     agent_model_ref: str | uuid_lib.UUID | None = None,
+    auto_update_enabled: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Return a stable request hash and normalized user-selected scopes."""
 
@@ -319,6 +320,8 @@ def _chat_create_request_identity(
         canonical_request["analysis_type"] = str(analysis_type)
     if agent_model_ref is not None:
         canonical_request["agent_model_ref"] = str(agent_model_ref)
+    if auto_update_enabled:
+        canonical_request["auto_update_enabled"] = True
     request_hash = hashlib.sha256(
         json.dumps(
             canonical_request,
@@ -504,6 +507,7 @@ def create_copilot_chat(
     analysis_mode: str | None = None,
     agent_model_ref: str | uuid_lib.UUID | None = None,
     gateway_selection_token: str | None = None,
+    auto_update_enabled: bool = False,
 ) -> LensSessionLink:
     """Persist an idempotent local Chat shell without remote service calls."""
     from apps.lens_bridge.services.user_lifecycle import lock_chat_user
@@ -522,6 +526,7 @@ def create_copilot_chat(
         analysis_type=analysis_type,
         analysis_mode=analysis_mode,
         agent_model_ref=agent_model_ref,
+        auto_update_enabled=auto_update_enabled,
     )
     existing = LensSessionLink.objects.filter(
         organization=org,
@@ -701,6 +706,7 @@ def create_copilot_chat(
             title=(title or "").strip() or default_title,
             backup_config_id=config.id,
             backup_source_snapshot_id=snapshot.id,
+            initial_chat_auto_update=auto_update_enabled,
             source_scopes_json=normalized_scopes,
             gateway_link=gateway_link,
             gateway_selection_mode=gateway_mode,
@@ -1727,6 +1733,8 @@ def _run_copilot_chat_provision(
             source_scopes_json=scopes,
             linked_version_mode=LensKnowledgeSource.LinkedVersionMode.PINNED,
             pinned_snapshot_id=snapshot_id,
+            chat_auto_update_enabled=link.initial_chat_auto_update,
+            chat_auto_update_due_at=timezone.now() if link.initial_chat_auto_update else None,
             sl_lensnode_uuid=gateway_link.sl_lensnode_uuid,
             ingest_policy_json=ingest_policy.normalize_ingest_policy(
                 {
@@ -3026,6 +3034,10 @@ def _complete_copilot_chat_provision(
             expected_generation=link.provision_generation,
         )
     )
+    if link.initial_chat_auto_update and not reuse_prepared_resources:
+        from apps.lens_bridge.services.chat_auto_update import dispatch_check
+
+        transaction.on_commit(lambda: dispatch_check(knowledge_source_id), robust=True)
 
 
 def _orphan_knowledge_source_needs_enqueue(knowledge_source_id: int) -> bool:
@@ -3951,6 +3963,7 @@ def run_copilot_chat_teardown(*, session_link_id: int) -> dict[str, Any]:
     ):
         try:
             from apps.lens_bridge.services.knowledge_source_teardown import (
+                chat_workspace_quarantine_confirmed,
                 run_knowledge_source_teardown,
             )
 
@@ -3991,18 +4004,8 @@ def run_copilot_chat_teardown(*, session_link_id: int) -> dict[str, Any]:
                 workspace_retry_exhausted = teardown_blocking.retry_exhausted(
                     latest_ks_teardown_state
                 )
-                restore_stop = latest_ks_teardown_state.get("cancel_chat_restore")
-                conversion_stop = latest_ks_teardown_state.get("cancel_conversion")
-                workspace_safety = latest_ks_teardown_state.get(
-                    "workspace_cleanup_safety"
-                )
-                prepare_slot_release_safe = bool(
-                    isinstance(restore_stop, dict)
-                    and restore_stop.get("status") == "success"
-                    and isinstance(conversion_stop, dict)
-                    and conversion_stop.get("status") == "success"
-                    and isinstance(workspace_safety, dict)
-                    and workspace_safety.get("workspace_quarantined") is True
+                prepare_slot_release_safe = chat_workspace_quarantine_confirmed(
+                    latest_ks_teardown_state,
                 )
             cleanup_waiting_for_conversion_stop = bool(
                 isinstance(latest_ks_teardown_state, dict)

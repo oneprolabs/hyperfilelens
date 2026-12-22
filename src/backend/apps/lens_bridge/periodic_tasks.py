@@ -79,3 +79,11 @@ def register_periodic_tasks() -> None:
         kwargs={"limit": 100},
         enabled=True,
     )
+    TASK_REGISTRY.add(
+        name="lens_bridge_discover_chat_auto_updates",
+        task="apps.lens_bridge.tasks.chat_data_update.discover_chat_auto_updates_task",
+        schedule=crontab(minute="*"),
+        kwargs={"limit": 100},
+        enabled=True,
+        expire_seconds=55,
+    )

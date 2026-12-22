@@ -50,6 +50,22 @@ class WorkspaceCleanupIncompleteError(RuntimeError):
 logger = logging.getLogger(__name__)
 
 
+def chat_workspace_quarantine_confirmed(state: dict | None) -> bool:
+    """A failed purge no longer needs a Gateway slot after safe quarantine."""
+    state = state or {}
+    restore_stop = state.get("cancel_chat_restore")
+    conversion_stop = state.get("cancel_conversion")
+    workspace_safety = state.get("workspace_cleanup_safety")
+    return (
+        isinstance(restore_stop, dict)
+        and restore_stop.get("status") == "success"
+        and isinstance(conversion_stop, dict)
+        and conversion_stop.get("status") == "success"
+        and isinstance(workspace_safety, dict)
+        and workspace_safety.get("workspace_quarantined") is True
+    )
+
+
 @dataclass(frozen=True)
 class ChatRestoreStopAssessment:
     """Safety assessment for the one restore that owns a Chat workspace."""
@@ -737,6 +753,16 @@ def run_knowledge_source_teardown(
                 knowledge_source
             )
             if not stop_assessment.confirmed:
+                if owner_session_link_id is not None:
+                    from apps.lens_bridge.services.chat_data_update import (
+                        request_deleting_update_conversion_stop,
+                    )
+
+                    request_deleting_update_conversion_stop(
+                        knowledge_source_id=knowledge_source.id,
+                        teardown_claim_token=claim_token,
+                        assessment=stop_assessment,
+                    )
                 _save_step(
                     knowledge_source.id,
                     claim_token,
