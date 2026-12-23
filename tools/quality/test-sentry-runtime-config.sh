@@ -19,6 +19,7 @@ HFL_WEBSITE_CONFIG_OUTPUT="${website}" \
 	HFL_SENTRY_TRACES_SAMPLE_RATE=0.1 \
 	sh "${ROOT}/deploy/docker/frontend-runtime-config.sh"
 grep -F "sentryEnabled: true" "${tenant}" >/dev/null
+grep -F "personalWebhookEnabled: true" "${tenant}" >/dev/null
 grep -F "sentryEnvironment: 'hfl-community'" "${tenant}" >/dev/null
 grep -F "sentrySurface: 'tenant'" "${tenant}" >/dev/null
 grep -F "sentrySurface: 'admin'" "${admin}" >/dev/null
@@ -37,6 +38,7 @@ invalid_output="$(HFL_WEBSITE_CONFIG_OUTPUT="${website}" \
 	sh "${ROOT}/deploy/docker/frontend-runtime-config.sh" 2>&1)"
 grep -F 'WARNING: invalid Sentry frontend DSN' <<<"${invalid_output}" >/dev/null
 grep -F 'sentryEnabled: false' "${tenant}" >/dev/null
+grep -F "personalWebhookEnabled: true" "${tenant}" >/dev/null
 
 password_output="$(HFL_WEBSITE_CONFIG_OUTPUT="${website}" \
 	HFL_TENANT_CONFIG_OUTPUT="${tenant}" \
