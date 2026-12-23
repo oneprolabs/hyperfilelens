@@ -29,6 +29,7 @@ class WorkspaceBillingMigrationTests(TransactionTestCase):
         other = get_user_model().objects.create_user(username="billing-migration-other")
         node = Node.objects.create(
             organization=None, scope="platform", name="Public", role="gateway",
+            transport_namespace="system",
         )
         gateway = LensGatewayLink.objects.create(
             organization=None, gateway=node, scope="platform", origin="platform",
