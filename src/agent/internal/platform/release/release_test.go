@@ -2,6 +2,7 @@ package release
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -230,6 +231,78 @@ func TestFetchArtifactWithRetryStopsAfterThreeServerErrors(t *testing.T) {
 	}
 }
 
+func TestFetchArtifactWithAttemptTimeoutRetriesAfterTimeout(t *testing.T) {
+	attempts := 0
+	retries := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts < 3 {
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"download_url":"https://console.example/agent","version":"1.0.0"}`))
+	}))
+	defer server.Close()
+
+	artifact, err := fetchArtifactWithAttemptTimeout(
+		t.Context(),
+		&model.AgentConfig{
+			APIBaseURL: server.URL,
+			OrgKey:     "org-a",
+			NodeToken:  "token-a",
+			Role:       model.RoleAgent,
+		},
+		func(_, _ int, _ error) { retries++ },
+		3,
+		50*time.Millisecond,
+		0,
+		1*time.Second,
+	)
+	if err != nil {
+		t.Fatalf("fetchArtifactWithAttemptTimeout() error = %v", err)
+	}
+	if attempts != 3 || retries != 2 {
+		t.Fatalf("attempts = %d, retries = %d; want 3 attempts and 2 retries", attempts, retries)
+	}
+	if artifact.DownloadURL != "https://console.example/agent" {
+		t.Fatalf("download URL = %q", artifact.DownloadURL)
+	}
+}
+
+func TestFetchArtifactWithAttemptTimeoutDoesNotLogRetryWhenBudgetCannotFit(t *testing.T) {
+	attempts := 0
+	retries := 0
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		attempts++
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_, err := fetchArtifactWithAttemptTimeout(
+		ctx,
+		&model.AgentConfig{
+			APIBaseURL: server.URL,
+			OrgKey:     "org-a",
+			NodeToken:  "token-a",
+			Role:       model.RoleAgent,
+		},
+		func(_, _ int, _ error) { retries++ },
+		3,
+		1900*time.Millisecond,
+		0,
+		500*time.Millisecond,
+	)
+	if err == nil {
+		t.Fatal("fetchArtifactWithAttemptTimeout() error = nil; want timeout")
+	}
+	if attempts != 1 || retries != 0 {
+		t.Fatalf("attempts = %d, retries = %d; want one attempt and no retry", attempts, retries)
+	}
+}
+
 func TestPreflightRetryAfterIsBounded(t *testing.T) {
 	if got := releaseRetryAfter("15"); got != preflightMaxWait {
 		t.Fatalf("Retry-After = %s, want %s", got, preflightMaxWait)
@@ -259,6 +332,7 @@ func TestRetryableReleaseErrors(t *testing.T) {
 		{name: "gateway timeout", err: errors.New("release API HTTP 504 Gateway Timeout"), want: true},
 		{name: "too many requests", err: errors.New("release API HTTP 429 Too Many Requests"), want: true},
 		{name: "not found", err: errors.New("release API HTTP 404 Not Found"), want: false},
+		{name: "caller canceled", err: context.Canceled, want: false},
 		{name: "invalid response", err: errors.New("release API response is invalid"), want: false},
 	}
 	for _, test := range tests {

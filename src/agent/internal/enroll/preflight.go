@@ -168,7 +168,7 @@ func RunEnvironmentChecks(ctx context.Context, cfg Config) (*EnvironmentReport, 
 			releaseUnavailable := release.IsRetryableReleaseError(artifactErr)
 			if releaseUnavailable {
 				artifactDetail =
-					"control plane release service is temporarily unavailable after retrying: " +
+					"control plane release service is temporarily unavailable: " +
 						artifactDetail
 			}
 			if report.Existing.Installed {

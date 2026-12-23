@@ -20,15 +20,16 @@ import (
 )
 
 const (
-	releaseRequestTimeout = 45 * time.Second
-	releaseResponseLimit  = 64 * 1024
-	releaseMaxAttempts    = 5
-	releaseRetryDelay     = 5 * time.Second
-	preflightMaxAttempts  = 3
-	preflightRetryDelay   = 3 * time.Second
-	preflightMaxWait      = 8 * time.Second
-	preflightTimeout      = 20 * time.Second
-	releaseErrorBodyLimit = 2 * 1024
+	releaseRequestTimeout   = 45 * time.Second
+	releaseResponseLimit    = 64 * 1024
+	releaseMaxAttempts      = 5
+	releaseRetryDelay       = 5 * time.Second
+	preflightMaxAttempts    = 3
+	preflightRetryDelay     = 2 * time.Second
+	preflightMaxWait        = 8 * time.Second
+	preflightAttemptTimeout = 8 * time.Second
+	preflightTimeout        = 30 * time.Second
+	releaseErrorBodyLimit   = 2 * 1024
 )
 
 // ReleaseHTTPError retains a status and retry hint, never a response body or signed URL.
@@ -47,7 +48,7 @@ func (err *ReleaseHTTPError) Error() string {
 	return message
 }
 
-// RetryHook is called before sleeping between release API retries.
+// RetryHook is called immediately before a release API retry starts.
 type RetryHook func(attempt, maxAttempts int, err error)
 
 // Artifact describes the package selected for this host and role.
@@ -78,13 +79,14 @@ func FetchArtifactWithRetry(
 ) (Artifact, error) {
 	preflightCtx, cancel := context.WithTimeout(ctx, preflightTimeout)
 	defer cancel()
-	return fetchArtifactWithRetry(
+	return fetchArtifactWithAttemptTimeout(
 		preflightCtx,
 		cfg,
 		onRetry,
 		preflightMaxAttempts,
 		preflightRetryDelay,
 		preflightMaxWait,
+		preflightAttemptTimeout,
 	)
 }
 
@@ -112,9 +114,35 @@ func fetchArtifactWithRetry(
 	retryDelay time.Duration,
 	maxRetryWait time.Duration,
 ) (Artifact, error) {
+	return fetchArtifactWithAttemptTimeout(
+		ctx,
+		cfg,
+		onRetry,
+		maxAttempts,
+		retryDelay,
+		maxRetryWait,
+		0,
+	)
+}
+
+func fetchArtifactWithAttemptTimeout(
+	ctx context.Context,
+	cfg *model.AgentConfig,
+	onRetry RetryHook,
+	maxAttempts int,
+	retryDelay time.Duration,
+	maxRetryWait time.Duration,
+	attemptTimeout time.Duration,
+) (Artifact, error) {
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		artifact, err := fetchArtifactOnce(ctx, cfg)
+		attemptCtx := ctx
+		cancel := func() {}
+		if attemptTimeout > 0 {
+			attemptCtx, cancel = context.WithTimeout(ctx, attemptTimeout)
+		}
+		artifact, err := fetchArtifactOnce(attemptCtx, cfg)
+		cancel()
 		if err == nil {
 			return artifact, nil
 		}
@@ -122,20 +150,38 @@ func fetchArtifactWithRetry(
 		if attempt >= maxAttempts || !IsRetryableReleaseError(err) {
 			return Artifact{}, err
 		}
-		if onRetry != nil {
-			onRetry(attempt, maxAttempts, err)
-		}
 		delay := retryDelay
 		if maxRetryWait > 0 {
 			delay = preflightRetryWait(err, retryDelay, maxRetryWait)
 		}
+		if !retryDelayFits(ctx, delay, attemptTimeout) {
+			return Artifact{}, err
+		}
 		select {
 		case <-ctx.Done():
-			return Artifact{}, ctx.Err()
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return Artifact{}, ctx.Err()
+			}
+			return Artifact{}, lastErr
 		case <-time.After(delay):
+		}
+		if onRetry != nil {
+			onRetry(attempt, maxAttempts, err)
 		}
 	}
 	return Artifact{}, lastErr
+}
+
+func retryDelayFits(ctx context.Context, delay, attemptTimeout time.Duration) bool {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return true
+	}
+	required := delay
+	if attemptTimeout > 0 {
+		required += attemptTimeout
+	}
+	return time.Until(deadline) >= required
 }
 
 func preflightRetryWait(err error, fallback, maxWait time.Duration) time.Duration {
@@ -344,7 +390,7 @@ func IsRetryableReleaseError(err error) bool {
 			return false
 		}
 	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
 	var netErr net.Error
