@@ -109,6 +109,31 @@ describe('BackupSourceUnregisterDialogBody', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    ['Reported Host', 'Listed Host', '"Reported Host" is reachable'],
+    ['agent:25', 'Listed Host', '"Listed Host" is reachable'],
+    ['agent:25', 'agent:25', en.protection.backupsPage.deleteAgentUninstallUnverified],
+  ])('uses a real host name instead of an internal ID for an unverified uninstall', (reportedName, listedName, expected) => {
+    const wrapper = mountBody({
+      sources: [{ id: 'agent:25', name: listedName }],
+      preflight: {
+        blocking: [{
+          code: 'agent_capabilities_not_ready',
+          detail: 'Raw capability reason',
+          source_id: 'agent:25',
+          source_name: reportedName,
+        }],
+        risks: [],
+        strict_may_fail: true,
+        delete_disabled: true,
+      },
+    })
+    const reason = wrapper.get('.hfl-flow-action-dialog__risks li').text()
+    expect(reason).toContain(expected)
+    expect(reason).not.toContain('agent:25')
+    wrapper.unmount()
+  })
+
   it('shows historical detail loading independently of preflight', () => {
     const wrapper = mountBody({ previousFailureLoading: true })
     expect(wrapper.text()).toContain('Loading previous deregistration details')
