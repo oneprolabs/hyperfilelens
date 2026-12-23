@@ -42,6 +42,7 @@ x-api: &api
   <<: *backend-image
   environment:
     TZ: UTC
+    HFL_ENABLE_PERSONAL_WEBHOOK: ${HFL_ENABLE_PERSONAL_WEBHOOK:-1}
     HFL_POSTGRES_JIT: ${HFL_POSTGRES_JIT:-off}
     LOG_FILE: /var/log/hyperfilelens/api.log
     API_WORKERS: "1"
@@ -104,7 +105,7 @@ x-web: &web
     HFL_SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-}
     HFL_SENTRY_RELEASE: hyperfilelens-frontend@${APP_VERSION:-unknown}
     HFL_SENTRY_TRACES_SAMPLE_RATE: ${SENTRY_TRACES_SAMPLE_RATE:-0}
-    HFL_PERSONAL_WEBHOOK_ENABLED: ${HFL_ENABLE_PERSONAL_WEBHOOK:-0}
+    HFL_PERSONAL_WEBHOOK_ENABLED: ${HFL_ENABLE_PERSONAL_WEBHOOK:-1}
     LOGROTATE_INTERVAL_SECONDS: "3600"
   volumes:
     - ./deploy/nginx/web.conf:/etc/nginx/conf.d/default.conf:ro
@@ -133,6 +134,7 @@ services:
     <<: *backend-image
     environment:
       TZ: UTC
+      HFL_ENABLE_PERSONAL_WEBHOOK: ${HFL_ENABLE_PERSONAL_WEBHOOK:-1}
       HFL_POSTGRES_JIT: ${HFL_POSTGRES_JIT:-off}
       LOG_FILE: /var/log/hyperfilelens/worker.log
       SENTRY_COMPONENT: hfl-backend
@@ -167,6 +169,7 @@ services:
     <<: *backend-image
     environment:
       TZ: UTC
+      HFL_ENABLE_PERSONAL_WEBHOOK: ${HFL_ENABLE_PERSONAL_WEBHOOK:-1}
       HFL_POSTGRES_JIT: ${HFL_POSTGRES_JIT:-off}
       LOG_FILE: /var/log/hyperfilelens/scheduler.log
       SENTRY_COMPONENT: hfl-backend
