@@ -22,7 +22,7 @@ class WorkspaceBillingMigrationTests(TransactionTestCase):
         LensGatewayLink = historical.get_model("lens_bridge", "LensGatewayLink")
         LensKnowledgeSource = historical.get_model("lens_bridge", "LensKnowledgeSource")
         LensSessionLink = historical.get_model("lens_bridge", "LensSessionLink")
-        from apps.node.models import Node
+        Node = historical.get_model("node", "Node")
 
         org = Organization.objects.create(key="billing-migration", name="Migration")
         user = get_user_model().objects.create_user(username="billing-migration")
