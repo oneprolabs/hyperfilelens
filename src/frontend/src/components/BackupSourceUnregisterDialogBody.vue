@@ -8,6 +8,7 @@ import DangerAdvancedOptions from './DangerAdvancedOptions.vue'
 import ExactKeywordConfirmInput from './ExactKeywordConfirmInput.vue'
 import {
   AGENT_CAPABILITIES_NOT_READY,
+  AGENT_OFFLINE,
   type UnregisterCapabilityCheck,
 } from '../composables/useBackupSourceUnregisterPreflight'
 import {
@@ -125,9 +126,31 @@ const displayRisks = computed(() => {
 const blockingReasons = computed(() => (props.preflight?.blocking || []).filter(
   reason => !props.capabilityCheck || reason.code !== AGENT_CAPABILITIES_NOT_READY,
 ))
+const showBlockingHint = computed(() => force.value || blockingReasons.value.some(
+  reason => reason.code !== AGENT_OFFLINE && reason.code !== AGENT_CAPABILITIES_NOT_READY,
+))
 
 function reasonLabel(reason: Parameters<typeof unregisterReasonLabel>[0]) {
   return unregisterReasonLabel(reason, t)
+}
+
+function blockingReasonLabel(reason: BackupSourceDeleteReason) {
+  if (!force.value && reason.code === AGENT_CAPABILITIES_NOT_READY) {
+    const reportedName = reason.source_name?.trim()
+    const displayName = props.sources.find(source => source.id === reason.source_id)?.name.trim()
+    const name = [reportedName, displayName].find(candidate => candidate && candidate !== reason.source_id)
+    return name
+      ? t('protection.backupsPage.deleteAgentUninstallUnverifiedNamed', { name })
+      : t('protection.backupsPage.deleteAgentUninstallUnverified')
+  }
+  if (!force.value && reason.code === AGENT_OFFLINE) {
+    const name = reason.source_name || props.sources.find(source => source.id === reason.source_id)?.name
+      || reason.source_id || ''
+    return name
+      ? t('protection.backupsPage.deleteAgentUnreachableNamed', { name })
+      : t('protection.backupsPage.deleteAgentUnreachable')
+  }
+  return reasonLabel(reason)
 }
 </script>
 
@@ -328,10 +351,13 @@ function reasonLabel(reason: Parameters<typeof unregisterReasonLabel>[0]) {
             v-for="(row, idx) in blockingReasons"
             :key="`b-${idx}`"
           >
-            {{ reasonLabel(row) }}
+            {{ blockingReasonLabel(row) }}
           </li>
         </ul>
-        <p class="hfl-flow-action-dialog__risks-hint">
+        <p
+          v-if="showBlockingHint"
+          class="hfl-flow-action-dialog__risks-hint"
+        >
           {{ blockingReasons.some(reason => reason.code === 'snapshot_in_use')
             ? t('ops.task.failureDetails.suggestion.resolve_snapshot_usage')
             : t('protection.backupsPage.deleteBlockingHint') }}

@@ -52,6 +52,7 @@ const ElButtonStub = defineComponent({
     <button
       :data-test="type === 'danger' ? 'confirm-delete' : 'dialog-button'"
       :disabled="disabled"
+      :aria-busy="loading"
       @click="$emit('click')"
     >
       <slot />
@@ -90,6 +91,7 @@ const BodyStub = defineComponent({
       <span data-test="history-loading">{{ previousFailureLoading }}</span>
       <span data-test="history-error">{{ previousFailureError }}</span>
       <button data-test="select-force" @click="$emit('update:force', true)">force</button>
+      <button data-test="select-strict" @click="$emit('update:force', false)">strict mode</button>
       <button data-test="strict-confirmation" @click="$emit('update:confirmText', 'DEREGISTER')">strict</button>
       <button data-test="force-confirmation" @click="$emit('update:confirmText', 'FORCE DEREGISTER')">force confirm</button>
       <button data-test="retry-preflight" @click="$emit('retry-preflight')">retry</button>
@@ -141,6 +143,20 @@ const pendingAgentPreflight: BackupSourceDeletePreflight = {
   delete_disabled: true,
 }
 
+const unreachableAgentPreflight: BackupSourceDeletePreflight = {
+  risks: [],
+  blocking: [{
+    code: 'agent_offline',
+    detail: 'Agent "Source Host" is offline — remote uninstall is required in strict mode.',
+    source_id: 'agent:25',
+    source_name: 'Source Host',
+  }],
+  strict_may_fail: true,
+  delete_disabled: true,
+}
+const unreachableAgentLabel = 'The Agent "Source Host" is temporarily unreachable. Please try deregistering again later.'
+const runningTasksBlocker = { code: 'running_tasks', detail: 'Running tasks', source_name: 'Another source' }
+
 const riskyPreflight: BackupSourceDeletePreflight = {
   risks: [{
     code: 'repository_unreachable',
@@ -165,6 +181,216 @@ describe.each([
   })
 
   afterEach(() => vi.useRealTimers())
+
+  it('rechecks an unreachable Agent once without clearing confirmation or submitting', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const retry = deferred<BackupSourceDeletePreflight>()
+    preflightDeleteBackupSources.mockResolvedValueOnce(unreachableAgentPreflight).mockReturnValueOnce(retry.promise)
+    const wrapper = mountDialog(component, ['agent:25'], true)
+    await flushPromises()
+    const input = wrapper.get<HTMLInputElement>('input[placeholder="DEREGISTER"]')
+    const submit = wrapper.get('[data-test="confirm-delete"]')
+
+    await input.setValue('DEREGISTER')
+    await vi.advanceTimersByTimeAsync(1_999)
+    expect(preflightDeleteBackupSources).toHaveBeenCalledOnce()
+    expect(submit.attributes('disabled')).toBeDefined()
+    expect(submit.attributes('aria-busy')).toBe('true')
+    expect(wrapper.text()).not.toContain(unreachableAgentLabel)
+    expect(wrapper.text()).not.toContain('is offline')
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(preflightDeleteBackupSources).toHaveBeenNthCalledWith(2, ['agent:25'], false, { signal: expect.any(AbortSignal) })
+    expect(submit.attributes('disabled')).toBeDefined()
+    expect(submit.attributes('aria-busy')).toBe('true')
+    await input.trigger('keyup.enter')
+    expect(bulkDeleteBackupSources).not.toHaveBeenCalled()
+
+    retry.resolve(successfulPreflight)
+    await flushPromises()
+    expect(input.element.value).toBe('DEREGISTER')
+    expect(submit.attributes('disabled')).toBeUndefined()
+    expect(submit.attributes('aria-busy')).toBe('false')
+    expect(bulkDeleteBackupSources).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('shows a neutral blocker without a new check button if the Agent stays unreachable', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    preflightDeleteBackupSources.mockResolvedValue(unreachableAgentPreflight)
+    const wrapper = mountDialog(component, ['agent:25'], true)
+    await flushPromises()
+    await wrapper.get('input[placeholder="DEREGISTER"]').setValue('DEREGISTER')
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(preflightDeleteBackupSources).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain(unreachableAgentLabel)
+    expect(wrapper.text()).not.toContain('is offline')
+    expect(wrapper.text()).not.toContain(en.protection.backupsPage.deleteAgentCheckAgain)
+    expect(wrapper.get('[data-test="confirm-delete"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-test="confirm-delete"]').attributes('aria-busy')).toBe('false')
+    expect(bulkDeleteBackupSources).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('stops showing loading and keeps submission disabled if the offline retry times out', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const retry = deferred<BackupSourceDeletePreflight>()
+    preflightDeleteBackupSources.mockResolvedValueOnce(unreachableAgentPreflight).mockReturnValueOnce(retry.promise)
+    const wrapper = mountDialog(component, ['agent:25'], true)
+    await flushPromises()
+    await wrapper.get('input[placeholder="DEREGISTER"]').setValue('DEREGISTER')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(wrapper.get('[data-test="confirm-delete"]').attributes('aria-busy')).toBe('true')
+
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(preflightDeleteBackupSources).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-test="confirm-delete"]').attributes('aria-busy')).toBe('false')
+    expect(wrapper.get('[data-test="confirm-delete"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain(en.protection.backupsPage.deletePreflightFailedTitle)
+    expect(bulkDeleteBackupSources).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each([
+    [unreachableAgentPreflight.blocking.concat(runningTasksBlocker), 'Another source has running backup or restore tasks.'],
+    [[{ code: 'proxy_offline', detail: 'Proxy offline', source_name: 'NAS' }], 'NAS'],
+  ] as const)('does not retry an initial preflight with unrelated blockers', async (blocking, label) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    preflightDeleteBackupSources.mockResolvedValue({ ...unreachableAgentPreflight, blocking })
+    const wrapper = mountDialog(component, ['agent:25'], true)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(preflightDeleteBackupSources).toHaveBeenCalledOnce()
+    expect(wrapper.text()).toContain(label)
+    expect(wrapper.get('[data-test="confirm-delete"]').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it.each([
+    [[runningTasksBlocker], 'Another source has running backup or restore tasks.', true],
+    [pendingAgentPreflight.blocking, en.protection.backupsPage.deleteAgentUninstallUnverified, false],
+  ] as const)('shows the blocker from the offline retry without starting another retry sequence', async (blocking, label, showHint) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    preflightDeleteBackupSources
+      .mockResolvedValueOnce(unreachableAgentPreflight)
+      .mockResolvedValueOnce({ ...unreachableAgentPreflight, blocking })
+    const wrapper = mountDialog(component, ['agent:25'], true)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(preflightDeleteBackupSources).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain(label)
+    expect(wrapper.text()).not.toContain(unreachableAgentLabel)
+    expect(wrapper.text()).not.toContain('Raw capability reason')
+    expect(wrapper.text()).not.toContain(en.protection.backupsPage.deleteAgentCheckAgain)
+    expect(wrapper.text().includes(en.protection.backupsPage.deleteBlockingHint)).toBe(showHint)
+    expect(wrapper.get('[data-test="confirm-delete"]').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('identifies each host when a bulk offline retry returns different Agent blockers', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const otherHost = { source_id: 'agent:26', source_name: 'Other Host' }
+    preflightDeleteBackupSources
+      .mockResolvedValueOnce({
+        ...unreachableAgentPreflight,
+        blocking: [...unreachableAgentPreflight.blocking, { ...otherHost, code: 'agent_offline', detail: 'Offline' }],
+      })
+      .mockResolvedValueOnce({
+        ...unreachableAgentPreflight,
+        blocking: [
+          ...unreachableAgentPreflight.blocking,
+          { ...otherHost, code: 'agent_capabilities_not_ready', detail: 'Raw capability reason' },
+        ],
+      })
+    const wrapper = mountDialog(component, ['agent:25', 'agent:26'], true)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(wrapper.findAll('.hfl-flow-action-dialog__risks li').map(row => row.text())).toEqual([
+      unreachableAgentLabel,
+      'The Agent "Other Host" is reachable, but the system could not confirm that it can be uninstalled remotely. Please try deregistering again later.',
+    ])
+    expect(preflightDeleteBackupSources).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-test="confirm-delete"]').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('cancels the scheduled offline retry when the dialog closes', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    preflightDeleteBackupSources.mockResolvedValue(unreachableAgentPreflight)
+    const wrapper = mountDialog(component)
+    await flushPromises()
+    await wrapper.setProps({ modelValue: false })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(preflightDeleteBackupSources).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('ignores an in-flight offline retry when switching to another source', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const retry = deferred<BackupSourceDeletePreflight>()
+    preflightDeleteBackupSources
+      .mockResolvedValueOnce(unreachableAgentPreflight)
+      .mockReturnValueOnce(retry.promise)
+      .mockResolvedValueOnce({ ...unreachableAgentPreflight, blocking: [runningTasksBlocker] })
+    const wrapper = mountDialog(component)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(2_000)
+    const signal = preflightDeleteBackupSources.mock.calls[1]?.[2].signal
+
+    await wrapper.setProps({ sourceIds: ['agent:26'] })
+    await flushPromises()
+    expect(signal?.aborted).toBe(true)
+    expect(preflightDeleteBackupSources).toHaveBeenNthCalledWith(3, ['agent:26'], false, { signal: expect.any(AbortSignal) })
+    retry.resolve(successfulPreflight)
+    await flushPromises()
+    await wrapper.get('[data-test="strict-confirmation"]').trigger('click')
+    expect(wrapper.get('[data-test="confirm-delete"]').attributes('disabled')).toBeDefined()
+    expect(preflightDeleteBackupSources).toHaveBeenCalledTimes(3)
+    wrapper.unmount()
+  })
+
+  it('cancels the strict retry and does not retry a Force preflight', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    preflightDeleteBackupSources.mockResolvedValue(unreachableAgentPreflight)
+    const wrapper = mountDialog(component)
+    await flushPromises()
+    const submit = wrapper.get('[data-test="confirm-delete"]')
+    expect(submit.attributes('aria-busy')).toBe('true')
+    await wrapper.get('[data-test="select-force"]').trigger('click')
+    await flushPromises()
+    expect(submit.attributes('aria-busy')).toBe('false')
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(preflightDeleteBackupSources).toHaveBeenNthCalledWith(2, ['agent:25'], true, { signal: expect.any(AbortSignal) })
+    expect(preflightDeleteBackupSources).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-test="confirm-delete"]').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('does not restart the one-shot retry when toggling modes in the same dialog', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    preflightDeleteBackupSources
+      .mockResolvedValueOnce(unreachableAgentPreflight)
+      .mockResolvedValueOnce(unreachableAgentPreflight)
+      .mockResolvedValueOnce(successfulPreflight)
+      .mockResolvedValue(unreachableAgentPreflight)
+    const wrapper = mountDialog(component)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(2_000)
+    await wrapper.get('[data-test="select-force"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-test="select-strict"]').trigger('click')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(preflightDeleteBackupSources).toHaveBeenCalledTimes(4)
+    expect(wrapper.get('[data-test="preflight-disabled"]').text()).toBe('true')
+    wrapper.unmount()
+  })
 
   it('automatically rechecks Agent readiness without clearing confirmation or submitting', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })

@@ -74,7 +74,7 @@ const visible = computed({
 })
 const dialogSourceIds = computed(() => frozenSourceIds.value)
 const dialogSources = computed(() => frozenSources.value)
-const { preflight, preflightLoading, preflightError, capabilityCheck, loadPreflight, resetPreflight } =
+const { preflight, preflightLoading, offlineRetryPending, preflightError, capabilityCheck, loadPreflight, resetPreflight } =
   useBackupSourceUnregisterPreflight({
     sourceIds: () => dialogSourceIds.value,
     force: () => force.value,
@@ -289,7 +289,7 @@ async function confirmDelete() {
       </ElButton>
       <ElButton
         type="danger"
-        :loading="loading"
+        :loading="loading || offlineRetryPending"
         :disabled="deleteDisabled"
         @click="confirmDelete"
       >
