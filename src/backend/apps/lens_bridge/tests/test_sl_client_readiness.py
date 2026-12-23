@@ -14,6 +14,61 @@ from common.http.exceptions import api_exception_handler
 
 
 class SourceLensClientReadinessTests(SimpleTestCase):
+    def test_tracked_resume_only_decodes_the_matching_restart_required_conflict(self):
+        outcome = {
+            "task_id": "parent", "original_task_id": "parent", "status": "FAILURE",
+            "reason": "EXECUTOR_AND_CHECKPOINT_UNAVAILABLE",
+            "restart_required": True, "resumed": False,
+        }
+        with (
+            patch.object(sl_client, "_base_url", return_value="http://lens"),
+            patch.object(sl_client, "_auth_headers", return_value={}),
+            patch.object(sl_client.requests, "request") as request,
+        ):
+            def set_conflict(body):
+                response = Mock(status_code=409)
+                response.json.return_value = {"code": 409, "message": "failed", "data": body}
+                request.return_value = response
+
+            set_conflict(outcome)
+            self.assertEqual(sl_client.resume_managed_datasource_conversion(
+                "datasource", "parent", track_dispatch=True,
+            ), outcome)
+            with self.assertRaises(sl_client.LensBridgeError):
+                sl_client.resume_managed_datasource_conversion("datasource", "parent")
+            for body in (
+                {"detail": "DATASOURCE_DISABLED"},
+                {**outcome, "original_task_id": "another-parent"},
+                {**outcome, "resumed": True},
+            ):
+                with self.subTest(body=body):
+                    set_conflict(body)
+                    if body.get("detail") == "DATASOURCE_DISABLED":
+                        self.assertEqual(
+                            sl_client.resume_managed_datasource_conversion(
+                                "datasource", "parent", track_dispatch=True,
+                            )["reason"],
+                            "DATASOURCE_DISABLED",
+                        )
+                    else:
+                        with self.assertRaises(sl_client.LensBridgeError):
+                            sl_client.resume_managed_datasource_conversion(
+                                "datasource", "parent", track_dispatch=True,
+                            )
+
+    def test_exact_conversion_stop_sends_task_id_without_changing_legacy_cancel(self):
+        with patch.object(sl_client, "request_json") as request:
+            self.assertTrue(sl_client.cancel_managed_datasource_conversion("datasource"))
+            request.assert_called_once_with("POST", "/api/lens/admin/datasources/datasource/cancel-conversion/")
+            request.reset_mock()
+            self.assertTrue(sl_client.cancel_managed_datasource_conversion(
+                "datasource", task_id="failed-task", deadline=25.0,
+            ))
+            request.assert_called_once_with(
+                "POST", "/api/lens/admin/datasources/datasource/cancel-conversion/",
+                json_body={"task_id": "failed-task"}, deadline=25.0,
+            )
+
     def test_status_deadline_applies_to_login_not_just_business_request(self):
         response = Mock(status_code=200)
         response.json.return_value = {"access": "test", "refresh": "test-refresh"}
@@ -154,6 +209,65 @@ class SourceLensClientReadinessTests(SimpleTestCase):
 
         self.assertEqual(raised.exception.status_code, 503)
         self.assertEqual(raised.exception.default_code, "lens_bridge_unavailable")
+
+    def test_tracked_mutation_auth_outage_proves_the_operation_was_not_sent(self):
+        with (
+            patch.object(sl_client, "_base_url", return_value="http://sourcelens"),
+            patch.object(sl_client, "_auth_headers", side_effect=sl_client.LensBridgeUnavailable),
+            patch.object(sl_client.requests, "request") as send,
+            self.assertRaises(sl_client.LensBridgeRequestNotSent),
+        ):
+            sl_client.request_json("POST", "/convert/", track_dispatch=True)
+        send.assert_not_called()
+
+    def test_tracked_mutation_distinguishes_connect_timeout_from_read_timeout(self):
+        for cause, expected in (
+            (requests.ConnectTimeout, sl_client.LensBridgeRequestNotSent),
+            (requests.ReadTimeout, sl_client.LensBridgeUnavailable),
+        ):
+            with (
+                self.subTest(cause=cause),
+                patch.object(sl_client, "_base_url", return_value="http://sourcelens"),
+                patch.object(sl_client, "_auth_headers", return_value={}),
+                patch.object(sl_client.requests, "request", side_effect=cause) as send,
+                self.assertRaises(expected) as raised,
+            ):
+                sl_client.request_json("POST", "/convert/", track_dispatch=True)
+            # The request context captured both the transport call and the
+            # exception; a read timeout remains ambiguous, not unsent.
+            self.assertIs(type(raised.exception), expected)
+            self.assertIs(send.call_args.kwargs["allow_redirects"], False)
+
+    def test_tracked_mutation_refresh_failure_after_401_is_not_ambiguous(self):
+        initial = Mock(status_code=401)
+        with (
+            patch.object(sl_client, "_base_url", return_value="http://sourcelens"),
+            patch.object(sl_client, "_invalidate_access_token"),
+            patch.object(sl_client, "_auth_headers", side_effect=[{}, sl_client.LensBridgeUnavailable()]),
+            patch.object(sl_client.requests, "request", return_value=initial) as send,
+            self.assertRaises(sl_client.LensBridgeRequestNotSent),
+        ):
+            sl_client.request_json("POST", "/convert/", track_dispatch=True)
+        initial.close.assert_called_once()
+        send.assert_called_once()
+
+    def test_tracked_mutation_keeps_the_second_request_read_timeout_ambiguous(self):
+        for error, expected in (
+            (requests.ConnectTimeout(), sl_client.LensBridgeRequestNotSent),
+            (requests.ReadTimeout(), sl_client.LensBridgeUnavailable),
+        ):
+            initial = Mock(status_code=401)
+            with (
+                self.subTest(error=type(error)),
+                patch.object(sl_client, "_base_url", return_value="http://sourcelens"),
+                patch.object(sl_client, "_invalidate_access_token"),
+                patch.object(sl_client, "_auth_headers", return_value={}),
+                patch.object(sl_client.requests, "request", side_effect=[initial, error]) as send,
+                self.assertRaises(expected) as raised,
+            ):
+                sl_client.request_json("POST", "/convert/", track_dispatch=True)
+            self.assertIs(type(raised.exception), expected)
+            self.assertEqual(send.call_count, 2)
 
     @patch.object(sl_client, "_auth_headers", return_value={})
     @patch.object(sl_client, "_base_url", return_value="http://sourcelens")

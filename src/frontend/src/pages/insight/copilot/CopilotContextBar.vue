@@ -24,7 +24,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (event: 'edit-execution'): void
+  (event: 'edit-settings'): void
 }>()
 
 const { t } = useI18n()
@@ -102,6 +102,20 @@ const gatewayName = computed(() => (
   dataContext.value?.gateway_name?.trim() || props.session.gateway_name?.trim() || ''
 ))
 const gatewayLabel = computed(() => [compactGatewayType.value, gatewayName.value].filter(Boolean).join(' '))
+type AutoUpdateDisplayState = 'on' | 'off' | 'paused'
+const autoUpdateDisplayState = computed<AutoUpdateDisplayState | null>(() => {
+  if (props.session.lifecycle_status !== 'ready') return null
+  const dataUpdate = props.session.data_update
+  if (typeof dataUpdate?.auto_update_enabled !== 'boolean') return null
+  if (dataUpdate.auto_update_enabled && dataUpdate.auto_update_error?.trim()) return 'paused'
+  return dataUpdate.auto_update_enabled ? 'on' : 'off'
+})
+const autoUpdateDisplayLabel = computed(() => {
+  if (autoUpdateDisplayState.value === 'on') return t('insight.copilot.contextAutoUpdateOn')
+  if (autoUpdateDisplayState.value === 'off') return t('insight.copilot.contextAutoUpdateOff')
+  if (autoUpdateDisplayState.value === 'paused') return t('insight.copilot.contextAutoUpdatePaused')
+  return ''
+})
 const conversion = computed(() => props.session.document_conversion ?? null)
 const conversionRows = computed(() => {
   const counts = conversion.value?.counts
@@ -172,7 +186,7 @@ const conversionWarnings = computed(() => conversionWarningsForDisplay(conversio
         v-if="session.lifecycle_status === 'ready'"
         type="button"
         class="copilot-context-bar__settings"
-        @click="emit('edit-execution')"
+        @click="emit('edit-settings')"
       >
         <Settings2
           :size="15"
@@ -201,6 +215,16 @@ const conversionWarnings = computed(() => conversionWarningsForDisplay(conversio
           v-else
           class="hfl-empty-mark"
         >—</span>
+      </span>
+      <span
+        v-if="autoUpdateDisplayState"
+        class="copilot-context-bar__field copilot-context-bar__auto-update"
+      >
+        <span class="copilot-context-bar__label">{{ t('insight.copilot.contextAutoUpdateLabel') }}:</span>
+        <span
+          class="copilot-context-bar__value copilot-context-bar__auto-update-value"
+          :class="`copilot-context-bar__auto-update-value--${autoUpdateDisplayState}`"
+        >{{ autoUpdateDisplayLabel }}</span>
       </span>
       <span class="copilot-context-bar__field copilot-context-bar__gateway">
         <span class="copilot-context-bar__label">{{ t('insight.copilot.contextGatewayLabel') }}:</span>
@@ -426,6 +450,10 @@ const conversionWarnings = computed(() => conversionWarningsForDisplay(conversio
 .copilot-context-bar__label { flex-shrink: 0; font-weight: 500; }
 .copilot-context-bar__value { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .copilot-context-bar__source,.copilot-context-bar__gateway { max-width: min(320px, 100%); }
+.copilot-context-bar__auto-update-value { font-weight: 500; }
+.copilot-context-bar__auto-update-value--on { color: var(--color-primary); }
+.copilot-context-bar__auto-update-value--off { color: var(--color-text-tertiary); }
+.copilot-context-bar__auto-update-value--paused { color: var(--color-warning-text, #b54708); }
 .copilot-context-bar__created { color: var(--color-text-tertiary); }
 .copilot-context-bar__visual-warning { display: flex; align-items: center; gap: 6px; color: #b54708; font-size: 11px; line-height: 16px; }
 .copilot-context-bar__visual-warning svg { flex: 0 0 auto; }

@@ -11,7 +11,7 @@ import InsightCopilot from './InsightCopilot.vue'
 import CopilotComposer from './copilot/CopilotComposer.vue'
 import CopilotMessageList from './copilot/CopilotMessageList.vue'
 import { CHAT_PREFERENCES_KEY } from './copilot/useChatComposerPreferences'
-import { fetchCopilotReadiness, listCopilotGatewayOptions } from '../../lib/lensApi'
+import { fetchCopilotReadiness, listCopilotGatewayOptions, type LensChatDataFreshness } from '../../lib/lensApi'
 
 const canUseChat = ref(true)
 const visibilityRestores: Array<() => void> = []
@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => ({
   routerPush: vi.fn(),
   deleteCopilotAttachment: vi.fn(),
   forceDeleteCopilotSession: vi.fn(),
+  fetchCopilotChatDataFreshness: vi.fn(),
+  fetchCopilotSession: vi.fn(),
   listCopilotAssistants: vi.fn(),
   listCopilotSessions: vi.fn(),
   syncCopilotSession: vi.fn(),
@@ -62,6 +64,8 @@ vi.mock('../../lib/lensApi', () => ({
   deleteCopilotAttachment: mocks.deleteCopilotAttachment,
   deleteCopilotSession: vi.fn(),
   forceDeleteCopilotSession: mocks.forceDeleteCopilotSession,
+  fetchCopilotChatDataFreshness: mocks.fetchCopilotChatDataFreshness,
+  fetchCopilotSession: mocks.fetchCopilotSession,
   fetchCopilotReadiness: vi.fn().mockResolvedValue({
     default_agent_model_ref: 'agent-model',
     default_multimodal_model_ref: null,
@@ -144,6 +148,24 @@ const ShareDialogStub = defineComponent({
   template: '<aside class="share-dialog-stub" />',
 })
 
+const ChatSettingsDialogStub = defineComponent({
+  emits: ['executionSaved', 'dataSettingsSaved'],
+  template: '<div />',
+})
+const ChatDataProbeSidebar = defineComponent({
+  props: { sessions: { type: Array, default: () => [] } },
+  template: `
+    <div v-for="row in sessions" :key="row.id" :data-chat-id="row.id"
+      :data-auto="row.data_update?.auto_update_enabled"
+      :data-status="row.data_update?.status"
+      :data-snapshot="row.snapshot_created_at"
+      :data-context-snapshot="row.data_context?.backup_source_snapshot_id"
+      :data-size="row.snapshot_size_bytes"
+      :data-converted="row.document_conversion?.counts?.success"
+      :data-analysis-type="row.analysis_type" />
+  `,
+})
+
 function sessionRow(
   activeRun: { uuid: string; status: string } | null = null,
   lifecycleStatus = 'ready',
@@ -185,7 +207,7 @@ function mountCopilot(
         CopilotEmptyState: SimpleStub,
         CopilotShareDialog: ShareDialogStub,
         CopilotDataUpdateDialog: SimpleStub,
-        CopilotExecutionSettingsDialog: SimpleStub,
+        CopilotChatSettingsDialog: ChatSettingsDialogStub,
         DangerConfirmDialog: dangerConfirmDialog,
         ElDrawer: SimpleStub,
         ElImage: SimpleStub,
@@ -201,6 +223,8 @@ describe('InsightCopilot question submission', () => {
     canUseChat.value = true
     mocks.routerReplace.mockResolvedValue(undefined)
     mocks.listCopilotSessions.mockResolvedValue([sessionRow()])
+    mocks.fetchCopilotChatDataFreshness.mockReset().mockResolvedValue(null)
+    mocks.fetchCopilotSession.mockReset()
     mocks.listCopilotAssistants.mockResolvedValue([{
       uuid: 'assistant-1',
       name: 'Backup Assistant',
@@ -242,6 +266,145 @@ describe('InsightCopilot question submission', () => {
     visibilityRestores.splice(0).forEach(restore => restore())
     vi.useRealTimers()
     localStorage.removeItem(CHAT_PREFERENCES_KEY)
+  })
+
+  it('keeps saved Chat data settings when an older list poll returns late', async () => {
+    vi.useFakeTimers()
+    const oldSnapshot = '2026-08-11T08:00:00Z'
+    const oldRow = {
+      ...sessionRow(),
+      snapshot_created_at: oldSnapshot,
+      data_update: {
+        status: 'pending', phase: 'validate', applied_snapshot_id: 10, target_snapshot_id: 11,
+        error: '', auto_update_enabled: true,
+      },
+    }
+    const polled = deferred<Array<typeof oldRow>>()
+    mocks.listCopilotSessions.mockResolvedValue([oldRow]).mockResolvedValueOnce([oldRow])
+      .mockImplementationOnce(() => polled.promise)
+    const i18n = createI18n({ legacy: false, locale: 'en', messages: { en } })
+    const wrapper = mountCopilot(i18n, ChatDataProbeSidebar)
+    try {
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(mocks.listCopilotSessions).toHaveBeenCalledTimes(2)
+
+      const saved: LensChatDataFreshness = {
+        ...oldRow.data_update, status: 'idle', phase: '', target_snapshot_id: null,
+        auto_update_enabled: false, applied_snapshot_at: oldSnapshot,
+        target_snapshot_at: null, newer_snapshot_available: false, shared_chat_count: 1,
+      }
+      wrapper.getComponent(ChatSettingsDialogStub).vm.$emit('dataSettingsSaved', 444, 12, saved)
+      await nextTick()
+      const probe = wrapper.get('[data-chat-id="444"]')
+      expect(probe.attributes('data-auto')).toBe('false')
+
+      polled.resolve([oldRow])
+      await flushPromises()
+      expect(probe.attributes('data-auto')).toBe('false')
+      expect(probe.attributes('data-status')).toBe('idle')
+      expect(probe.attributes('data-snapshot')).toBe(oldSnapshot)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('refreshes all snapshot details when automatic completion is first seen by freshness', async () => {
+    const before = {
+      ...sessionRow(),
+      analysis_type: 'knowledge_qa',
+      snapshot_created_at: '2026-08-11T08:00:00Z',
+      snapshot_size_bytes: 10,
+      data_context: { backup_source_snapshot_id: 10 },
+      document_conversion: { counts: { success: 1 } },
+      data_update: {
+        status: 'idle', phase: '', applied_snapshot_id: 10, target_snapshot_id: null,
+        error: '', auto_update_enabled: true,
+      },
+    }
+    const completed = {
+      ...before,
+      snapshot_created_at: '2026-08-12T08:00:00Z',
+      snapshot_size_bytes: 20,
+      data_context: { backup_source_snapshot_id: 11 },
+      document_conversion: { counts: { success: 2 } },
+      data_update: { ...before.data_update, status: 'complete', phase: 'complete', applied_snapshot_id: 11 },
+    }
+    const detail = deferred<typeof completed>()
+    mocks.listCopilotSessions.mockResolvedValue([before])
+    mocks.fetchCopilotChatDataFreshness.mockResolvedValueOnce({
+      ...completed.data_update, applied_snapshot_at: completed.snapshot_created_at,
+      target_snapshot_at: null, newer_snapshot_available: false, shared_chat_count: 1,
+    })
+    mocks.fetchCopilotSession.mockReturnValueOnce(detail.promise)
+    const i18n = createI18n({ legacy: false, locale: 'en', messages: { en } })
+    const wrapper = mountCopilot(i18n, ChatDataProbeSidebar)
+    try {
+      await flushPromises()
+      expect(mocks.fetchCopilotSession).toHaveBeenCalledExactlyOnceWith(444)
+      const probe = wrapper.get('[data-chat-id="444"]')
+      expect(probe.attributes('data-snapshot')).toBe(before.snapshot_created_at)
+      expect(probe.attributes('data-size')).toBe('10')
+
+      detail.resolve(completed)
+      await flushPromises()
+      expect(probe.attributes('data-status')).toBe('complete')
+      expect(probe.attributes('data-snapshot')).toBe(completed.snapshot_created_at)
+      expect(probe.attributes('data-size')).toBe('20')
+      expect(probe.attributes('data-converted')).toBe('2')
+      expect(probe.attributes('data-context-snapshot')).toBe('11')
+      expect(mocks.listCopilotSessions).toHaveBeenCalledOnce()
+
+      // The response to an earlier Analysis Settings save still contains the
+      // old snapshot, but only the execution fields belong to that response.
+      wrapper.getComponent(ChatSettingsDialogStub).vm.$emit('executionSaved', {
+        ...before,
+        analysis_type: 'code_analysis',
+      })
+      await nextTick()
+      expect(probe.attributes('data-analysis-type')).toBe('code_analysis')
+      expect(probe.attributes('data-status')).toBe('complete')
+      expect(probe.attributes('data-snapshot')).toBe(completed.snapshot_created_at)
+      expect(probe.attributes('data-size')).toBe('20')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('ignores earlier Chat freshness after a newer list poll applies a terminal state', async () => {
+    vi.useFakeTimers()
+    const snapshot = '2026-08-11T08:00:00Z'
+    const oldRow = {
+      ...sessionRow(),
+      snapshot_created_at: snapshot,
+      data_update: {
+        status: 'running', phase: 'convert', applied_snapshot_id: 10, target_snapshot_id: 11,
+        error: '', auto_update_enabled: true,
+      },
+    }
+    const freshness = deferred<LensChatDataFreshness>()
+    mocks.fetchCopilotChatDataFreshness.mockReturnValueOnce(freshness.promise)
+    mocks.listCopilotSessions.mockResolvedValue([{
+      ...oldRow, data_update: { ...oldRow.data_update, status: 'failed' },
+    }]).mockResolvedValueOnce([oldRow])
+    const i18n = createI18n({ legacy: false, locale: 'en', messages: { en } })
+    const wrapper = mountCopilot(i18n, ChatDataProbeSidebar)
+    try {
+      await flushPromises()
+      expect(mocks.fetchCopilotChatDataFreshness).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(5000)
+      const probe = wrapper.get('[data-chat-id="444"]')
+      expect(probe.attributes('data-status')).toBe('failed')
+
+      freshness.resolve({
+        ...oldRow.data_update, applied_snapshot_at: snapshot, target_snapshot_at: null,
+        newer_snapshot_available: false, shared_chat_count: 1,
+      })
+      await flushPromises()
+      expect(probe.attributes('data-status')).toBe('failed')
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('does not request creation-only catalogs or navigate to New Chat for a read-only empty history', async () => {

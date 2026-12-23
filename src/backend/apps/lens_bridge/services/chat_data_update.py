@@ -3,24 +3,32 @@
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 
 from django.db import transaction
 from django.utils import timezone
-from rest_framework.exceptions import ValidationError
+from django.utils.dateparse import parse_datetime
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from common.errors import AppError
 from apps.iam.models import Organization
 from apps.lens_bridge.models import (
+    LensGatewayChatUpdateSlot,
     LensGatewayLink,
     LensKnowledgeSource,
     LensSessionLink,
     LensWorkspaceBinding,
 )
-from apps.lens_bridge.services import ingest_policy, managed_datasource
-from apps.lens_bridge.services import knowledge_source_sync
+from apps.lens_bridge.services import (
+    gateway_chat_queue,
+    ingest_policy,
+    knowledge_source_sync,
+    managed_datasource,
+    sl_client,
+)
 from apps.lens_bridge.services.knowledge_source_sync import (
     _path_parts,
     map_scope_to_workspace,
@@ -41,7 +49,26 @@ from apps.restore.services import interface as restore_services
 
 UPDATE_STATE_KEY = "chat_data_update"
 UPDATE_CLAIM_TTL = timedelta(hours=3)
+MAX_AUTO_RETRIES = 2
+_UPDATE_STOP_REQUEST_INTERVAL = timedelta(minutes=1)
+_UPDATE_STOP_REQUEST_TIMEOUT_SECONDS = 10
+_CONVERSION_TERMINAL_STATUSES = {"SUCCESS", "FAILURE", "REVOKED"}
+_CONVERSION_STOP_PENDING = (
+    "Document conversion status is unresolved. The system is checking whether "
+    "it has stopped before allowing this update to be retried."
+)
+_CONVERSION_STOPPED = (
+    "The previous document conversion has stopped. Retry this snapshot from the Chat menu."
+)
 logger = logging.getLogger(__name__)
+
+
+class AutomaticUpdateDeferred(Exception):
+    """The automatic candidate is no longer eligible or has to wait for a slot."""
+
+
+class RetryableScopeTaskError(ValidationError):
+    """The read-only scope task terminated with a retryable error."""
 
 
 @dataclass(frozen=True)
@@ -264,20 +291,31 @@ def resolve_update_scopes(
 
 
 @transaction.atomic
-def prepare_chat_data_update(*, chat: LensSessionLink, snapshot_id: int) -> dict:
+def prepare_chat_data_update(
+    *, chat: LensSessionLink, snapshot_id: int, automatic: bool = False,
+) -> dict:
     """Pin one target and journal an idempotent update request.
 
     Snapshot admission obtains the source/snapshot locks before the KS lock,
     matching the restore and source-reset lock order.
     """
 
-    target, scopes = resolve_update_scopes(chat=chat, snapshot_id=snapshot_id)
-    knowledge_source_id = chat.knowledge_source_id
+    original_ks = chat.knowledge_source
+    if original_ks is None:
+        raise ValidationError({"chat": "Chat data is not ready for an update."})
+    original_snapshot = original_ks.pinned_snapshot_id or original_ks.backup_source_snapshot_id
+    scopes: tuple[UpdateScope, ...] = ()
+    if not automatic:
+        _, scopes = resolve_update_scopes(chat=chat, snapshot_id=snapshot_id)
+    knowledge_source_id = original_ks.pk
     acquire_snapshot_usage(
         organization_id=chat.organization_id,
-        snapshot_id=target.id,
+        snapshot_id=snapshot_id,
         consumer_type=SnapshotUsageLease.ConsumerType.CHAT_UPDATE,
         consumer_id=knowledge_source_id,
+    )
+    gateway = LensGatewayLink.objects.select_for_update().get(
+        pk=original_ks.gateway_link_id,
     )
     ks = (
         LensKnowledgeSource.objects.select_for_update()
@@ -299,48 +337,78 @@ def prepare_chat_data_update(*, chat: LensSessionLink, snapshot_id: int) -> dict
     state = dict(ks.sync_state_json or {})
     update = dict(state.get(UPDATE_STATE_KEY) or {})
     previous_target = update.get("target_snapshot_id")
+    if automatic:
+        from apps.lens_bridge.services.chat_auto_update import (
+            assert_background_update_access,
+            newer_complete_snapshot,
+        )
+
+        if (
+            not ks.chat_auto_update_enabled or ks.chat_auto_update_error
+            or update.get("status") in {"pending", "running", "failed", "abandoned"}
+            or not chat.hfl_user.is_active
+        ):
+            raise AutomaticUpdateDeferred
+        newest = newer_complete_snapshot(chat=chat, ks=ks)
+        if newest is None or newest.pk != snapshot_id:
+            raise AutomaticUpdateDeferred
+        assert_background_update_access(
+            organization=chat.organization, user=chat.hfl_user,
+            snapshot_id=snapshot_id, gateway_link_id=gateway.id,
+        )
     if update.get("status") in {"pending", "running"}:
-        if previous_target == target.id:
+        if previous_target == snapshot_id:
             return update
         raise ValidationError(
             {"snapshot_id": "Another Chat data update is in progress."}
         )
-    if update.get("status") == "complete" and previous_target == target.id:
+    if update.get("status") == "complete" and previous_target == snapshot_id:
         release_snapshot_usage(
-            snapshot_id=target.id,
+            snapshot_id=snapshot_id,
             consumer_type=SnapshotUsageLease.ConsumerType.CHAT_UPDATE,
             consumer_id=ks.id,
         )
         return update
-    if update.get("status") == "failed" and previous_target != target.id:
+    if update.get("status") == "failed" and previous_target != snapshot_id:
         raise ValidationError(
             {
                 "snapshot_id": "Retry the unfinished snapshot update before selecting another."
             }
         )
+    if original_snapshot != (ks.pinned_snapshot_id or ks.backup_source_snapshot_id):
+        if automatic:
+            raise AutomaticUpdateDeferred
+        raise ValidationError({"snapshot_id": "Chat data has changed. Refresh and try again."})
     if (
         update.get("status") not in {"failed", "pending", "running"}
-        and (ks.pinned_snapshot_id or ks.backup_source_snapshot_id) == target.id
+        and (ks.pinned_snapshot_id or ks.backup_source_snapshot_id) == snapshot_id
     ):
         raise ValidationError({"snapshot_id": "This snapshot is already applied."})
     if ks.status not in {
         LensKnowledgeSource.Status.READY,
         LensKnowledgeSource.Status.DEGRADED,
     }:
+        if automatic:
+            raise AutomaticUpdateDeferred
         raise ValidationError({"chat": "Chat data is already being prepared."})
     previous_conversion = dict(state.get("conversion") or {})
-    if previous_conversion and str(
-        previous_conversion.get("status") or ""
-    ).upper() not in {
-        "SUCCESS",
-        "FAILURE",
-        "REVOKED",
-    }:
+    if update.get("status") == "failed" and update.get("conversion_stop_pending"):
+        raise ValidationError({"chat": _CONVERSION_STOP_PENDING})
+    if (
+        previous_conversion
+        and _conversion_status(previous_conversion) not in _CONVERSION_TERMINAL_STATUSES
+    ):
+        if automatic:
+            raise AutomaticUpdateDeferred
         raise ValidationError(
             {"chat": "Previous document conversion is still running."}
         )
     if update.get("status") == "failed":
         update["status"] = "pending"
+        # A user-requested retry takes manual priority and is never cancelled
+        # by switching off automatic updates.
+        update["automatic"] = False
+        update["requested_by_user_id"] = chat.hfl_user_id
         update["retry_count"] = int(update.get("retry_count") or 0) + 1
         if update.get("phase") == "validate":
             update["validation_generation"] = (
@@ -348,6 +416,18 @@ def prepare_chat_data_update(*, chat: LensSessionLink, snapshot_id: int) -> dict
             )
             update.pop("validation_task_id", None)
     else:
+        generation = int(update.get("generation") or 0) + 1
+        if automatic:
+            if not gateway_chat_queue.try_acquire_chat_update_slot(
+                gateway=gateway,
+                knowledge_source_id=ks.id,
+                generation=generation,
+                automatic=True,
+            ):
+                # Roll back the target snapshot pin and reselect at next admission.
+                raise AutomaticUpdateDeferred
+            chat.knowledge_source = ks
+            _, scopes = resolve_update_scopes(chat=chat, snapshot_id=snapshot_id)
         previous_status = ks.status
         if update.get("status") == "abandoned":
             previous_status = update.get("previous_status") or ks.status
@@ -356,14 +436,15 @@ def prepare_chat_data_update(*, chat: LensSessionLink, snapshot_id: int) -> dict
             "phase": "validate",
             "new_request": True,
             "previous_status": previous_status,
-            "target_snapshot_id": target.id,
+            "target_snapshot_id": snapshot_id,
             "applied_snapshot_id": (
                 update.get("applied_snapshot_id")
                 or ks.pinned_snapshot_id
                 or ks.backup_source_snapshot_id
             ),
-            "generation": int(update.get("generation") or 0) + 1,
+            "generation": generation,
             "retry_count": 0,
+            "automatic": automatic,
             "requested_by_user_id": chat.hfl_user_id,
             "scopes": [
                 {
@@ -433,7 +514,7 @@ def abandon_chat_data_update(*, chat: LensSessionLink) -> dict:
             raise ValidationError({"chat": "Only a failed update can be abandoned."})
         if not assess_chat_restore_stop(
             locked, request_cancel=False
-        ).confirmed or not managed_datasource.conversion_stop_confirmed(locked):
+        ).confirmed or not _confirm_update_conversion_stop(locked):
             raise ValidationError(
                 {"chat": "Wait for the previous update tasks to stop."}
             )
@@ -462,11 +543,60 @@ def abandon_chat_data_update(*, chat: LensSessionLink) -> dict:
             consumer_type=SnapshotUsageLease.ConsumerType.CHAT_UPDATE,
             consumer_id=ks.id,
         )
+        gateway_chat_queue.release_chat_update_slot(
+            knowledge_source_id=ks.id, generation=int(latest.get("generation") or 1),
+        )
         return latest
 
 
 @transaction.atomic
+def _admit_pending_update(*, organization_id: int, knowledge_source_id: int) -> bool:
+    """Do not hold the Gateway lock across remote stop confirmation."""
+    candidate = (
+        LensKnowledgeSource.objects.filter(pk=knowledge_source_id, organization_id=organization_id)
+        .values_list("gateway_link_id", "sync_state_json__chat_data_update__status").first()
+    )
+    if candidate is None:
+        return False
+    gateway_id, status = candidate
+    if status == "running":
+        return True
+    if status != "pending":
+        return False
+    gateway = LensGatewayLink.objects.select_for_update().get(pk=gateway_id)
+    ks = LensKnowledgeSource.objects.select_for_update().filter(
+        pk=knowledge_source_id, organization_id=organization_id,
+        lifecycle_status=LensKnowledgeSource.LifecycleStatus.READY,
+    ).first()
+    if ks is None:
+        return False
+    update = (ks.sync_state_json or {}).get(UPDATE_STATE_KEY) or {}
+    if update.get("status") == "running":
+        return True
+    if update.get("status") != "pending":
+        return False
+    if ks.sync_next_poll_at and ks.sync_next_poll_at > timezone.now():
+        return False
+    return gateway_chat_queue.try_acquire_chat_update_slot(
+        gateway=gateway,
+        knowledge_source_id=ks.pk,
+        generation=int(update.get("generation") or 1),
+        automatic=bool(update.get("automatic")),
+    )
+
+
 def _claim_update(*, organization_id: int, knowledge_source_id: int) -> str | None:
+    if not _admit_pending_update(
+        organization_id=organization_id, knowledge_source_id=knowledge_source_id,
+    ):
+        return None
+    return _claim_admitted_update(
+        organization_id=organization_id, knowledge_source_id=knowledge_source_id,
+    )
+
+
+@transaction.atomic
+def _claim_admitted_update(*, organization_id: int, knowledge_source_id: int) -> str | None:
     ks = (
         LensKnowledgeSource.all_objects.select_for_update()
         .filter(
@@ -487,6 +617,11 @@ def _claim_update(*, organization_id: int, knowledge_source_id: int) -> str | No
         ks.sync_next_poll_at and ks.sync_next_poll_at > now
     ):
         return None
+    if update.get("status") == "pending" and not LensGatewayChatUpdateSlot.objects.filter(
+        knowledge_source_id=ks.pk,
+        generation=int(update.get("generation") or 1),
+    ).exists():
+        return None
 
     def fail_unsafe_retry(message: str) -> None:
         update["status"] = "failed"
@@ -501,7 +636,10 @@ def _claim_update(*, organization_id: int, knowledge_source_id: int) -> str | No
 
     def conversion_stopped() -> bool:
         try:
-            return managed_datasource.conversion_stop_confirmed(ks)
+            conversion = (ks.sync_state_json or {}).get("conversion") or {}
+            return bool(_confirmed_conversion_status(conversion)) or (
+                managed_datasource.conversion_stop_confirmed(ks)
+            )
         except Exception:
             return False
 
@@ -509,23 +647,11 @@ def _claim_update(*, organization_id: int, knowledge_source_id: int) -> str | No
         update.get("status") == "pending" or update.get("new_request")
     ):
         previous_conversion = dict(state.get("conversion") or {})
-        if previous_conversion and str(
-            previous_conversion.get("status") or ""
-        ).upper() not in {
-            "SUCCESS",
-            "FAILURE",
-            "REVOKED",
-        }:
+        previous_status = _conversion_status(previous_conversion)
+        if previous_conversion and previous_status not in _CONVERSION_TERMINAL_STATUSES:
             fail_unsafe_retry("An earlier conversion is still running.")
             return None
-        if (
-            str(previous_conversion.get("status") or "").upper()
-            in {
-                "FAILURE",
-                "REVOKED",
-            }
-            and not conversion_stopped()
-        ):
+        if previous_status in {"FAILURE", "REVOKED"} and not conversion_stopped():
             fail_unsafe_retry("The previous conversion has not stopped.")
             return None
         previous_restore = state.get("restore_record_id")
@@ -552,6 +678,9 @@ def _claim_update(*, organization_id: int, knowledge_source_id: int) -> str | No
             # Retry uses a new idempotency generation only after the previous
             # restore has reached a terminal failure, never while it is unknown.
             update["generation"] = int(update.get("generation") or 1) + 1
+            LensGatewayChatUpdateSlot.objects.filter(
+                knowledge_source=ks,
+            ).update(generation=update["generation"])
             state.pop("restore_record_id", None)
             state.pop("snapshot_id_used", None)
             state.pop("restore_scope_status", None)
@@ -565,18 +694,22 @@ def _claim_update(*, organization_id: int, knowledge_source_id: int) -> str | No
         state.pop("conversion", None)
     elif update.get("phase") == "convert" and update.get("status") == "pending":
         previous_conversion = dict(state.get("conversion") or {})
-        previous_status = str(previous_conversion.get("status") or "").upper()
+        previous_status = _conversion_status(previous_conversion)
         if previous_status in {"FAILURE", "REVOKED"}:
             if not conversion_stopped():
                 fail_unsafe_retry("The previous conversion has not stopped.")
                 return None
             state.pop("conversion", None)
-        elif previous_status == "SUCCESS" and int(
-            (previous_conversion.get("summary") or {}).get("failed") or 0
+        # A stop check can prove SUCCESS without the final conversion summary.
+        # Keep that task so the normal poll can fetch and apply its actual result.
+        elif (
+            str(previous_conversion.get("status") or "").upper() == "SUCCESS"
+            and int((previous_conversion.get("summary") or {}).get("failed") or 0)
         ):
             state.pop("conversion", None)
     token = str(uuid.uuid4())
     update["status"] = "running"
+    update.setdefault("started_at", now.isoformat())
     state[UPDATE_STATE_KEY] = update
     ks.sync_state_json = state
     ks.sync_claim_token = uuid.UUID(token)
@@ -659,6 +792,8 @@ def _finish_update_step(
             update["applied_snapshot_id"] = ks.pinned_snapshot_id
             state["phase"] = "finalize"
             state["last_sync_at"] = timezone.now().isoformat()
+            ks.chat_auto_update_error = ""
+            ks.chat_auto_update_due_at = timezone.now() if ks.chat_auto_update_enabled else None
             ks.status = (
                 LensKnowledgeSource.Status.DEGRADED
                 if update.get("previous_status") == LensKnowledgeSource.Status.DEGRADED
@@ -713,6 +848,8 @@ def _finish_update_step(
                 "sync_claim_token",
                 "sync_claimed_at",
                 "sync_next_poll_at",
+                "chat_auto_update_error",
+                "chat_auto_update_due_at",
                 "updated_at",
             ]
         )
@@ -721,6 +858,10 @@ def _finish_update_step(
                 snapshot_id=ks.pinned_snapshot_id,
                 consumer_type=SnapshotUsageLease.ConsumerType.CHAT_UPDATE,
                 consumer_id=ks.id,
+            )
+        if apply_snapshot or (status == "failed" and update.get("phase") == "validate"):
+            gateway_chat_queue.release_chat_update_slot(
+                knowledge_source_id=ks.id, generation=int(update.get("generation") or 1),
             )
 
 
@@ -957,13 +1098,11 @@ def _validate_target_scopes(
         )
         return {"status": "waiting", "retry_after_seconds": 1}
     if task.status not in {NodeTask.Status.PENDING, NodeTask.Status.RUNNING}:
-        raise ValidationError(
-            {
-                "snapshot_id": snapshot_scope_tasks.snapshot_task_error(
-                    task, default="The selected path could not be checked."
-                )
-            }
+        failure = snapshot_scope_tasks.snapshot_task_failure(
+            task, default="The selected path could not be checked.",
         )
+        error_class = RetryableScopeTaskError if failure.retryable else ValidationError
+        raise error_class({"snapshot_id": failure.message})
     _finish_update_step(
         ks.id,
         token,
@@ -991,9 +1130,15 @@ def run_chat_data_update(*, organization_id: int, knowledge_source_id: int) -> d
         state = dict(ks.sync_state_json or {})
         update = dict(state[UPDATE_STATE_KEY])
         knowledge_source_sync._require_active_lifecycle(ks)
-        if update.get("phase") == "validate":
+        phase = update.get("phase")
+        if update.get("automatic") and (
+            phase == "validate"
+            or (phase == "restore" and not state.get("restore_record_id"))
+        ):
+            _recheck_automatic_access(ks, update)
+        if phase == "validate":
             return _validate_target_scopes(ks=ks, token=token, update=update)
-        if update.get("phase") == "restore":
+        if phase == "restore":
             knowledge_source_sync._run_phase_restore_snapshot(
                 org=ks.organization, ks=ks, sync_state=state
             )
@@ -1005,7 +1150,7 @@ def run_chat_data_update(*, organization_id: int, knowledge_source_id: int) -> d
                 next_poll_at=timezone.now(),
             )
             return {"status": "waiting", "retry_after_seconds": 1}
-        if update.get("phase") != "convert":
+        if phase != "convert":
             raise ValueError("Unknown Chat data update phase.")
         knowledge_source_sync._require_active_lifecycle(ks)
         if not knowledge_source_sync.managed_conversion_enabled(
@@ -1016,8 +1161,15 @@ def run_chat_data_update(*, organization_id: int, knowledge_source_id: int) -> d
             )
         policy = ingest_policy.normalize_ingest_policy(ks.ingest_policy_json)
         conversion = ingest_policy.conversion_payload_for_sl(policy)
+
+        def guard_conversion_dispatch() -> None:
+            knowledge_source_sync._require_active_lifecycle(ks)
+            if update.get("automatic"):
+                _recheck_automatic_access(ks, update)
+
         summary = managed_datasource.convert_documents(
-            ks=ks, sync_state=state, conversion=conversion, force=False
+            ks=ks, sync_state=state, conversion=conversion, force=False,
+            update_dispatch_guard=guard_conversion_dispatch,
         )
         if not isinstance(summary, dict) or "failed" not in summary:
             raise RuntimeError(
@@ -1037,6 +1189,19 @@ def run_chat_data_update(*, organization_id: int, knowledge_source_id: int) -> d
         knowledge_source_sync.KnowledgeSourceSyncPending,
         managed_datasource.ManagedDatasourcePending,
     ) as exc:
+        conversion = (ks.sync_state_json or {}).get("conversion") or {}
+        if (
+            phase == "convert"
+            and conversion.get("reconciliation_attention_at")
+            and LensGatewayChatUpdateSlot.objects.filter(knowledge_source_id=ks.pk).exists()
+        ):
+            _finish_update_step(
+                ks.pk, token, status="failed", error=_CONVERSION_STOP_PENDING,
+                progress={"conversion_stop_pending": True},
+            )
+            return {"status": "failed", "error": _CONVERSION_STOP_PENDING}
+        if update.get("automatic") and isinstance(exc.__cause__, sl_client.LensBridgeUnavailable):
+            return _retry_automatic_update(ks, token, update)
         delay = int(getattr(exc, "retry_after_seconds", 5))
         _finish_update_step(
             ks.id,
@@ -1046,8 +1211,19 @@ def run_chat_data_update(*, organization_id: int, knowledge_source_id: int) -> d
         )
         return {"status": "waiting", "retry_after_seconds": delay}
     except Exception as exc:
+        if update.get("automatic") and (
+            isinstance(exc, (sl_client.LensBridgeUnavailable, RetryableScopeTaskError))
+            or (isinstance(exc, AppError) and exc.retryable and update.get("phase") == "validate")
+        ):
+            return _retry_automatic_update(ks, token, update, cause=exc)
         logger.exception("Chat data update failed ks_id=%s", ks.id)
-        if (
+        if isinstance(exc, PermissionDenied):
+            detail = str(exc.detail)
+        elif isinstance(exc, ValidationError) and update.get("phase") == "validate":
+            from apps.lens_bridge.services.chat_auto_update import first_error_message
+
+            detail = first_error_message(exc.detail)
+        elif (
             isinstance(exc, AppError)
             and exc.code == "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE"
         ):
@@ -1080,3 +1256,235 @@ def run_chat_data_update(*, organization_id: int, knowledge_source_id: int) -> d
             detail = "The selected paths could not be verified in the new snapshot."
         _finish_update_step(ks.id, token, status="failed", error=detail)
         return {"status": "failed", "error": detail}
+
+
+def _retry_automatic_update(
+    ks: LensKnowledgeSource, token: str, update: dict, *, cause: Exception | None = None,
+) -> dict:
+    """Retry the pinned operation without resetting restore or conversion identity."""
+    attempts = int(update.get("auto_retry_count") or update.get("auto_transport_retries") or 0)
+    if attempts < MAX_AUTO_RETRIES:
+        delay = 30 * (attempts + 1)
+        progress: dict[str, int | str] = {"auto_retry_count": attempts + 1}
+        if isinstance(cause, RetryableScopeTaskError):
+            # Only this read-only task is known terminal. Rotate its correlation
+            # so we do not rediscover the same timeout on every retry.
+            progress.update(
+                validation_task_id="",
+                validation_generation=int(update.get("validation_generation") or 0) + 1,
+            )
+        _finish_update_step(
+            ks.pk, token, status="running",
+            next_poll_at=timezone.now() + timedelta(seconds=delay),
+            progress=progress,
+        )
+        return {"status": "waiting", "retry_after_seconds": delay}
+    failure_progress: dict[str, bool] = {}
+    detail = (
+        "A temporary service error interrupted the update. Retry this snapshot from the Chat menu."
+    )
+    if update.get("phase") == "convert" and (ks.sync_state_json or {}).get("conversion"):
+        detail = _CONVERSION_STOP_PENDING
+        failure_progress["conversion_stop_pending"] = True
+    elif isinstance(cause, RetryableScopeTaskError):
+        from apps.lens_bridge.services.chat_auto_update import first_error_message
+
+        detail = first_error_message(cause.detail)
+    elif isinstance(cause, AppError) and cause.title:
+        detail = cause.title
+    _finish_update_step(ks.pk, token, status="failed", error=detail, progress=failure_progress)
+    return {"status": "failed", "error": detail}
+
+
+def _recheck_automatic_access(ks: LensKnowledgeSource, update: dict) -> None:
+    """Do not let a delayed background job use consent from a departed owner."""
+    from apps.lens_bridge.services.chat_auto_update import assert_background_update_access
+
+    actor = LensSessionLink.objects.filter(
+        organization_id=ks.organization_id,
+        knowledge_source_id=ks.pk,
+        hfl_user_id=update["requested_by_user_id"],
+        hfl_user__is_active=True,
+        lifecycle_status=LensSessionLink.LifecycleStatus.READY,
+    ).select_related("hfl_user").first()
+    if actor is None:
+        raise PermissionDenied("The Chat owner can no longer authorize this automatic update.")
+    assert_background_update_access(
+        organization=ks.organization, user=actor.hfl_user,
+        snapshot_id=update["target_snapshot_id"], gateway_link_id=ks.gateway_link_id,
+    )
+
+
+def _confirmed_conversion_status(conversion: dict) -> str:
+    if conversion.get("resume_pending") or conversion.get("resume_busy_task_id"):
+        return ""
+    evidence = conversion.get("chat_update_stop_evidence") or {}
+    status = evidence.get("status")
+    if (
+        conversion.get("task_id")
+        and evidence.get("task_id") == str(conversion["task_id"])
+        and status in _CONVERSION_TERMINAL_STATUSES
+    ):
+        return status
+    return ""
+
+
+def _conversion_status(conversion: dict) -> str:
+    if conversion.get("resume_pending") or conversion.get("resume_busy_task_id"):
+        return "RESUMING"
+    return _confirmed_conversion_status(conversion) or str(conversion.get("status") or "").upper()
+
+
+def _request_failed_update_conversion_stop(
+    ks: LensKnowledgeSource, assessment: managed_datasource.ConversionStopAssessment,
+) -> None:
+    """Reissue a lost stop only for an update's resolved, failed conversion."""
+    if (
+        assessment.confirmed
+        or not ks.sl_datasource_uuid
+        or not assessment.task_id
+        or assessment.remote_status != "FAILURE"
+        or assessment.reason not in {"structured_stop_unconfirmed", "terminal_stop_unconfirmed"}
+    ):
+        return
+    state = dict(ks.sync_state_json or {})
+    conversion = dict(state.get("conversion") or {})
+    if conversion.get("resume_pending") or conversion.get("task_id") != assessment.task_id:
+        return
+    previous_request = conversion.get("chat_update_stop_request") or {}
+    last_requested = parse_datetime(previous_request.get("requested_at") or "")
+    now = timezone.now()
+    if (
+        previous_request.get("task_id") == assessment.task_id
+        and last_requested
+        and now - last_requested < _UPDATE_STOP_REQUEST_INTERVAL
+    ):
+        return
+    conversion["chat_update_stop_request"] = {
+        "task_id": assessment.task_id,
+        "requested_at": now.isoformat(),
+    }
+    state["conversion"] = conversion
+    ks.sync_state_json = state
+    # Record attempts even if the response is lost. A successful POST is not
+    # stop evidence; the next read must still verify that the executor stopped.
+    ks.save(update_fields=["sync_state_json"])
+    try:
+        sl_client.cancel_managed_datasource_conversion(
+            str(ks.sl_datasource_uuid), task_id=assessment.task_id,
+            deadline=time.monotonic() + _UPDATE_STOP_REQUEST_TIMEOUT_SECONDS,
+        )
+    except sl_client.LensBridgeError:
+        logger.warning(
+            "Chat update conversion stop request deferred ks_id=%s task_id=%s",
+            ks.pk, assessment.task_id,
+        )
+
+
+@transaction.atomic
+def request_deleting_update_conversion_stop(
+    *,
+    knowledge_source_id: int,
+    teardown_claim_token: str,
+    assessment: managed_datasource.ConversionStopAssessment,
+) -> None:
+    """Share exact-stop retry with teardown without weakening its stop barrier."""
+    if assessment.remote_status != "FAILURE" or not assessment.task_id:
+        return
+    ks = LensKnowledgeSource.all_objects.select_for_update(skip_locked=True).filter(
+        pk=knowledge_source_id,
+        lifecycle_status=LensKnowledgeSource.LifecycleStatus.DELETING,
+        teardown_claim_token=teardown_claim_token,
+    ).first()
+    if ks is None:
+        return
+    if (
+        ks.sync_claim_token and ks.sync_claimed_at
+        and ks.sync_claimed_at > timezone.now() - UPDATE_CLAIM_TTL
+    ):
+        # A worker could still be recording an in-flight Start or Resume.
+        return
+    update = (ks.sync_state_json or {}).get(UPDATE_STATE_KEY) or {}
+    if update.get("phase") != "convert" or not LensGatewayChatUpdateSlot.objects.filter(
+        knowledge_source=ks, generation=int(update.get("generation") or 1),
+    ).exists():
+        return
+    _request_failed_update_conversion_stop(ks, assessment)
+
+
+def _confirm_update_conversion_stop(
+    ks: LensKnowledgeSource, *, request_failed_stop: bool = False,
+) -> bool:
+    """Persist authoritative stop evidence without inventing a conversion result."""
+    conversion = (ks.sync_state_json or {}).get("conversion") or {}
+    if _confirmed_conversion_status(conversion):
+        return True
+    assessment = managed_datasource.assess_conversion_stop(ks)
+    if not assessment.confirmed:
+        if request_failed_stop:
+            _request_failed_update_conversion_stop(ks, assessment)
+        return False
+    # The stop check can recover and persist the task id of a STARTING operation.
+    ks.refresh_from_db(fields=["sync_state_json"])
+    state = dict(ks.sync_state_json or {})
+    conversion = dict(state.get("conversion") or {})
+    if assessment.task_id:
+        if (
+            assessment.task_id != str(conversion.get("task_id") or "")
+            or assessment.remote_status not in _CONVERSION_TERMINAL_STATUSES
+        ):
+            return False
+        conversion["chat_update_stop_evidence"] = {
+            "task_id": assessment.task_id,
+            "status": assessment.remote_status,
+        }
+        conversion.pop("resume_busy_task_id", None)
+        state["conversion"] = conversion
+        ks.sync_state_json = state
+        ks.save(update_fields=["sync_state_json"])
+    return True
+
+
+@transaction.atomic
+def reconcile_update_slot(*, knowledge_source_id: int) -> bool:
+    """Release failed or deleted updates only after the workspace writers stop."""
+    from apps.lens_bridge.services.knowledge_source_teardown import (
+        assess_chat_restore_stop,
+        chat_workspace_quarantine_confirmed,
+    )
+
+    ks = LensKnowledgeSource.all_objects.select_for_update(skip_locked=True).filter(
+        pk=knowledge_source_id,
+    ).first()
+    if ks is None:
+        return False
+    slot = LensGatewayChatUpdateSlot.objects.filter(knowledge_source=ks).first()
+    if slot is None:
+        return False
+    update = (ks.sync_state_json or {}).get(UPDATE_STATE_KEY) or {}
+    stopped = ks.lifecycle_status == LensKnowledgeSource.LifecycleStatus.DELETED or (
+        ks.lifecycle_status == LensKnowledgeSource.LifecycleStatus.DELETING
+        and chat_workspace_quarantine_confirmed(ks.teardown_state_json)
+    )
+    if not stopped and update.get("status") == "failed":
+        if ks.sync_claim_token and ks.sync_claimed_at and ks.sync_claimed_at > timezone.now() - UPDATE_CLAIM_TTL:
+            return False
+        stopped = (
+            assess_chat_restore_stop(ks, request_cancel=False).confirmed
+            and _confirm_update_conversion_stop(ks, request_failed_stop=True)
+        )
+    if not stopped:
+        LensGatewayChatUpdateSlot.objects.filter(pk=slot.pk).update(updated_at=timezone.now())
+        return False
+    if ks.lifecycle_status == LensKnowledgeSource.LifecycleStatus.READY:
+        state = dict(ks.sync_state_json or {})
+        update = dict(state.get(UPDATE_STATE_KEY) or {})
+        if update.pop("conversion_stop_pending", False):
+            update["error"] = _CONVERSION_STOPPED
+            state[UPDATE_STATE_KEY] = update
+            ks.sync_state_json = state
+            ks.save(update_fields=["sync_state_json", "updated_at"])
+    gateway_chat_queue.release_chat_update_slot(
+        knowledge_source_id=ks.pk, generation=slot.generation,
+    )
+    return True

@@ -54,6 +54,7 @@ from apps.lens_bridge.api.serializers import (
     LensSessionCreateSerializer,
     LensSessionReuseSerializer,
     LensChatDataUpdateSerializer,
+    LensChatDataUpdateSettingsSerializer,
     LensSnapshotBrowseCreateSerializer,
     LensSessionLinkSerializer,
     LensSessionTitleSerializer,
@@ -1630,6 +1631,8 @@ class _LensCopilotSessionViewSetBase(OrgScopedMixin, viewsets.ViewSet):
             "upload_attachment",
         ):
             return [IsAuthenticated(), IsOrgOperator()]
+        if self.action == "data_update_settings" and self.request.method == "PATCH":
+            return [IsAuthenticated(), IsOrgOperator()]
         if self.action == "attachment_content" and self.request.method == "DELETE":
             return [IsAuthenticated(), IsOrgOperator()]
         return super().get_permissions()
@@ -1824,6 +1827,7 @@ class _LensCopilotSessionViewSetBase(OrgScopedMixin, viewsets.ViewSet):
                 analysis_mode=body.validated_data.get("analysis_mode"),
                 agent_model_ref=body.validated_data.get("agent_model_ref"),
                 gateway_selection_token=body.validated_data.get("gateway_selection_token"),
+                auto_update_enabled=body.validated_data["auto_update_enabled"],
             )
         except ValidationError:
             raise
@@ -1882,6 +1886,20 @@ class _LensCopilotSessionViewSetBase(OrgScopedMixin, viewsets.ViewSet):
             chat=link, snapshot_id=body.validated_data["snapshot_id"]
         )
         return Response(update, status=status.HTTP_202_ACCEPTED)
+
+    @action(detail=True, methods=["get", "patch"], url_path="data-update-settings")
+    def data_update_settings(self, request, pk=None):
+        from apps.lens_bridge.services import chat_auto_update
+
+        link = self._get_user_link(pk)
+        if request.method == "PATCH":
+            body = LensChatDataUpdateSettingsSerializer(data=request.data)
+            body.is_valid(raise_exception=True)
+            link.knowledge_source = chat_auto_update.configure(
+                link, enabled=body.validated_data["auto_update_enabled"],
+            )
+            return Response(chat_auto_update.freshness(link, include_snapshot_discovery=False))
+        return Response(chat_auto_update.freshness(link))
 
     @action(detail=True, methods=["post"], url_path="abandon-update")
     def abandon_update(self, request, pk=None):

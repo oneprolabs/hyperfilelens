@@ -778,21 +778,10 @@ class LensSessionLinkSerializer(serializers.ModelSerializer):
         return preparation_progress.preparation_progress_for_session(obj)
 
     def get_data_update(self, obj: LensSessionLink) -> dict | None:
+        from apps.lens_bridge.services.chat_auto_update import update_status
+
         ks = obj.knowledge_source
-        if ks is None:
-            return None
-        update = (ks.sync_state_json or {}).get("chat_data_update") or {}
-        return {
-            "status": update.get("status") or "idle",
-            "phase": update.get("phase") or "",
-            "applied_snapshot_id": (
-                update.get("applied_snapshot_id")
-                or ks.pinned_snapshot_id
-                or ks.backup_source_snapshot_id
-            ),
-            "target_snapshot_id": update.get("target_snapshot_id"),
-            "error": str(update.get("error") or "")[:500],
-        }
+        return update_status(ks) if ks is not None else None
 
     def get_data_context(self, obj: LensSessionLink) -> dict:
         return conversion_display.data_context_for_session(
@@ -816,6 +805,7 @@ class LensSessionCreateSerializer(serializers.Serializer):
     title = serializers.CharField(required=False, allow_blank=True, max_length=160)
     backup_config_id = serializers.IntegerField(min_value=1)
     backup_source_snapshot_id = serializers.IntegerField(min_value=1)
+    auto_update_enabled = serializers.BooleanField(required=False, default=False)
     source_scopes = LensKnowledgeSourceScopeSerializer(many=True, min_length=1)
     gateway_mode = serializers.ChoiceField(
         choices=LensSessionLink.GatewaySelectionMode.choices,
@@ -861,6 +851,10 @@ class LensSessionReuseSerializer(serializers.Serializer):
 
 class LensChatDataUpdateSerializer(serializers.Serializer):
     snapshot_id = serializers.IntegerField(min_value=1)
+
+
+class LensChatDataUpdateSettingsSerializer(serializers.Serializer):
+    auto_update_enabled = serializers.BooleanField()
 
 
 class LensSnapshotBrowseCreateSerializer(serializers.Serializer):

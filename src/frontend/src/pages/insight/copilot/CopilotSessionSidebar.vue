@@ -52,7 +52,8 @@ function sessionTitle(row: SessionRow) {
 
 function sessionMeta(row: SessionRow) {
   if (row.data_update?.status === 'failed' || row.data_update?.status === 'abandoned') return t('insight.copilot.dataUpdateFailed')
-  if (['pending', 'running'].includes(row.data_update?.status || '')) return t('insight.copilot.dataUpdating')
+  if (row.data_update?.status === 'pending') return t('insight.copilot.dataUpdateWaiting')
+  if (row.data_update?.status === 'running') return t('insight.copilot.dataUpdating')
   if (sessionIsRecovering(row)) return t('insight.copilot.sessionRecovering')
   if (sessionCleanupBlocked(row)) return t('insight.copilot.sessionRecoveryAttention')
   if (row.lifecycle_status === 'provisioning') return t('insight.copilot.sessionPreparing')

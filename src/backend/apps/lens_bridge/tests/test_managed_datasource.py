@@ -273,6 +273,51 @@ class ManagedDatasourceTests(SimpleTestCase):
             managed_datasource.conversion_stop_confirmed(knowledge_source)
         )
 
+    def test_structured_stop_proves_exact_executor_is_fenced(self):
+        ks = self._knowledge_source()
+        ks.sl_datasource_uuid = self.datasource_uuid
+        ks.sync_state_json = {"conversion": {"task_id": "convert-1"}}
+        metadata = {
+            "datasource_uuid": str(self.datasource_uuid),
+            "stop_confirmation_state": "confirmed",
+            "stop_confirmation_task_id": "convert-1",
+            "stop_confirmation_source": "lensnode_absent_fenced",
+            "stop_confirmed_at": "2026-08-03T04:00:00Z",
+        }
+        proof = {"task_id": "convert-1", "status": "REVOKED", "metadata": metadata}
+        self.assertTrue(managed_datasource.assess_conversion_stop(ks, task_response=proof).confirmed)
+        for override in (
+            {"stop_confirmation_task_id": "other-task"},
+            {"datasource_uuid": "other-source"},
+            {"stop_confirmed_at": ""},
+            {"stop_confirmation_source": "lensnode_active_operations_absent"},
+        ):
+            with self.subTest(override=override):
+                assessment = managed_datasource.assess_conversion_stop(
+                    ks, task_response={**proof, "metadata": {**metadata, **override}},
+                )
+                self.assertFalse(assessment.confirmed)
+
+    def test_unconfirmed_stop_cannot_be_overridden_by_legacy_proof(self):
+        ks = self._knowledge_source()
+        ks.sync_state_json = {"conversion": {"task_id": "convert-1"}}
+        proof = {
+            "task_id": "convert-1", "status": "FAILURE",
+            "metadata": {
+                "stop_confirmation_state": "unconfirmed",
+                "completion_source": "lensnode_callback",
+                "stop_confirmation_source": "lensnode_callback",
+                "lensnode_final_callback_at": "2026-08-03T04:00:00Z",
+                "conversion_summary": {"total": 1},
+            },
+        }
+        self.assertFalse(managed_datasource.assess_conversion_stop(ks, task_response=proof).confirmed)
+        proof["metadata"] = {
+            "stop_confirmation_source": "lensnode_active_operations_absent",
+            "conversion_summary": {"total": 1},
+        }
+        self.assertFalse(managed_datasource.assess_conversion_stop(ks, task_response=proof).confirmed)
+
     @patch("apps.lens_bridge.services.managed_datasource.sl_client.get_task_by_id")
     def test_lensnode_callback_contract_confirms_stop(self, get_task):
         knowledge_source = self._knowledge_source()
@@ -867,6 +912,27 @@ class ManagedDatasourceTests(SimpleTestCase):
 
         start_conversion.assert_not_called()
         self.assertNotIn("task_id", sync_state["conversion"])
+
+    def test_tagged_start_recovery_does_not_adopt_resumes_or_choose_between_duplicate_roots(self):
+        policy = {"document": True}
+        tag = sl_client.CONVERSION_OPERATION_POLICY_KEY
+        state = {
+            "operation_id": "operation-1",
+            "policy_fingerprint": managed_datasource.conversion_policy_fingerprint(policy),
+        }
+        metadata = {
+            "datasource_uuid": str(self.datasource_uuid),
+            "conversion": {**policy, tag: state["operation_id"]},
+        }
+        root = {"task_id": "root", "metadata": metadata}
+        resumed = {"task_id": "child", "metadata": {**metadata, "resume_of": "root"}}
+        with patch.object(sl_client, "list_managed_datasource_conversion_tasks", return_value=[resumed]) as list_tasks:
+            recover = managed_datasource._recover_started_conversion
+            self.assertIsNone(recover(datasource_uuid=str(self.datasource_uuid), state=state))
+            list_tasks.return_value = [resumed, root]
+            self.assertEqual(recover(datasource_uuid=str(self.datasource_uuid), state=state), root)
+            list_tasks.return_value = [resumed, root, {**root, "task_id": "duplicate"}]
+            self.assertIsNone(recover(datasource_uuid=str(self.datasource_uuid), state=state))
 
     @patch(
         "apps.lens_bridge.services.managed_datasource."
@@ -1670,6 +1736,20 @@ class ManagedDatasourceSourceLensClientTests(SimpleTestCase):
             },
         )
 
+    @patch("apps.lens_bridge.services.sl_client.request_json")
+    def test_tracked_conversion_start_includes_the_operation_in_persisted_policy_json(self, request_json):
+        request_json.return_value = {"task_id": "convert-1"}
+        policy = {"document": True}
+        sl_client.start_managed_datasource_conversion(
+            datasource_uuid="source-1", conversion=policy,
+            operation_id="operation-1", track_dispatch=True,
+        )
+        self.assertEqual(policy, {"document": True})
+        self.assertEqual(request_json.call_args.kwargs["json_body"]["conversion"], {
+            "document": True,
+            sl_client.CONVERSION_OPERATION_POLICY_KEY: "operation-1",
+        })
+        self.assertIs(request_json.call_args.kwargs["track_dispatch"], True)
     @patch("apps.lens_bridge.services.sl_client.request_json")
     def test_conversion_recovery_and_resume_use_task_contract(self, request_json):
         request_json.side_effect = [

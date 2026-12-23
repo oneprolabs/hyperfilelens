@@ -389,6 +389,9 @@ class LensKnowledgeSource(OrganizationScopedModel):
     )
     status_detail = models.TextField(blank=True, default="")
     sync_state_json = models.JSONField(default=dict, blank=True)
+    chat_auto_update_enabled = models.BooleanField(default=False, db_default=False)
+    chat_auto_update_due_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    chat_auto_update_error = models.CharField(max_length=500, blank=True, default="", db_default="")
     last_restore_record_id = models.BigIntegerField(null=True, blank=True, db_index=True)
     ingest_policy_json = models.JSONField(default=dict, blank=True)
     scan_enabled = models.BooleanField(default=True)
@@ -826,6 +829,7 @@ class LensSessionLink(OrganizationScopedModel):
         blank=True,
         related_name="session_links",
     )
+    initial_chat_auto_update = models.BooleanField(default=False, db_default=False)
     sl_session_uuid = models.UUIDField(null=True, blank=True, unique=True, db_index=True)
     sl_assistant_uuid = models.UUIDField(null=True, blank=True, db_index=True)
     agent_model_ref = models.UUIDField(null=True, blank=True, db_index=True)
@@ -970,6 +974,21 @@ class LensGatewayChatSlot(TimeStampedModel):
                 name="lens_brgw_chat_hb_idx",
             ),
         ]
+
+
+class LensGatewayChatUpdateSlot(TimeStampedModel):
+    """Hold one update's gateway budget across worker polls and restarts."""
+
+    gateway_link = models.OneToOneField(
+        LensGatewayLink, on_delete=models.CASCADE, related_name="chat_update_slot",
+    )
+    knowledge_source = models.OneToOneField(
+        LensKnowledgeSource, on_delete=models.CASCADE, related_name="chat_update_slot",
+    )
+    generation = models.PositiveBigIntegerField()
+
+    class Meta:
+        db_table = "lens_bridge_gateway_chat_update_slot"
 
 
 class LensRunSubmission(OrganizationScopedModel):

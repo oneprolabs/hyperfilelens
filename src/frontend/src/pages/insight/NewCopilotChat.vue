@@ -18,7 +18,7 @@ import {
   Trash2,
   TriangleAlert,
 } from 'lucide-vue-next'
-import { ElMessage, ElTag } from 'element-plus'
+import { ElMessage, ElSwitch, ElTag } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import HflPopover from '../../components/HflPopover.vue'
 import { useCopilotSelectionPreview } from '../../composables/useCopilotSelectionPreview'
@@ -46,6 +46,7 @@ import {
 
 const router = useRouter()
 const { n, t } = useI18n()
+const autoUpdateEnabled = ref(false)
 const { has } = useTenantPermissions()
 const managedChat = computed(() => __HFL_EXTENSIONS_FRONTEND__
   && currentUser.value?.access_profile?.organization_mode === 'personal')
@@ -603,6 +604,7 @@ async function createChat() {
   const requestPayload = {
     backup_config_id: selectedBackupConfigId.value,
     backup_source_snapshot_id: snapshotId,
+    ...(autoUpdateEnabled.value ? { auto_update_enabled: true } : {}),
     source_scopes: sourceScopes.value,
     gateway_mode: gatewayMode.value,
     gateway_link_id: gatewayMode.value === 'manual' ? gatewayLinkId.value : null,
@@ -653,6 +655,7 @@ watch([managedChat, selectedAnalysisType], () => {
   if (managedChat.value) void refreshGatewayOptions(false).catch(() => undefined)
 })
 watch(() => JSON.stringify([currentUser.value?.id, currentUser.value?.access_profile]), () => {
+  autoUpdateEnabled.value = false
   managedSelection.value = null
   gatewayOptions.value = []
   gatewayMode.value = 'auto'
@@ -1117,6 +1120,25 @@ onBeforeUnmount(() => {
                     </p>
                   </div>
                 </div>
+                <div class="fullscreen-form-field new-chat-auto-update">
+                  <div class="new-chat-auto-update__control">
+                    <label
+                      for="copilot-auto-update"
+                      class="fullscreen-form-field__label new-chat-auto-update__label"
+                    >{{ t('insight.copilot.autoUpdateLabel') }}</label>
+                    <ElSwitch
+                      id="copilot-auto-update"
+                      v-model="autoUpdateEnabled"
+                      :aria-label="t('insight.copilot.autoUpdateLabel')"
+                      :disabled="submitting || !selectedSnapshot"
+                    />
+                  </div>
+                  <p class="fullscreen-form-field__hint">
+                    {{ selectedSnapshot
+                      ? t('insight.copilot.autoUpdateCreateHint')
+                      : t('insight.copilot.autoUpdateSelectSnapshotHint') }}
+                  </p>
+                </div>
               </section>
             </div>
 
@@ -1327,6 +1349,16 @@ onBeforeUnmount(() => {
                     :class="{ 'add-form-preview-row__value--empty': !sourceScopes.length }"
                   >{{ selectedScopeSummary }}</span>
                 </div>
+                <div class="add-form-preview-row">
+                  <span class="add-form-preview-row__label">{{ t('insight.copilot.snapshotUpdatePolicy') }}</span><span
+                    class="add-form-preview-row__value"
+                    :class="{ 'add-form-preview-row__value--empty': !selectedSnapshot }"
+                  >{{ !selectedSnapshot
+                    ? '—'
+                    : autoUpdateEnabled
+                      ? t('insight.copilot.snapshotUpdateFollowLatest')
+                      : t('insight.copilot.snapshotUpdateSelectedOnly') }}</span>
+                </div>
               </section>
               <section class="add-form-preview-section">
                 <h3 class="add-form-preview-section__title">
@@ -1370,7 +1402,12 @@ onBeforeUnmount(() => {
           class="form-submit-hint"
         >
           {{ footerSubmitBlockReason }}
-          <RouterLink v-for="action in capacityGuidance?.actions" :key="action.location" :to="action.location" class="ml-2 underline">
+          <RouterLink
+            v-for="action in capacityGuidance?.actions"
+            :key="action.location"
+            :to="action.location"
+            class="ml-2 underline"
+          >
             {{ action.label }}
           </RouterLink>
         </p>
@@ -1391,6 +1428,25 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.new-chat-auto-update {
+  margin-top: 14px;
+  padding-top: 16px;
+  border-top: 1px solid #f2f3f5;
+}
+.new-chat-auto-update__control {
+  display: flex;
+  min-height: 28px;
+  align-items: center;
+  gap: 10px;
+}
+.new-chat-auto-update__label {
+  flex: 1;
+  cursor: pointer;
+}
+.new-chat-auto-update__control .new-chat-auto-update__label { margin-top: 0; }
+.new-chat-auto-update .fullscreen-form-field__hint {
+  margin: 8px 0 0;
+}
 .new-copilot-chat-page { padding-bottom: 104px; }
 .new-copilot-chat-page .fullscreen-form-main { scroll-padding: 16px 0 32px; }
 .new-copilot-chat-page .fullscreen-form-step-stack { padding-bottom: 28px; }
@@ -1493,7 +1549,27 @@ onBeforeUnmount(() => {
 .new-chat-choice__control { margin: 14px 0 0 26px; padding-top: 14px; border-top: 1px solid var(--el-border-color, #dcdfe6); }
 .new-chat-gateway-select-row { display: flex; align-items: center; gap: 8px; width: 100%; }
 .new-chat-gateway-select { flex: 1 1 auto; min-width: 0; }
-.new-chat-gateway-select-row__refresh { flex: 0 0 34px; }
+.new-chat-gateway-select-row__refresh {
+  flex: 0 0 34px;
+  color: var(--color-text-secondary, #4e5969);
+  border-color: var(--el-border-color, #dcdfe6);
+  background: var(--color-card-bg, #fff);
+}
+.new-chat-gateway-select-row__refresh.el-button > span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.new-chat-gateway-select-row__refresh :deep(svg) {
+  color: inherit;
+  stroke: currentColor;
+}
+.new-chat-gateway-select-row__refresh.el-button:disabled,
+.new-chat-gateway-select-row__refresh.el-button.is-disabled {
+  color: var(--color-text-tertiary, #86909c) !important;
+  opacity: 1;
+  cursor: not-allowed;
+}
 .new-chat-gateway-select-row__deploy { flex: 0 0 34px; width: 34px; height: 34px; min-width: 34px; padding: 0; }
 .new-chat-gateway-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
 .new-chat-gateway-option__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

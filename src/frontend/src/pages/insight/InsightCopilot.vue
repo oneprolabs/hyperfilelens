@@ -8,6 +8,7 @@ defineOptions({ name: 'InsightCopilot' })
 import { apiErrorMessage, type ApiError } from '../../lib/api'
 import { presentError, resolveChatUpdateCapacityGuidance, resolveErrorCode } from '../../lib/errors'
 import { normalizeThrownError } from '../../lib/errors'
+import { formatLocalDateTime } from '../../lib/dateTime'
 import {
   beginSessionRunSubmission,
   clearSessionRunSubmission,
@@ -23,6 +24,8 @@ import {
   deleteCopilotSession,
   forceDeleteCopilotSession,
   fetchCopilotReadiness,
+  fetchCopilotChatDataFreshness,
+  fetchCopilotSession,
   fetchCopilotShareCandidate,
   fetchLensHealth,
   listCopilotAssistants,
@@ -37,6 +40,7 @@ import {
   unpinCopilotSession,
   uploadCopilotAttachment,
   type LensChatAttachment,
+  type LensChatDataFreshness,
   type LensChatMessage,
   type LensCopilotActiveRun,
   type LensCopilotReadiness,
@@ -57,8 +61,8 @@ import CopilotLifecycleState from './copilot/CopilotLifecycleState.vue'
 import CopilotMessageList from './copilot/CopilotMessageList.vue'
 import CopilotSessionSidebar from './copilot/CopilotSessionSidebar.vue'
 import CopilotShareDialog from './copilot/CopilotShareDialog.vue'
-import CopilotExecutionSettingsDialog from './copilot/CopilotExecutionSettingsDialog.vue'
 import CopilotDataUpdateDialog from './copilot/CopilotDataUpdateDialog.vue'
+import CopilotChatSettingsDialog from './copilot/CopilotChatSettingsDialog.vue'
 import { toSessionRows, type SessionRow } from './copilot/sessionOrdering'
 import { advanceLocalReadVersion, withLocalReadState } from './copilot/localReadState'
 import DangerConfirmDialog from '../../components/DangerConfirmDialog.vue'
@@ -86,6 +90,12 @@ const reuseSubmittingId = ref<number | null>(null)
 const reuseRequestKeys = new Map<number, string>()
 const dataUpdateOpen = ref(false)
 const dataUpdateTarget = ref<SessionRow | null>(null)
+const chatSettingsOpen = ref(false)
+const freshnessViewActive = ref(false)
+const chatFreshness = ref<{ sessionId: number; update: LensChatDataFreshness } | null>(null)
+const freshnessRefresh = ref(0)
+let chatDataRevision = 0
+const appliedChatDataRevisions = new Map<number, number>()
 const dataUpdatePolling = new Map<number, number>()
 let dataUpdateEpoch = 0
 
@@ -111,7 +121,6 @@ const shareOpen = ref(false)
 const shareTarget = ref<SessionRow | null>(null)
 const shareTargetRunUuid = ref<string | null>(null)
 const sharedRunsBySession = ref<Record<number, string[]>>({})
-const executionSettingsOpen = ref(false)
 const messagesBySession = ref<Record<number, CopilotDisplayMessage[]>>({})
 const input = ref('')
 const composerAttachments = ref<CopilotComposerAttachment[]>([])
@@ -285,14 +294,17 @@ function applySessionSyncMeta(sessionId: number, payload: { last_assistant_messa
   refreshPollerSessions()
 }
 
-function openExecutionSettings() {
+function openChatSettings() {
   if (!activeSession.value || activeSession.value.lifecycle_status !== 'ready') return
-  executionSettingsOpen.value = true
+  chatSettingsOpen.value = true
 }
 
 function applyExecutionSettings(updated: LensSessionLink) {
-  sessions.value = toSessionRows(
-    sessions.value.map((row) => row.id === updated.id ? { ...row, ...updated } : row),
+  const { analysis_type, selected_task } = updated
+  sessions.value = sessions.value.map(row =>
+    row.id === updated.id && row.knowledge_source === updated.knowledge_source
+      ? { ...row, analysis_type, selected_task }
+      : row,
   )
 }
 
@@ -319,6 +331,13 @@ const chatReadyAssistants = computed(() => assistants.value.filter(isAssistantCh
 
 const activeSession = computed(() =>
   sessions.value.find((row) => row.id === activeSessionId.value) ?? null,
+)
+const activeFreshness = computed(() => chatFreshness.value?.sessionId === activeSessionId.value
+  ? chatFreshness.value?.update : null)
+const automaticUpdateWaiting = computed(() =>
+  activeFreshness.value?.newer_snapshot_available
+  && activeSession.value?.data_update?.auto_update_enabled
+  && !activeSession.value?.data_update?.auto_update_error,
 )
 const { showCitations, deepThinking, forgetChatPreferences } = useChatComposerPreferences({
   userId: () => currentUser.value?.id ?? null,
@@ -530,8 +549,9 @@ async function bootstrap() {
       return
     }
 
+    const revision = ++chatDataRevision
     const sessionRows = await listCopilotSessions().catch(() => [] as LensSessionLink[])
-    sessions.value = toSessionRows(sessionRows)
+    replaceSessionList(sessionRows, revision)
     refreshPollerSessions()
     for (const session of sessions.value) {
       if (sessionNeedsLifecyclePolling(session)) {
@@ -615,13 +635,14 @@ async function pollSessionLifecycle(sessionId: number) {
         || lifecyclePollingEpoch !== pollingEpoch
       ) return
       try {
+        const revision = ++chatDataRevision
         const rows = await listCopilotSessions()
         if (
           componentUnmounted
           || !componentActive
           || lifecyclePollingEpoch !== pollingEpoch
         ) return
-        sessions.value = toSessionRows(rows)
+        replaceSessionList(rows, revision)
         refreshPollerSessions()
         const current = sessions.value.find((row) => row.id === sessionId)
         if (!current) {
@@ -761,12 +782,101 @@ function openChatDataUpdate(row: SessionRow) {
   mobileSessionsOpen.value = false
 }
 
+function acceptChatData(knowledgeSourceId: number, revision: number) {
+  // All Chat data reads take a revision before starting. A successful save
+  // advances it again, so neither a list nor a detail response can undo it.
+  if (revision < (appliedChatDataRevisions.get(knowledgeSourceId) ?? 0)) return false
+  appliedChatDataRevisions.set(knowledgeSourceId, revision)
+  return true
+}
+
+function chatDataFields(row: LensSessionLink) {
+  return {
+    data_update: row.data_update,
+    snapshot_created_at: row.snapshot_created_at,
+    snapshot_size_bytes: row.snapshot_size_bytes,
+    data_context: row.data_context,
+    document_conversion: row.document_conversion,
+  }
+}
+
+function replaceSessionList(rows: LensSessionLink[], revision: number) {
+  const previous = new Map(sessions.value.map(row => [row.id, row]))
+  sessions.value = toSessionRows(rows.map(row => {
+    if (row.knowledge_source == null || acceptChatData(row.knowledge_source, revision)) return row
+    const current = previous.get(row.id)
+    return current?.knowledge_source === row.knowledge_source
+      ? { ...row, ...chatDataFields(current) }
+      : row
+  }))
+}
+
+function applyChatFreshness(
+  sessionId: number, knowledgeSourceId: number, update: LensChatDataFreshness, revision: number,
+  snapshotDetails?: LensSessionLink,
+) {
+  if (!acceptChatData(knowledgeSourceId, revision)) return
+  const dataUpdate = snapshotDetails?.data_update ?? update
+  if (activeSessionId.value === sessionId) {
+    chatFreshness.value = {
+      sessionId,
+      update: {
+        ...update,
+        target_snapshot_at: dataUpdate.target_snapshot_id === update.target_snapshot_id
+          ? update.target_snapshot_at : null,
+      },
+    }
+  }
+  sessions.value = sessions.value.map(row => row.knowledge_source === knowledgeSourceId
+    ? {
+      ...row,
+      ...(snapshotDetails ? chatDataFields(snapshotDetails) : { snapshot_created_at: update.applied_snapshot_at }),
+      data_update: dataUpdate,
+    }
+    : row)
+  if (['pending', 'running'].includes(dataUpdate.status)) void pollChatDataUpdate(knowledgeSourceId)
+}
+
+function onChatDataSettingsSaved(
+  sessionId: number, knowledgeSourceId: number, update: LensChatDataFreshness,
+) {
+  const revision = ++chatDataRevision
+  const row = sessions.value.find(item => item.id === sessionId && item.knowledge_source === knowledgeSourceId)
+  if (!row) return
+  if (row.data_update?.applied_snapshot_id === update.applied_snapshot_id) {
+    applyChatFreshness(sessionId, knowledgeSourceId, update, revision)
+  } else {
+    // The setting was saved, but the snapshot changed too. Keep its visible
+    // metadata together until the active Chat refresh reads the full details.
+    acceptChatData(knowledgeSourceId, revision)
+    sessions.value = sessions.value.map(item => item.knowledge_source === knowledgeSourceId && item.data_update
+      ? { ...item, data_update: {
+        ...item.data_update,
+        auto_update_enabled: update.auto_update_enabled,
+        auto_update_error: update.auto_update_error,
+      } }
+      : item)
+  }
+  freshnessRefresh.value += 1
+}
+
 function onChatDataUpdateSaved(
   knowledgeSourceId: number,
   update: NonNullable<LensSessionLink['data_update']>,
 ) {
+  acceptChatData(knowledgeSourceId, ++chatDataRevision)
+  if (update.status === 'complete' && sessions.value.some(row =>
+    row.knowledge_source === knowledgeSourceId
+    && row.data_update?.applied_snapshot_id !== update.applied_snapshot_id)) {
+    // An idempotent manual submission can also discover an already-applied
+    // snapshot. Let freshness load its metadata before changing the visible ID.
+    freshnessRefresh.value += 1
+    return
+  }
   sessions.value = sessions.value.map((row) =>
-    row.knowledge_source === knowledgeSourceId ? { ...row, data_update: update } : row,
+    row.knowledge_source === knowledgeSourceId
+      ? { ...row, data_update: { ...row.data_update, ...update } }
+      : row,
   )
   if (['pending', 'running'].includes(update.status)) void pollChatDataUpdate(knowledgeSourceId)
 }
@@ -783,10 +893,22 @@ async function pollChatDataUpdate(knowledgeSourceId: number) {
       await new Promise((resolve) => setTimeout(resolve, delay))
       if (componentUnmounted || !componentActive || dataUpdateEpoch !== epoch) return
       try {
+        const revision = ++chatDataRevision
         const rows = await listCopilotSessions()
         if (componentUnmounted || !componentActive || dataUpdateEpoch !== epoch) return
-        sessions.value = toSessionRows(rows)
-        const current = rows.find((row) => row.knowledge_source === knowledgeSourceId)
+        const incoming = rows.find((row) => row.knowledge_source === knowledgeSourceId)
+        if (incoming && acceptChatData(knowledgeSourceId, revision)) {
+          // This poll does not own the sidebar or other Chats' update state.
+          const byId = new Map(rows.filter(row => row.knowledge_source === knowledgeSourceId)
+            .map(row => [row.id, row]))
+          sessions.value = sessions.value.map(row => {
+            const updated = byId.get(row.id)
+            return updated && row.knowledge_source === knowledgeSourceId
+              ? { ...row, ...chatDataFields(updated) }
+              : row
+          })
+        }
+        const current = incoming && sessions.value.find(row => row.knowledge_source === knowledgeSourceId)
         if (!current || !['pending', 'running'].includes(current.data_update?.status || '')) return
         const state = `${current.data_update?.status}:${current.data_update?.phase}`
         unchanged = state === lastState ? unchanged + 1 : 0
@@ -1325,8 +1447,60 @@ async function stopStreaming() {
 onMounted(() => {
   componentUnmounted = false
   componentActive = true
+  freshnessViewActive.value = true
   void bootstrap()
 })
+
+watch(
+  [
+    freshnessViewActive,
+    () => activeSession.value?.id,
+    () => activeSession.value?.lifecycle_status,
+    () => activeSession.value?.knowledge_source,
+    () => activeSession.value?.data_update?.auto_update_enabled !== undefined,
+    () => activeSession.value?.data_update?.applied_snapshot_id,
+    () => getEffectiveOrgKey(),
+    () => currentUser.value?.id,
+    freshnessRefresh,
+  ],
+  ([visible, sessionId, lifecycle, knowledgeSourceId, supported], _, onCleanup) => {
+    chatFreshness.value = null
+    if (!visible || sessionId == null || knowledgeSourceId == null || lifecycle !== 'ready' || !supported) return
+    let disposed = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    onCleanup(() => {
+      disposed = true
+      clearTimeout(timer)
+    })
+    function viewingSameChat() {
+      return !disposed && activeSessionId.value === sessionId
+        && activeSession.value?.knowledge_source === knowledgeSourceId
+    }
+
+    async function refresh() {
+      const revision = ++chatDataRevision
+      try {
+        const update = await fetchCopilotChatDataFreshness(sessionId)
+        if (!update || !viewingSameChat()) return
+        let snapshotDetails: LensSessionLink | undefined
+        if (activeSession.value?.data_update?.applied_snapshot_id !== update.applied_snapshot_id) {
+          // A small update can complete between polls. Read the matching Chat
+          // once so its time, size and conversion details advance together.
+          snapshotDetails = await fetchCopilotSession(sessionId)
+          if (!viewingSameChat() || snapshotDetails.knowledge_source !== knowledgeSourceId
+            || snapshotDetails.lifecycle_status !== 'ready'
+            || snapshotDetails.data_update?.applied_snapshot_id !== update.applied_snapshot_id) return
+        }
+        applyChatFreshness(sessionId, knowledgeSourceId, update, revision, snapshotDetails)
+      } catch {
+        // A readiness check must never prevent the user opening the Chat.
+      } finally {
+        if (!disposed) timer = setTimeout(refresh, 30000)
+      }
+    }
+    void refresh()
+  },
+)
 
 watch(
   () => route.query.session,
@@ -1380,6 +1554,7 @@ watch(
 onActivated(() => {
   componentUnmounted = false
   componentActive = true
+  freshnessViewActive.value = true
   if (bridgeReady.value) {
     copilotStore.startBackgroundPoller(syncHandlers, () => activeSessionId.value)
     const id = activeSessionId.value
@@ -1399,6 +1574,7 @@ onActivated(() => {
 
 onDeactivated(() => {
   componentActive = false
+  freshnessViewActive.value = false
   dataUpdateEpoch += 1
   lifecyclePollingEpoch += 1
   clearComposerAttachments({ deleteDocuments: true })
@@ -1409,6 +1585,7 @@ onUnmounted(() => {
   componentUnmounted = true
   dataUpdateEpoch += 1
   componentActive = false
+  freshnessViewActive.value = false
   lifecyclePollingEpoch += 1
   clearComposerAttachments({ deleteDocuments: true })
   copilotStore.teardown()
@@ -1482,7 +1659,7 @@ onUnmounted(() => {
         <CopilotContextBar
           v-if="activeSession"
           :session="activeSession"
-          @edit-execution="openExecutionSettings"
+          @edit-settings="openChatSettings"
         />
         <p
           v-if="['failed', 'abandoned'].includes(activeSession?.data_update?.status || '')"
@@ -1490,21 +1667,58 @@ onUnmounted(() => {
           role="status"
         >
           {{ dataUpdateQuotaNotice ?? t('insight.copilot.dataUpdateFailedNotice') }}
+          <template v-if="!dataUpdateQuotaNotice && activeSession?.data_update?.error">
+            {{ activeSession.data_update.error }}
+          </template>
           <button
-            v-if="dataUpdateQuotaNotice && canUseChat && activeSession?.lifecycle_status === 'ready' && activeSession.knowledge_source != null"
+            v-if="canUseChat && activeSession?.lifecycle_status === 'ready' && activeSession.knowledge_source != null"
+            type="button"
+            class="ml-2 underline"
+            @click="openChatDataUpdate(activeSession)"
+          >
+            {{ t(activeSession.data_update?.status === 'failed'
+              ? 'insight.copilot.retryDataUpdate' : 'insight.copilot.updateChatData') }}
+          </button>
+        </p>
+        <p
+          v-else-if="activeSession?.data_update?.status === 'running'"
+          class="chat-data-update-note"
+          role="status"
+        >
+          {{ dataUpdatePhaseLabel }}
+          <template v-if="activeFreshness?.target_snapshot_at">
+            · {{ t('insight.copilot.dataUpdateTargetAt', { time: formatLocalDateTime(activeFreshness.target_snapshot_at) }) }}
+          </template>
+          · {{ t('insight.copilot.dataUpdateConsistency') }}
+        </p>
+        <p
+          v-else-if="activeSession?.data_update?.status === 'pending' || automaticUpdateWaiting"
+          class="chat-data-update-note"
+          role="status"
+        >
+          {{ t('insight.copilot.dataUpdateWaiting') }}
+        </p>
+        <p
+          v-else-if="activeSession?.data_update?.auto_update_error"
+          class="chat-data-update-note"
+          role="status"
+        >
+          {{ t('insight.copilot.autoUpdatePaused') }} {{ activeSession.data_update.auto_update_error }}
+        </p>
+        <p
+          v-else-if="activeFreshness?.newer_snapshot_available && activeSession"
+          class="chat-data-update-note"
+          role="status"
+        >
+          {{ t('insight.copilot.newerSnapshotAvailable') }}
+          <button
+            v-if="canUseChat"
             type="button"
             class="ml-2 underline"
             @click="openChatDataUpdate(activeSession)"
           >
             {{ t('insight.copilot.updateChatData') }}
           </button>
-        </p>
-        <p
-          v-else-if="['pending', 'running'].includes(activeSession?.data_update?.status || '')"
-          class="chat-data-update-note"
-          role="status"
-        >
-          {{ dataUpdatePhaseLabel }} · {{ t('insight.copilot.dataUpdateConsistency') }}
         </p>
 
         <CopilotLifecycleState
@@ -1604,10 +1818,11 @@ onUnmounted(() => {
       @share-state="applyShareState"
       @closed="shareTarget = null"
     />
-    <CopilotExecutionSettingsDialog
-      v-model="executionSettingsOpen"
+    <CopilotChatSettingsDialog
+      v-model="chatSettingsOpen"
       :session="activeSession"
-      @saved="applyExecutionSettings"
+      @execution-saved="applyExecutionSettings"
+      @data-settings-saved="onChatDataSettingsSaved"
     />
     <CopilotDataUpdateDialog
       v-model="dataUpdateOpen"

@@ -414,6 +414,8 @@ export type LensSessionLink = {
     applied_snapshot_id: number | null
     target_snapshot_id: number | null
     error: string
+    auto_update_enabled?: boolean
+    auto_update_error?: string
   } | null
   last_message_at: string | null
   last_assistant_message_at: string | null
@@ -425,6 +427,14 @@ export type LensSessionLink = {
   active_run_status?: string | null
   created_at: string
   updated_at: string
+}
+
+export type LensChatDataFreshness = NonNullable<LensSessionLink['data_update']> & {
+  auto_update_enabled: boolean
+  newer_snapshot_available: boolean
+  applied_snapshot_at: string | null
+  target_snapshot_at: string | null
+  shared_chat_count: number
 }
 
 export type LensCopilotActiveRun = {
@@ -1241,6 +1251,11 @@ export async function listCopilotSessions(): Promise<LensSessionLink[]> {
   return lensList<LensSessionLink>(raw)
 }
 
+export async function fetchCopilotSession(sessionId: number): Promise<LensSessionLink> {
+  const raw = await api(lensUrl(`copilot/sessions/${sessionId}/`), { headers: lensHeaders() })
+  return lensPayload<LensSessionLink>(raw)
+}
+
 export async function fetchCopilotUsage(
   params: Record<string, string | number | undefined> = {},
 ): Promise<LensCopilotUsageOverview> {
@@ -1268,6 +1283,7 @@ export type CreateCopilotSessionPayload = {
   title?: string
   backup_config_id: number
   backup_source_snapshot_id: number
+  auto_update_enabled?: boolean
   source_scopes: Array<{
     backup_snapshot_directory_id: number
     source_path: string
@@ -1312,6 +1328,20 @@ export async function updateCopilotChatData(
     body: JSON.stringify({ snapshot_id: snapshotId }),
   })
   return lensPayload<NonNullable<LensSessionLink['data_update']>>(raw)
+}
+
+export async function fetchCopilotChatDataFreshness(sessionId: number): Promise<LensChatDataFreshness | null> {
+  const raw = await api(lensUrl(`copilot/sessions/${sessionId}/data-update-settings/`), { headers: lensHeaders() })
+  return lensPayload<LensChatDataFreshness | null>(raw)
+}
+
+export async function setCopilotChatAutoUpdate(sessionId: number, enabled: boolean): Promise<LensChatDataFreshness> {
+  const raw = await api(lensUrl(`copilot/sessions/${sessionId}/data-update-settings/`), {
+    method: 'PATCH',
+    headers: lensHeaders(),
+    body: JSON.stringify({ auto_update_enabled: enabled }),
+  })
+  return lensPayload<LensChatDataFreshness>(raw)
 }
 
 export async function abandonCopilotChatDataUpdate(

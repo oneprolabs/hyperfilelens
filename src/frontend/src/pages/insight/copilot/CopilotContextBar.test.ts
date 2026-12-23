@@ -82,6 +82,35 @@ describe('Copilot context summary', () => {
   })
 
   it.each([
+    ['on', true, '', 'On'],
+    ['off', false, '', 'Off'],
+    ['paused', true, 'The update failed.', 'Paused'],
+  ] as const)('shows the auto-update policy as a Snapshot-adjacent field when it is %s', (state, enabled, error, label) => {
+    const wrapper = mountBar(session({
+      data_update: {
+        status: 'idle',
+        phase: '',
+        applied_snapshot_id: 17,
+        target_snapshot_id: null,
+        error: '',
+        auto_update_enabled: enabled,
+        auto_update_error: error,
+      },
+    }))
+    const summary = wrapper.get('.copilot-context-bar__summary')
+    expect(summary.findAll('.copilot-context-bar__field').map((field) => field.text())).toEqual([
+      'Backup Source:zjb',
+      `Snapshot:${formatLocalDateTime(session().snapshot_created_at)}`,
+      `Auto-Update:${label}`,
+      'Gateway:Public zjb',
+      `Created ${formatLocalDateTime(session().created_at)}`,
+    ])
+    expect(summary.get('.copilot-context-bar__auto-update-value').classes())
+      .toContain(`copilot-context-bar__auto-update-value--${state}`)
+    wrapper.unmount()
+  })
+
+  it.each([
     ['platform', 'manual', 'Public'],
     ['organization', 'auto', 'Private'],
     ['user', 'auto', 'Private'],
@@ -356,7 +385,7 @@ describe('Copilot context summary', () => {
   it('keeps the existing settings action unchanged', async () => {
     const wrapper = mountBar()
     await wrapper.get('.copilot-context-bar__settings').trigger('click')
-    expect(wrapper.emitted('edit-execution')).toHaveLength(1)
+    expect(wrapper.emitted('edit-settings')).toHaveLength(1)
     wrapper.unmount()
   })
 

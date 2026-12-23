@@ -605,6 +605,24 @@ describe('New Chat Public Data Gateway warning', () => {
     wrapper.unmount()
   })
 
+  it('opts in to future updates without replacing the selected initial snapshot', async () => {
+    mocks.createCopilotSession.mockResolvedValue({ id: 7 })
+    const wrapper = await mountNewChat({ gatewayResponse: [publicGateway] })
+    const toggle = wrapper.get('.new-chat-auto-update [role="switch"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    expect(wrapper.text()).toContain('Manual Updates Only')
+
+    await toggle.trigger('click')
+    expect(wrapper.text()).toContain('Automatic Updates')
+    await startChatButton(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(mocks.createCopilotSession).toHaveBeenCalledWith(expect.objectContaining({
+      auto_update_enabled: true,
+      backup_source_snapshot_id: 17,
+    }))
+  })
+
   it('keeps both analysis types available regardless of the Gateway task snapshot', async () => {
     mocks.createCopilotSession.mockResolvedValue({ id: 91 })
     const gatewayWithNoAdvertisedTasks = {
