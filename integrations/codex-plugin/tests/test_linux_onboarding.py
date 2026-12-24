@@ -15,11 +15,19 @@ from test_hflctl import ID, KEY, ORIGIN, hflctl
 @unittest.skipUnless(os.name == "posix", "Private Linux SSH onboarding is POSIX-only")
 class LinuxOnboardingTests(unittest.TestCase):
     def setUp(self):
-        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.enterContext(patch.object(hflctl.Path, "home", return_value=self.home))
-        self.enterContext(patch.object(hflctl, "local_host_environment", return_value=("macos", True)))
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name).resolve()
+        home_patch = patch.object(hflctl.Path, "home", return_value=self.home)
+        home_patch.start()
+        self.addCleanup(home_patch.stop)
+        environment_patch = patch.object(hflctl, "local_host_environment", return_value=("macos", True))
+        environment_patch.start()
+        self.addCleanup(environment_patch.stop)
         self.client = hflctl.Client(ORIGIN)
-        self.request = self.enterContext(patch.object(self.client, "request"))
+        request_patch = patch.object(self.client, "request")
+        self.request = request_patch.start()
+        self.addCleanup(request_patch.stop)
         self.expires = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
         self.endpoint = f"wizard/drafts/{ID}/"
         self.receipt = {"operation": "prepare_linux_onboarding", "platform": "linux", "deployment": {"method": "manual"},
@@ -153,7 +161,7 @@ class LinuxOnboardingTests(unittest.TestCase):
         ) as process, patch.object(hflctl, "_ssh_readiness", return_value="ssh_authentication_host_key_or_connection_failed"):
             process.return_value.poll.return_value = 255
             self.assertEqual(self.start()["state"], "ssh_installation_not_started")
-        command = process.call_args.args[0]
+        command = process.call_args[0][0]
         self.assertIn("IdentitiesOnly=yes", command)
         self.assertIn("PasswordAuthentication=no", command)
         self.assertIn(identity, command)
@@ -175,7 +183,7 @@ class LinuxOnboardingTests(unittest.TestCase):
                     session.returncode = 0
                     result = self.start()
                 process.assert_called_once()
-                command = process.call_args.args[0]
+                command = process.call_args[0][0]
                 for option in ("PreferredAuthentications=publickey,password", "IdentitiesOnly=yes",
                                "NumberOfPasswordPrompts=1", "StrictHostKeyChecking=yes", identity):
                     self.assertIn(option, command)

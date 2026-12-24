@@ -46,15 +46,15 @@ class BeginnerConfigurationTests(unittest.TestCase):
                                            {"state": "configuration_saved"}]
         args = ("save-reviewed", DRAFT, "--version", "1", "--review-binding", REVIEW, "--save-configuration")
         self.assertEqual(self.wizard(*args)["state"], "configuration_saved")
-        submits = [row for row in self.client.request.call_args_list if row.args[0].endswith("/submit/")]
-        self.assertEqual([row.kwargs["payload"]["confirmation_token"] for row in submits],
+        submits = [row for row in self.client.request.call_args_list if row[0][0].endswith("/submit/")]
+        self.assertEqual([row[1]["payload"]["confirmation_token"] for row in submits],
                          ["private-token-one", "private-token-two"])
         for response, expected in (({"review_binding": "other"}, 0), (None, 1)):
             self.client.request.reset_mock()
             self.client.request.side_effect = [draft, {**review, **(response or {})}, cli.Failure("timeout")]
             with self.assertRaises(cli.Failure):
                 self.wizard(*args)
-            self.assertEqual(sum(row.args[0].endswith("/submit/") for row in self.client.request.call_args_list), expected)
+            self.assertEqual(sum(row[0][0].endswith("/submit/") for row in self.client.request.call_args_list), expected)
 
     def test_policy_creation_requires_exact_preset_revision_and_explicit_action(self):
         preset = {"code": "B1", "revision": REVIEW, "schedule": {"timezone": "UTC"}, "retention": {"recent_points": 10}}
@@ -72,7 +72,7 @@ class BeginnerConfigurationTests(unittest.TestCase):
         self.client.request.side_effect = [help_data, draft, {"checklist": checklist, "confirmation_token": "private"},
                                            {"rule_id": 7, "state": "rule_saved"}]
         self.assertEqual(self.wizard(*action, "--create-policy")["rule_id"], 7)
-        self.assertEqual(self.client.request.call_args_list[1].kwargs["payload"]["selection"],
+        self.assertEqual(self.client.request.call_args_list[1][1]["payload"]["selection"],
                          {"policy_preset": "B1", "schedule_timezone": "UTC"})
 
     @unittest.skipUnless(os.name == "posix", "Private S3 files require POSIX")
@@ -107,9 +107,9 @@ class BeginnerConfigurationTests(unittest.TestCase):
                 returned = self.wizard("s3-quick-create", *action, "--create-repository")
                 self.assertEqual(returned, receipt)
                 self.assertFalse(file.exists())
-                draft_payload = self.client.request.call_args_list[1].kwargs["payload"]
+                draft_payload = self.client.request.call_args_list[1][1]["payload"]
                 self.assertEqual(draft_payload["selection"], {"repo_type": "s3", "s3_platform": "huawei",
                                                              "s3_bucket_mode": "new", "s3_region": "cn-north-1"})
-                submit = self.client.request.call_args.kwargs["payload"]
+                submit = self.client.request.call_args[1]["payload"]
                 self.assertEqual(submit["repository_credentials"], {k: v for k, v in values.items() if k != "region"})
                 self.assertNotIn("fixture-sts", str(returned))
