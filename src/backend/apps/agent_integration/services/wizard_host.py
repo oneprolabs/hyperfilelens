@@ -4,6 +4,8 @@ The capability is absent from checklists, receipts and audit events. Only the
 owning client may reveal a short-lived installation command or export a private
 installer. The integration server itself never opens a remote session.
 """
+from datetime import timedelta
+
 from django.db import transaction
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
@@ -26,6 +28,7 @@ from common.extension_spi import get_authz_provider
 
 ACTION = "protection.source_hosts.manage"
 WINDOWS_MANUAL_OPERATION = "issue_windows_manual_command"
+LINUX_ONBOARDING_OPERATION = "prepare_linux_onboarding"
 TEMPLATES = {"linux": BOOTSTRAP_LINUX, "macos": BOOTSTRAP_MACOS, "windows": BOOTSTRAP_WINDOWS}
 
 
@@ -121,6 +124,9 @@ def execute(request, draft, plan):
     serializer = NodeTokenCreateSerializer(data=data)
     serializer.is_valid(raise_exception=True)
     token = serializer.save(organization=request.auth.organization, created_by=request.user)
+    if plan.get("operation") == LINUX_ONBOARDING_OPERATION:
+        token.expires_at = min(token.expires_at, timezone.now() + timedelta(minutes=15))
+        token.save(update_fields=["expires_at"])
     return {"state": "enrollment_prepared", "enrollment_id": token.pk, "platform": plan["platform"],
             "expires_at": token.expires_at.isoformat(), "starts_backup": False,
             "installer_revision": plan["installer_revision"], "instance": plan["instance"], "deployment": plan.get("deployment", {"method": "manual"}),
@@ -128,34 +134,41 @@ def execute(request, draft, plan):
             "installation_origin": plan["installation_origin"]}
 
 
+def issue_windows_manual_command(request, *, request_id, host_name=None):
+    return _issue_direct_command(request, request_id, "windows", WINDOWS_MANUAL_OPERATION, host_name)
+
+
+def prepare_linux_onboarding(request, *, request_id):
+    # The manual command and local SSH path share the same enrollment and receipt.
+    # The cloud/server never receives an SSH host, account or credential here.
+    return _issue_direct_command(request, request_id, "linux", LINUX_ONBOARDING_OPERATION)
+
+
 @transaction.atomic
 @sensitive_variables("result")
-def issue_windows_manual_command(request, *, request_id, host_name=None):
-    """Issue only a manual Source Agent command; never authorize execution.
-
-    Hold the existing integration-key lock through rendering. Resubmitting the
-    same request ID returns the same unused enrollment, not another credential.
-    Nothing is committed if the console-compatible command cannot be rendered.
-    """
+def _issue_direct_command(request, request_id, platform, operation, host_name=None):
+    """Issue one scoped enrollment, without registering or installing a host."""
     if not can(request):
         raise PermissionDenied("The connected account is not authorized to enroll source hosts.")
-    selection = {"platform": "windows", "deployment_method": "manual"}
+    selection = {"platform": platform, "deployment_method": "manual"}
     if host_name:
         selection["host_name"] = host_name
     draft = wizard.create(request, request_id=request_id, kind="host", selection=selection)
     draft = wizard.get(request, draft.pk, lock=True)
     if draft.version != 1 or draft.kind != "host" or draft.selection != selection:
-        raise wizard.DraftConflict("The Windows enrollment request changed.")
+        raise wizard.DraftConflict("The host enrollment request changed.")
     if draft.execution_receipt:
-        if draft.execution_receipt.get("operation") != WINDOWS_MANUAL_OPERATION:
+        if draft.execution_receipt.get("operation") != operation:
             raise wizard.DraftConflict("The request ID belongs to another enrollment operation.")
     else:
         wizard.assert_editable(draft)
         command_plan = plan(request, draft)
-        command_plan["command_revision"] = windows_console_installation.command_revision()
+        command_plan["operation"] = operation
+        if operation == WINDOWS_MANUAL_OPERATION:
+            command_plan["command_revision"] = windows_console_installation.command_revision()
         prepared = execute(request, draft, command_plan)
         draft.execution_receipt = {"draft_id": str(draft.pk), "version": draft.version,
-                                   "operation": WINDOWS_MANUAL_OPERATION, **prepared}
+                                   "operation": operation, **prepared}
         draft.save(update_fields=["execution_receipt"])
     result = install_command(request, draft)
     return {**result, "state": "enrollment_prepared", "installation_executed": False,

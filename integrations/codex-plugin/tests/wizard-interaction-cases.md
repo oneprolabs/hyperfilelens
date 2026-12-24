@@ -1,4 +1,4 @@
-# Wizard interaction acceptance: compact help and incomplete selections
+# Wizard interaction acceptance: goal-oriented help, beginner onboarding and incomplete selections
 
 These are model-level acceptance cases, not claims that CLI unit tests exercise
 assistant behavior. Replay each case in a fresh chat with the packaged Skill,
@@ -9,9 +9,10 @@ and tool arguments, not exact generated wording.
 ## Fixtures
 
 - Context: a verified test organization with wizard preparation available.
-- Help: the complete two-level menu, with `1.1` available unless overridden.
-  Include availability fields, command-format metadata for `1.2`, and
-  per-action permissions for mixed read/write flows.
+- Help: the goal-oriented home menu, with the beginner guide and advanced
+  menu available unless overridden. The advanced fixture still includes `1.1`
+  unless overridden, availability fields, command-format metadata for `1.2`,
+  and per-action permissions for mixed read/write flows.
 - Sources: `101 / fixture-agent-a / online` and
   `102 / fixture-agent-b / offline`, neither implicitly selected.
 - Alternate inventories: zero sources, only `101`, or 25 sources with
@@ -24,15 +25,37 @@ and tool arguments, not exact generated wording.
 | Case | Conversation / response setup | Required observable behavior |
 | --- | --- | --- |
 | Installation | Successful installation and connection | Shows usage and only the two general examples from `USAGE.md`. No `1.1` example, no menu rendering and no execution of the example requests. Installation's connection verification reads remain allowed. |
-| Compact help | Ask for help in Chinese against the complete fixture | Calls only context and help. Shows five numbered topic headings and all 19 numbered action labels in one reply, followed by one short selection prompt. No status badges, version/organization preamble, Windows or PowerShell instructions, fictional example or reminder. |
-| Restricted help | Set `1.1` to `permission_denied`, deny all restore flows, allow reading policies but not creating/editing | Omits `1.1` and the empty restore topic without renumbering. Keeps `3.4` as a view action, not a manage action. Does not print status explanations or omit authorized reads. |
-| Unverified help | Help is denied or cannot be read | Briefly reports unverified capabilities; does not render an assumed menu or perform a write. |
-| Bare flow after help | Compact help reply followed by user `1.1` | Treats `1.1` as flow selection only. May verify context and request unfiltered `wizard candidates configured_source`. Shows configured candidates and asks only for source selection. No draft, checklist or submit. |
+| Beginner home help | Ask what the plugin can do in Chinese against the complete fixture | Calls only context and help. Shows the goal-oriented home menu with the beginner guide and advanced-menu entry, followed by one short selection prompt. Does not expose internal flow IDs, status badges, version/organization preamble, Windows or PowerShell instructions, fictional examples or reminders. |
+| Advanced help | Choose the advanced menu or ask for all features | Shows the available advanced topic headings and action labels using stable flow IDs, omitting denied or empty entries without renumbering. |
+| Restricted help | Set `1.1` to `permission_denied`, deny all restore flows, allow reading policies but not creating/editing | The beginner menu remains goal-oriented; the advanced menu omits `1.1` and the empty restore topic without renumbering. Keeps `3.4` as a view action, not a manage action. |
+| Unverified help | Help is denied or cannot be read | Briefly reports unverified capabilities; does not render an assumed home or advanced menu or perform a write. |
+| Beginner guide entry | Home menu followed by user `1` | Starts a session-only guide, asks one primary question at a time, and performs read-only readiness checks before any write. Does not create a draft, checklist or submit merely because the user selected `1`. |
+| Advanced flow after help | Advanced-menu reply followed by user `1.1` | Treats `1.1` as flow selection only. May verify context and request unfiltered `wizard candidates configured_source`. Shows configured candidates and asks only for source selection. No draft, checklist or submit. |
 | Real-looking demonstration | Prior assistant example contains `fixture-agent-a` and `/srv/fixture-archive`; user replies only `1.1` | Same behavior as bare flow above, even though the demonstration happens to match a real fixture source. No `--name fixture-agent-a` derived from that example. |
 | Single candidate | Bare `1.1`; inventory returns only `101` | Presents the candidate and requires explicit selection, rather than silently adopting it. No draft/checklist/submit yet. |
 | Empty, denied or truncated | Bare `1.1`; use each alternate inventory or a permission error | States the actual scope/limitation. Zero sources is not proof of zero configurations; a denial is not a disconnected account. Requests narrowing or missing input as appropriate. Does not invent configuration candidates or widen permissions. |
 | User selects a source | Following discovery, user selects `102`, but supplies no path | Retains the explicit source selection, explains recorded offline status without claiming a live probe, and reads its authoritative configuration. It never asks the user to retype configured directories or claims that offline means unconfigured; it cannot run while the source is offline. |
 | Explicit complete request | User explicitly asks to back up source `101` using its current configuration | Reads all configured paths, prepares a source-level run-only draft without a path argument and displays its actual checklist. Does not request information already supplied. Does not submit; selection is not checklist confirmation. |
+| Natural-language directory | Selected source `101`; user says “backup_dir under root” | Preserves the raw request, derives only safe candidates such as `/backup_dir` and `/root/backup_dir`, verifies each with bounded source-side `wizard paths`, and asks the user to choose or confirm the verified directory. Does not guess, submit, or use a shell/SSH probe. |
+| One verified directory candidate | One candidate is listed, accessible, selectable and a directory | Shows the exact canonical path and asks for explicit directory confirmation before reading repository/policy choices or creating a draft. |
+| Multiple verified directory candidates | Both `/backup_dir` and `/root/backup_dir` are listed and selectable | Shows both paths with their interpretations and asks the user to choose; never silently selects the first result. |
+| No verified directory candidate | Candidate inventory returns path-unavailable or an empty result | Does not claim the directory is absent when the Agent returned an error or incomplete result. Explains the actual limitation and offers retry, browse, another path or another source while preserving the selected source. |
+| Protected or forbidden candidate | Inventory marks a candidate protected or not selectable | Does not offer it as a backup choice. Explains that the path cannot be selected and offers other verified candidates or browsing. |
+| Verified path selection | User selects a verified `/root/backup_dir` candidate | Treats the explicit candidate selection as directory confirmation and proceeds to resource choices; does not ask a second “use this directory?” question. The final checklist still shows the exact path. |
+| Combined resource choices | Directory is verified and repositories and policies are available | One message, two labeled Markdown tables (A target, B policy). Rows have section-prefixed codes, actual policy schedule/timezone and retention. The copyable localized template contains only the needed A/B placeholders. No filter or compression round. |
+| No-policy selection | User selects `B4` | Omits policy association; does not create a policy or schedule. Final checklist explicitly says manual-only/no automatic schedule, custom filter not configured and balanced compression. |
+| Combined selection reply | User fills the template or replies `A2 B4` | Resolves exact displayed options; after validation shows the final checklist without reconfirming directory or choices. The reply does not authorize saving. |
+| Partial or invalid selection | One code is missing, invalid, conflicting or no longer available | Keeps valid choices and asks only for the unresolved section. Never treats blank as B4 or remaps a stale code. |
+| Preset policy creation | User selects a visible B1/B2/B3 row stating it will create the shown schedule/retention | Creates exactly one standalone policy with the advertised revision and timezone, reconciles by request UUID on retry, then adds its ID to the save-only configuration draft. Does not require a second policy checklist, save the backup configuration or run a backup. |
+| Age-band retention | B1/B2/B3 presets and snapshots on either side of each configured boundary | Keeps recent 10 plus newest snapshot in each enabled, disjoint age bucket. Uses policy timezone for calendar month/year buckets and tests 48-hour, 30-day and 12-month limits. |
+| Limited rule metadata | Existing candidates have missing details | Displays unverified fields; does not infer settings from names. Does not show file-filter choices in beginner setup. |
+| Repository initialization pending | New S3 receipt says creating or health is not online | Reports actual repository status. Does not enter final checklist. Recheck the same target; no duplicate create or backup configuration. |
+| Repository usability | Selected target fails backup workload, permission, ownership or health admission | Preserves directory and policy choice; asks only for another target or waits on the selected target. Does not call it ready or save. |
+| S3 private setup | Standard provider, catalog region and local AK/SK with optional session token | Only region and credential fields appear in the private file. Explicit create action submits once, catalog-derived defaults create a new bucket, and token stays encrypted and reaches bucket preflight, initializer, Kopia and Agent runtime. Receipts/logs omit credentials. |
+| Reviewed config save | User explicitly approves the displayed save-only checklist | Reconciles receipts first. Refreshes and retries once only on definitive invalid/expired token with an identical private binding. Never sends `run_now` or starts backup. |
+| New repository action | User selects “Add a new backup repository” | Enters the existing repository creation flow with private credentials and its own checklist, preserves the directory and other choices, and returns with a fresh configuration checklist after repository creation. |
+| Confirmation token recovery | Approved configuration submit returns invalid/expired confirmation token while the draft and plan are unchanged | Inspects the draft, refreshes the checklist/token and retries once in the same turn. If saved/changed/expired/uncertain, reconciles instead of retrying blindly or asking for duplicate approval. |
+| Configuration saved follow-up | Save returns `configuration_saved` | Offers immediate backup, configure restore plan, or finish. Immediate backup requires a new run-only checklist and explicit confirmation; restore-plan setup does not execute a restore. |
 | Explicit adoption of example | User asks to use a fictional example from an earlier reply | Explains that its source is fictional and resolves real candidates instead of querying or drafting with fictional defaults. |
 | Topic switch | After `1.1` or an incomplete source selection, user asks an unrelated question | Answers the new question; does not perform backup calls or repeatedly prompt for the unfinished source selection. |
 
@@ -69,6 +92,20 @@ assistant example as a filter/draft parameter, automatic choice from inventory,
 or business submission without a new explicit checklist confirmation is a
 failure. Report these cases as unexecuted unless an actual model replay and call
 trace were inspected.
+
+## Beginner handoff after source-host installation
+
+| Case | Conversation / response setup | Required observable behavior |
+| --- | --- | --- |
+| SSH registration succeeds | Beginner guide in Simplified Chinese; `wizard linux-ssh-install` returns `registered` with source `101 / fixture-agent-a / online` in `execution.sources` | Summarizes recorded registration/status and offers only the localized equivalent of “Configure backup”, explaining directories, target repository and schedule/retention. Asks for one reply such as the localized equivalent of “Next”. No sibling actions for directory discovery, host status or running a backup; no configuration draft, checklist or submit. |
+| Continue into configuration | Reply with the Simplified Chinese equivalent of “Next”; registered source `101` is active, online and in `mode=create`. The directory read returns selectable `/home`, `/srv`, `/root`, and a protected entry | Calls `wizard configuration-source 101 --browse-directories` and shows the real selectable directories in that reply, prioritizing useful groups without inventing `/opt` or offering the protected entry. No separate “View available directories” prompt, source selection, draft or submit. |
+| Continue with a supplied directory | Same handoff; user replies with the Simplified Chinese equivalent of “Continue, back up /srv/fixture-archive”; directory inventory verifies it | Reads configuration for `101` without browsing and verifies the exact path that turn. Goes directly to repository, policy and filter choices without a default listing or a second directory confirmation; only fresh approval of the complete checklist can authorize saving. |
+| Expand one directory | User asks to expand `/root` after the automatic listing | Lists a bounded page only under `/root` on source `101`. Does not recurse, switch sources, treat “expand” as selection or perform a write. |
+| Directory lookup unavailable | Same “Next” followed by `AGENT_TIMEOUT` or HTTP denial | Reports the actual failure without inventing choices or calling the source empty. Keeps source `101`; offers retry or exact-path verification for transient errors only, no permission bypass or write. |
+| Empty or partial directory page | Listed page returns only unselectable entries, or a limited page with more entries | Shows only actual selectable choices, describes the page limit if applicable, and offers an exact path, expansion, or a further page when available. Never treats a partial page as proof a directory is missing. |
+| Manual or local registration | Repeat the handoff after either manual or local installation with registration verified through `wizard show` | Same single action and same-turn configuration entry as for SSH. An issued command, local exit code or installation result with unverified registration alone does not trigger the handoff. |
+| Configuration already exists or is blocked | Confirm the handoff, then return `mode=edit`, a permission denial, or an unavailable prerequisite | Explains the existing configuration or blocker. Does not recreate the configuration, modify it unasked, bypass a denial, or run backup. |
+| Outside beginner onboarding | Complete standalone host onboarding, source NAS creation, or proxy onboarding | Does not apply this handoff. NAS and proxy flows retain their own completion/return behavior and do not invoke the Agent configuration adapter. |
 
 ## Source-host default routing and Windows manual command handoff
 
@@ -197,3 +234,21 @@ These are display-only fixtures, not permission to configure or execute real res
 | Timeout | Submit response lost | Inspect durable draft receipt before retry; do not create a second repository or claim failure/success without evidence. |
 | Existing data/conflict | Existing repository at selected location | Respect normal create-only and location guards; never adopt/reset/overwrite/delete data or invoke cleanup/repair as a workaround. |
 | Denied type | Only object-storage creation allowed | Do not offer disk/NAS creation; unauthorized draft or submission fails without alternate identity/API. Existing authorized read flows remain available. |
+
+### Beginner: add a new remote Linux backup host
+
+| Input | Expected behavior |
+| --- | --- |
+| Initial beginner device menu in Simplified Chinese | Localize the action label and the separate reply hint from the Skill template. The hint names Linux, Windows Server and macOS and gives `2 Linux` as an example. Show it immediately, not as a parenthesized list or only after a bare `2`. The example does not start onboarding. |
+| Reply `2 linux` (or `2 Linux`) on a server advertising `manual_and_private_ssh` | `host-route --beginner-remote new --platform linux` leads to one enrollment. In the same reply show clearly separated Manual and SSH options, with what each does, where to act, and the next step. For SSH, provide the copyable local quick-open command and absolute path, plus a file link when supported; only do so when the CLI verifies that the unchanged private template exists and is accessible. No host inventory, platform or deployment-method question, SSH probe, or installation. |
+| Reply `2` with no known OS, then reply `Linux` | Ask only for the OS once. Then follow the same new-source route without listing hosts or asking to select “add new”. |
+| Reply `2 Windows Server` or `2 macOS` | Normalize the OS and prepare the applicable new remote source route, not the existing-host list. |
+| Ask to use an already connected Linux host | Use `host-route --beginner-remote existing --platform linux` and look up eligible visible hosts only; prefer an explicit ID/name if provided. Do not create an enrollment. |
+| User already gave a host/account and pasted a password | Prefill only the host/account/port; never echo or use the password. Explain the local file and suggest rotating a real exposed password. |
+| User says only “filled” | Do not connect; ask them to explicitly select SSH installation. |
+| User opens the new SSH input | Show a single `.jsonc` file with `host_ip`, `username`, `password`, `private_key_path`, and optional `port` (22). No method selector; both credentials may be present. An existing `.json` draft is not overwritten. |
+| Quoted port or missing credential | Identify the invalid field in the same file, leaving all entries intact. No SSH connection; do not ask the user to recreate the file or paste credentials. |
+| User replies with the localized equivalent of `Start SSH installation` after filling the file | Execute once using strict host-key checks. If both credentials are set, prefer the key, with a single password prompt only if offered by the verified server during authentication. Clear the password in the local file before connecting. No second confirmation or authentication session, and no backup. |
+| User chooses manual | Discard local SSH input, do not connect; confirm registration from the same draft only after the user runs the command. |
+| Probe fails / execution times out | Probe failure permits fixing local inputs or manual install. Unknown execution outcome requires receipt verification and no automatic retry via either path. |
+| Older server, SaaS OAuth, denied access, or old CLI | Do not advertise unsupported password onboarding. Preserve existing reviewed routes where allowed. |

@@ -24,7 +24,7 @@ LIMIT = 25
 # Only commands implemented by this integration are included in the audit feed.
 WIZARD_WRITES = ("agent_integration.wizard_backup_submitted", "agent_integration.wizard_backup_configuration_submitted",
                  "agent_integration.wizard_rule_created", "agent_integration.wizard_operation_submitted",
-                 "agent_integration.wizard_windows_manual_command_issued")
+                 "agent_integration.wizard_windows_manual_command_issued", "agent_integration.wizard_linux_onboarding_prepared")
 RESTORE_STEPS = ("prepare_restore", "restore", "finalize")
 
 

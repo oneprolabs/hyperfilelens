@@ -342,7 +342,7 @@ it('keeps remote transport verified for automatic enrollment', async () => {
   expect(revealIntegrationKey).not.toHaveBeenCalled()
 })
 
-it('copies post-install usage instructions with two examples and an explicit connection failure path', async () => {
+it('copies post-install quick-start instructions with an explicit connection failure path', async () => {
   vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.7.1' })
   const wrapper = mountPage()
   await flushPromises()
@@ -352,15 +352,18 @@ it('copies post-install usage instructions with two examples and an explicit con
 
   const copied = vi.mocked(copyTextToClipboard).mock.calls[0][0]
   expect(copied).toContain('HFL_INSTALL_RESULT')
-  expect(copied).toContain('plugin version and connection status separately')
-  expect(copied).toContain('installation succeeds but connection fails')
+  expect(copied).toContain('plugin version, installation status and connection status separately')
+  expect(copied).toContain('installation or upgrade succeeds but connection fails')
   expect(copied).toContain('only after connection verification')
-  expect(copied).toContain('Follow the bundled guide')
+  expect(copied).toContain('After a verified connection')
+  expect(copied).toContain('Quick start home page')
+  expect(copied).toContain('Start the beginner guide: create the first backup')
+  expect(copied).toContain('All features (advanced users)')
+  expect(copied).toContain('Do not append example questions by default')
   expect(copied).not.toContain('hflctl context')
   expect(copied).not.toContain('hflctl backup tasks')
-  expect(copied).toContain('Show both levels of the help menu together.')
-  expect(copied).toContain('Show yesterday’s failed backups and their task links.')
-  expect(copied).toContain('Show examples only; do not execute them.')
+  expect(copied).not.toContain('Show both levels of the help menu together.')
+  expect(copied).not.toContain('Show yesterday’s failed backups and their task links.')
 })
 
 it('places the only copy action beside the prompt and restores its label after copying', async () => {
@@ -625,9 +628,10 @@ it('renders the concise Chinese prompt with key lifetime separate from the maske
   const preview = wrapper.get('pre').text()
   expect(preview).toContain(zh.agentIntegration.universalPrompt.split('\n')[0])
   expect(preview).toContain(zh.agentIntegration.strictPromptNote)
-  for (const example of zh.agentIntegration.universalPrompt.split('\n').filter(line => line.startsWith('- '))) {
-    expect(preview).toContain(example)
-  }
+  const quickStartLines = zh.agentIntegration.universalPrompt.split('\n').filter(line => /^\d+\. /.test(line)).slice(-8)
+  expect(quickStartLines).toHaveLength(8)
+  for (const line of quickStartLines) expect(preview).toContain(line)
+  expect(preview).not.toContain('Show both levels of the help menu together.')
   const remaining = ([['day', 30], ['hour', 19]] as const).map(([unit, value]) =>
     new Intl.NumberFormat('zh-hans', { style: 'unit', unit, unitDisplay: 'long' }).format(value)).join(' ')
   expect(preview.split('\n').at(-1)).toBe(zh.agentIntegration.universalPrompt.split('\n').at(-1)!

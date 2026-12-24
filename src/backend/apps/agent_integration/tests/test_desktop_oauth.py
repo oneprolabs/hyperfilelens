@@ -243,6 +243,15 @@ class DesktopOAuthWriteTests(APITestCase):
         self.assertEqual(result.status_code, 200, result.content)
         self.assertTrue(BackupConfigDirectory.objects.filter(backup_config=self.config, path="/business").exists())
 
+    def test_oauth_linux_onboarding_preserves_the_reviewed_route(self):
+        help_response = self.client.get(BASE + "wizard/help/", secure=True)
+        self.assertEqual(help_response.status_code, 200, help_response.data)
+        flow = help_response.json()["data"]["topics"][0]["flows"][1]
+        self.assertEqual(flow["linux_remote_onboarding"], "checklist_required")
+        response = self.client.post(BASE + "wizard/linux-onboarding/", {"request_id": str(uuid.uuid4())},
+                                    secure=True, format="json")
+        self.assertEqual(response.status_code, 403)
+
     def test_oauth_windows_manual_uses_reviewed_enrollment_route(self):
         response = self.client.post(BASE + "wizard/windows-install-command/", {"request_id": str(uuid.uuid4()),
                                     "command_format": "console_powershell"}, secure=True, format="json")

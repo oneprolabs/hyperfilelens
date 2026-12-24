@@ -108,6 +108,9 @@ def build_secret_payload(
         )
         if secret_access_key is not None and str(secret_access_key) != "":
             payload["secret_access_key"] = str(secret_access_key)
+        session_token = credential_payload.get("session_token", payload.get("session_token"))
+        if session_token is not None and str(session_token) != "":
+            payload["session_token"] = str(session_token)
     elif (
         repository_type == Repository.Type.NAS
         and nas_protocol == Repository.NasProtocol.SMB
@@ -214,6 +217,7 @@ def build_repository_runtime_payload(
             "secret_access_key": str(
                 secrets_payload.get("secret_access_key") or ""
             ).strip(),
+            "session_token": str(secrets_payload.get("session_token") or "").strip(),
             "kopia_password": kopia_password,
             "use_tls": config.get("use_tls") is not False,
             "s3_url_style": normalize_s3_url_style(

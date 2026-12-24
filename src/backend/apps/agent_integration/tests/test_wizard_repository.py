@@ -83,6 +83,12 @@ class RepositoryWizardTests(APITestCase):
         self.assertEqual(set(response.json()["data"]["repository_types"]), {"s3", "nas", "proxy_fs"})
         self.assertEqual(response.json()["data"]["local_disk_binding"], "proxy")
         self.assertIn("custom", [p["id"] for p in response.json()["data"]["s3_providers"]])
+        options = response.json()["data"]
+        self.assertEqual(options["standard_s3_input"], "private_catalog_region_and_credentials")
+        huawei = next(provider for provider in options["s3_providers"] if provider["id"] == "huaweicloud")
+        region = next(region for region in huawei["regions"] if region["id"] == "cn-north-1")
+        self.assertEqual(region["display_name"], "CN North-Beijing1")
+        self.assertTrue(region["region_group_en"])
         self.assertFalse(Repository.objects.exists())
 
     def test_automatic_s3_defaults_match_ui_formats_and_catalog_display_name(self):
@@ -207,7 +213,7 @@ class RepositoryWizardTests(APITestCase):
     def test_s3_create_uses_normal_async_service_encrypted_credentials_and_idempotent_receipt(self):
         url = self.draft(self.s3)
         _, payload = self.checklist(url)
-        payload["repository_credentials"] = self.s3_credentials
+        payload["repository_credentials"] = {**self.s3_credentials, "session_token": "fixture-sts"}
         response = self.submit(url, payload)
         self.assertEqual(response.status_code, 200, response.data)
         data = response.json()["data"]
@@ -221,6 +227,8 @@ class RepositoryWizardTests(APITestCase):
         self.assertNotIn("secret_access_key", row.config)
         credential = Credential.objects.get(pk=row.credential_id)
         self.assertEqual(credential.get_secret_payload()["secret_access_key"], "fixture-secret")
+        self.assertEqual(credential.get_secret_payload()["session_token"], "fixture-sts")
+        self.assertNotIn("fixture-sts", str(data))
         self.assertNotIn("fixture-secret", str(credential.secret_cipher))
         self.assertFalse(BackupConfig.objects.exists())
         # Retrying after a lost response requires no new credentials and makes no second write.

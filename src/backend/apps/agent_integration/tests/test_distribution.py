@@ -33,7 +33,7 @@ class CodexDistributionTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertEqual(set(response.json()), {"version", "format", "enrollment", "platforms", "installer", "installer_enrollment", "artifacts"})
-        self.assertEqual(response.json()["platforms"], ["macos"])
+        self.assertEqual(response.json()["platforms"], ["macos", "windows"])
         self.assertEqual(response.json()["installer"], "python-v1")
         self.assertEqual(response.json()["installer_enrollment"], "stdin-v1")
         self.assertEqual(response.json()["artifacts"]["source"]["sha256"], self.digest)

@@ -52,6 +52,16 @@ class S3ClientUrlStyleTests(TestCase):
         self.assertEqual(config.max_pool_connections, 10)
 
     @mock.patch("apps.storage.services.internal.s3_client.boto3.client")
+    def test_session_token_is_passed_to_botocore_credentials(self, boto_client):
+        boto_client.return_value.list_buckets.return_value = {"Buckets": []}
+        list_s3_buckets(endpoint="https://s3.example.test", region="test-1", access_key_id="AK",
+                        secret_access_key="SK", session_token="fixture-session")
+        self.assertEqual(boto_client.call_args.kwargs["aws_session_token"], "fixture-session")
+        list_s3_buckets(endpoint="https://s3.example.test", region="test-1", access_key_id="AK",
+                        secret_access_key="SK")
+        self.assertIsNone(boto_client.call_args.kwargs["aws_session_token"])
+
+    @mock.patch("apps.storage.services.internal.s3_client.boto3.client")
     def test_list_s3_buckets_honors_path_style(self, boto_client):
         client = mock.Mock()
         client.list_buckets.return_value = {"Buckets": []}

@@ -192,6 +192,7 @@ def initialize_s3_repository(
             bucket=str(repository.s3_bucket or ""),
             access_key_id=str(config.get("access_key_id") or ""),
             secret_access_key=str(secrets_payload.get("secret_access_key") or ""),
+            session_token=str(secrets_payload.get("session_token") or ""),
             s3_url_style=normalize_s3_url_style(
                 config.get("s3_url_style"), platform=repository.s3_platform
             ),
@@ -288,6 +289,7 @@ def validate_s3_connection(
     region: str | None,
     access_key_id: str,
     secret_access_key: str,
+    session_token: str | None = None,
     s3_url_style: str | None = None,
     use_tls: bool = True,
 ) -> list[str]:
@@ -305,6 +307,7 @@ def validate_s3_connection(
                 region=normalized_region,
                 access_key_id=access_key_id,
                 secret_access_key=secret_access_key,
+                **({"session_token": session_token} if session_token else {}),
                 s3_url_style=s3_url_style,
                 use_tls=use_tls,
             )
@@ -313,6 +316,7 @@ def validate_s3_connection(
             region=region,
             access_key_id=access_key_id,
             secret_access_key=secret_access_key,
+            **({"session_token": session_token} if session_token else {}),
             s3_url_style=s3_url_style,
             use_tls=use_tls,
         )
@@ -335,6 +339,7 @@ def verify_s3_bucket_access(
     bucket: str,
     access_key_id: str,
     secret_access_key: str,
+    session_token: str | None = None,
     s3_url_style: str | None = None,
     use_tls: bool = True,
 ) -> dict:
@@ -345,6 +350,7 @@ def verify_s3_bucket_access(
             bucket=bucket,
             access_key_id=access_key_id,
             secret_access_key=secret_access_key,
+            **({"session_token": session_token} if session_token else {}),
             s3_url_style=s3_url_style,
             use_tls=use_tls,
         )
@@ -383,6 +389,7 @@ def check_s3_repository(
             bucket=str(repository.s3_bucket or ""),
             access_key_id=str(config.get("access_key_id") or ""),
             secret_access_key=str(secrets_payload.get("secret_access_key") or ""),
+            session_token=str(secrets_payload.get("session_token") or ""),
             s3_url_style=normalize_s3_url_style(
                 config.get("s3_url_style"), platform=repository.s3_platform
             ),

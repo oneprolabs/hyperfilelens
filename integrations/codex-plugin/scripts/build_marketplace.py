@@ -87,6 +87,17 @@ def entries(preview_origin=None, preview_ca=None):
     flows, removed = re.subn(r"^[-] \*\*Remote Windows fast path\.\*\* .*$", "", flows, count=1, flags=re.M)
     if removed != 1:
         raise ValueError("Shared Skill host onboarding contract changed")
+    flows, linux_removed = re.subn(
+        r"^#### New remote Linux source: show both installation paths together\n.*?^#### Legacy routes and other platforms\n\n",
+        "", flows, count=1, flags=re.M | re.S,
+    )
+    if linux_removed != 1:
+        raise ValueError("Shared Skill Linux onboarding contract changed")
+    flows = flows.replace("Except for issuing the explicitly selected manual installation command, a menu selection never authorizes execution.",
+                          "A menu selection never authorizes execution.")
+    flows = flows.replace(" except for the Linux source-host onboarding path below, which has its own explicit execution action", "")
+    flows = flows.replace("For profiles/instances without the Linux path above and for other platforms, run context and help.",
+                          "Run context and help.")
     flows = flows.replace("For checklist-based manual deployment, call `wizard install-command DRAFT_ID --show-sensitive-command` immediately after approval.",
                           "For confirmed manual deployment, use `wizard export-host DRAFT_ID --output ABSOLUTE_PRIVATE_PATH` and give the user only the private file path.")
     flows = re.sub(r"^[-] \*\*Deliver manual commands verbatim\.\*\* .*$",

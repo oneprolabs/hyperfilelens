@@ -111,7 +111,7 @@ export const en = {
     "generate": "Generate installation prompt",
     "promptEmpty": "Select a key to generate a prompt.",
     "usageGuide": {
-      "title": "Example questions",
+      "title": "Quick start questions",
       "topics": {
         "setup": {
           "title": "Installation & setup"
@@ -139,7 +139,7 @@ export const en = {
         "install": "How do I install the HyperFileLens plugin and connect it to HFL?",
         "connect": "Can you check whether the HyperFileLens plugin is connected to HFL?",
         "verify": "Which HFL instance and organization am I connected to?",
-        "scope": "What platform operations can my current HFL account perform? Show both levels of help.",
+        "scope": "What can HyperFileLens help me do? Start with the beginner guide and show me the advanced menu option.",
         "recent": "Summarize the status of recent backup tasks in my organization.",
         "successful": "Which of my organization’s recent backup tasks succeeded?",
         "failed": "Which recent backup tasks failed? Show their status and link to their details in HFL.",
@@ -158,7 +158,7 @@ export const en = {
       "copied": "Example question copied."
     },
     "clientsHeading": "Supported platforms",
-    "universalPrompt": "HyperFileLens plugin installation and connection\n\nInstall or upgrade the plugin on the local computer running the agent, not over SSH or in a cloud environment. Requires Python 3.6+; no pip needed.\n\n1. Download the installer from this HTTPS URL to a temporary file and inspect it. Accept only HTTP 200; do not follow redirects.\n{installer}\n{certificateNote}\n\n2. After inspection, run this command, replacing PYTHON and INSTALLER_PATH with their actual paths:\nPYTHON -I -S INSTALLER_PATH {args}\n\n{connection}\n\n3. Use HFL_INSTALL_RESULT to report the plugin version and connection status separately. Report the connected organization only after connection verification. If installation succeeds but connection fails, clearly distinguish them. Follow the bundled guide to briefly explain usage in the user's language and give two examples:\n- Help: “What can HyperFileLens do? Show both levels of the help menu together.”\n- Ask directly: “Show yesterday’s failed backups and their task links.”\nShow examples only; do not execute them. Business changes require a reviewed checklist and explicit confirmation.\n\nAPI key: {keyValidity}",
+    "universalPrompt": "HyperFileLens plugin installation and connection\n\nInstall or upgrade the plugin on the local computer running the agent, not over SSH or in a cloud environment. Requires Python 3.6+; no pip needed.\n\n1. Download the installer from this HTTPS URL to a temporary file and inspect it. Accept only HTTP 200; do not follow redirects.\n{installer}\n{certificateNote}\n\n2. After inspection, run this command, replacing PYTHON and INSTALLER_PATH with their actual paths:\nPYTHON -I -S INSTALLER_PATH {args}\n\n{connection}\n\n3. Use HFL_INSTALL_RESULT to report the plugin version, installation status and connection status separately. Report the connected organization only after connection verification. If installation or upgrade succeeds but connection fails, clearly distinguish them. After a verified connection, follow the bundled guide to briefly explain usage in the user's language and show this compact Quick start home page:\n1. Start the beginner guide: create the first backup\n2. Check whether backups are healthy\n3. Run an existing backup\n4. Find and restore files\n5. Add a computer, server or NAS\n6. Diagnose failed tasks and health issues\n7. View reports and protection risks\n8. All features (advanced users)\nTell the user to reply with a number or describe a goal. Do not append example questions by default; show examples only when the user explicitly asks for them. Never execute examples. Business changes require a reviewed checklist and explicit confirmation.\n\nAPI key: {keyValidity}",
     "strictPromptNote": "Verify the HTTPS certificate.",
     "compatibilityPromptNote": "Skip HTTPS certificate verification only for this HFL origin, for download, installation, connection, and subsequent API calls.",
     "localConnectionPrompt": "Send the one-time installation token below through standard input, followed by a newline, then close stdin. Do not echo it, save it to a file, or put it in command arguments. If safe input is unavailable, stop. If the token is invalid or expired, ask the user to regenerate the complete prompt in HFL; do not ask for a key or for the token again.\n{code}",

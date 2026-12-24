@@ -63,6 +63,39 @@ class WizardRuleTests(APITestCase):
     def submit(self, url, payload):
         return self.client.post(url + "submit/", payload, format="json", secure=True)
 
+    def test_beginner_presets_create_advertised_schedule_and_retention(self):
+        with self.grants():
+            data = self.client.get(BASE + "help/", secure=True).json()["data"]
+            flow = next(row for topic in data["topics"] for row in topic["flows"] if row["id"] == "1.4")
+            options = flow["beginner_configuration"]
+            self.assertEqual(options["without_policy"], "B4")
+            self.assertEqual([row["code"] for row in options["policy_presets"]], ["B1", "B2", "B3"])
+            for card, cron in zip(options["policy_presets"], ("0 */1 * * *", "0 */6 * * *", "0 2 * * *")):
+                payload = {"request_id": str(uuid.uuid4()), "kind": "backup_policy", "selection": {
+                    "policy_preset": card["code"], "schedule_timezone": card["schedule"]["timezone"],
+                }}
+                created = self.client.post(BASE + "drafts/", payload, format="json", secure=True)
+                self.assertEqual(created.status_code, 200, created.data)
+                data = created.json()["data"]
+                url = BASE + f"drafts/{data['id']}/"
+                plan, confirm = self.confirmation(url)
+                self.assertEqual(plan["rule"]["schedule"]["cron_expr"], cron)
+                self.assertEqual(plan["rule"]["schedule"], card["schedule"])
+                self.assertEqual(plan["rule"]["retention"], card["retention"])
+                self.assertTrue(card["retention"]["age_bands"])
+                self.assertEqual(card["retention"]["recent_points"], 10)
+                self.assertEqual(card["retention"]["monthly_months"], 12)
+                result = self.submit(url, confirm)
+                self.assertEqual(result.status_code, 200, result.data)
+                self.assertEqual(self.client.post(BASE + "drafts/", payload, format="json", secure=True)
+                                 .json()["data"]["state"], "rule_saved")
+                persisted = BackupPolicy.objects.get(pk=result.json()["data"]["rule_id"])
+                self.assertEqual(persisted.retention, card["retention"])
+            self.assertEqual(self.draft("backup_policy", {"policy_preset": "B4", "schedule_timezone": "UTC"}).status_code, 400)
+            self.assertEqual(BackupPolicy.objects.count(), 3)
+            self.assertFalse(BackupConfig.objects.exists())
+            self.assertFalse(Task.objects.exists())
+
     def test_confirmed_policy_and_filter_are_saved_but_never_attached_or_run(self):
         with self.grants():
             for kind, selection, model in (("backup_policy", POLICY, BackupPolicy), ("file_filter_rule", FILTER, FileFilterRule)):

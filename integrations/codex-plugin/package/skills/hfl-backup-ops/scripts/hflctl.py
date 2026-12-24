@@ -4,20 +4,26 @@ import argparse
 import base64
 import ctypes as C
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from ipaddress import IPv6Address
 import json
 import os
 from pathlib import Path
 import platform as host_platform
 import re
 import secrets
+import select
+import shlex
+import socket
 import subprocess
 import ssl
 import stat
 import sys
 import tempfile
+import threading
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -52,6 +58,10 @@ REPORT_DATETIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9
 
 class Failure(Exception):
     """A diagnostic safe to print without including user or server input."""
+
+
+class InvalidConfigurationConfirmation(Failure):
+    """A definitive rejection of a backup configuration confirmation token."""
 
 
 class SaaSLoginRequired(Failure):
@@ -147,7 +157,7 @@ def wizard_conflict(response, *, problem=None):
         request_id = problem.get("request_id")
         if isinstance(request_id, str) and (re.fullmatch(r"[a-fA-F0-9]{32}", request_id) or UUID.fullmatch(request_id)):
             message += " Request ID: {}.".format(request_id)
-        return Failure(message)
+        return (InvalidConfigurationConfirmation if code == "CONFIG_CONFIRMATION_INVALID" else Failure)(message)
     if code in DESTINATION_FAILURES:
         return Failure("[AGENT_INTEGRATION.{}] {}".format(code, DESTINATION_FAILURES[code]))
     return Failure("The HFL draft changed, expired, or cannot be created; reload its current state.")
@@ -310,8 +320,9 @@ class Client:
                     raise Failure("HFL request failed (HTTP {}). Redirects are not followed.".format(status))
                 restore_submission = payload is not None and endpoint.endswith("/submit/") and payload.get(
                     "confirmed") in ("create_restore_plan", "run_restore_plan")
-                limit = (16384 if endpoint == "wizard/windows-install-command/" else
-                         8192 if payload is not None and not restore_submission else MAX_RESPONSE)
+                limit = (16384 if endpoint in ("wizard/windows-install-command/", "wizard/linux-onboarding/") else
+                         8192 if payload is not None and not restore_submission
+                         and endpoint != "wizard/path-inventory/" else MAX_RESPONSE)
                 raw = response.read(limit + 1)
             finally:
                 conn.close()
@@ -466,6 +477,48 @@ class Client:
             return self.request("operations/audit/", key, {"start": args.start, "end": args.end})
         raise Failure("Provide a valid task UUID, health kind, or audit window with explicit UTC offsets.")
 
+    def directory_inventory(self, key, queries):
+        return self.request("wizard/path-inventory/", key, payload={"queries": queries}, timeout=60)
+
+    def configuration_directories(self, key, source_id):
+        def listing(path):
+            data = self.directory_inventory(key, [
+                {"source_id": source_id, "path": path, "limit": 100, "cursor": ""},
+            ])
+            results = data.get("results")
+            if not isinstance(results, list) or len(results) != 1:
+                raise Failure("HFL did not return the requested directory listing.")
+            result = results[0]
+            if (not isinstance(result, dict) or result.get("source_id") != source_id
+                    or result.get("requested_path") != path
+                    or result.get("state") not in ("listed", "unavailable")
+                    or (result["state"] == "listed" and not isinstance(result.get("entries"), list))):
+                raise Failure("HFL did not return the requested directory listing.")
+            return result
+
+        def selectable_directory(row):
+            return (isinstance(row, dict) and row.get("path_type") == "directory"
+                    and row.get("selectable") is True and row.get("protected") is not True)
+
+        result = listing("")
+        if result["state"] != "listed":
+            return result
+        entries = result["entries"]
+        root = result.get("root")
+        # The console's top level can be a mount list, not a listing of /.
+        # Expand the returned POSIX filesystem root, but leave Windows drives as choices.
+        if any(selectable_directory(row) and row.get("path") == "/" for row in entries):
+            result = listing("/")
+        # A current-user POSIX Agent initially exposes a virtual Home item.
+        elif not entries and not result.get("has_more") and selectable_directory(root):
+            path = root.get("path")
+            if isinstance(path, str) and path.startswith("/") and path == result.get("path"):
+                result = listing(path)
+        if result["state"] == "listed":
+            result = dict(result, entries=[row for row in result["entries"]
+                                          if selectable_directory(row) and row.get("path") != "/"])
+        return result
+
     def wizard(self, key, args, stdin=None, confirmation_token=None):
         if self.standalone:
             raise Failure("Wizard preparation requires a verified HTTPS connection; reconnect without standalone mode.")
@@ -474,6 +527,27 @@ class Client:
             return self.request("wizard/help/", key)
         if operation == "repository-options":
             return self.request("wizard/repository-options/", key)
+        if operation in ("s3-quick-input", "s3-quick-create"):
+            return quick_s3(self, key, args)
+        if operation == "policy-preset":
+            return create_beginner_policy(self, key, args)
+        if operation == "save-reviewed":
+            return save_reviewed_configuration(self, key, args)
+        if operation == "configuration-repository":
+            if any(not 0 < number < 2**63 for number in (args.source_id, args.repository_id)):
+                raise Failure("Select positive source and repository IDs.")
+            return self.request("wizard/configuration-sources/{}/repositories/{}/".format(
+                args.source_id, args.repository_id), key)
+        if operation in ("linux-onboarding", "linux-ssh-install"):
+            if matches(OAUTH_ACCESS, key):
+                raise Failure("Use the reviewed host enrollment workflow for HFL SaaS.")
+            if operation == "linux-onboarding":
+                return prepare_linux_onboarding(self, key, args)
+            if not matches(UUID, args.draft_id):
+                raise Failure("Use the Linux onboarding draft UUID.")
+            if not args.start_installation:
+                raise Failure("Start Linux SSH installation only after the user explicitly selects it.")
+            return install_linux_over_ssh(self, key, args.draft_id)
         if operation == "windows-install-command":
             if matches(OAUTH_ACCESS, key):
                 raise Failure("SaaS host onboarding requires a reviewed checklist. Create a Windows manual host draft instead.")
@@ -498,7 +572,14 @@ class Client:
                 raise Failure("Select a positive backup source ID.")
             resource = {"restore-source": "restore-sources", "backup-source": "backup-sources",
                         "configuration-source": "configuration-sources"}[operation]
-            return self.request("wizard/{}/{}/".format(resource, args.source_id), key)
+            result = self.request("wizard/{}/{}/".format(resource, args.source_id), key)
+            if operation == "configuration-source" and args.browse_directories and result.get("mode") == "create":
+                source = result.get("source")
+                if not isinstance(source, dict) or source.get("id") != args.source_id:
+                    raise Failure("HFL did not return the requested configuration source.")
+                if source.get("availability") == "online" and source.get("status") == "active":
+                    result = dict(result, directory_inventory=self.configuration_directories(key, args.source_id))
+            return result
         if operation == "paths":
             identifiers = args.source_id
             paths = args.path if args.path is not None else [""]
@@ -511,7 +592,7 @@ class Client:
                        for identifier in identifiers for path in paths]
             if any(SECRET.search(query["path"]) or SECRET.search(query["cursor"]) for query in queries):
                 raise Failure("Do not put credentials in directory requests.")
-            return self.request("wizard/path-inventory/", key, payload={"queries": queries}, timeout=60)
+            return self.directory_inventory(key, queries)
         if operation == "candidates":
             if args.kind == "restore_snapshot" and (args.source_id is None or args.name is not None):
                 raise Failure("Select a configured restore source ID before listing one-time restore snapshots.")
@@ -564,7 +645,15 @@ class Client:
                 result["next_step"] = "Use wizard export-host to deliver the installer through a private local file."
             return result
         if operation == "show":
-            return self.request(endpoint, key)
+            result = self.request(endpoint, key)
+            receipt = result.get("execution", {})
+            if (os.name == "posix" and receipt.get("operation") == LINUX_ONBOARDING_OPERATION
+                    and receipt.get("enrollment_status") in ("registered", "expired", "revoked")):
+                try:
+                    discard_linux_ssh_config(args.draft_id)
+                except Failure:
+                    result["local_ssh_config_cleanup"] = "remove_the_private_input_file_locally"
+            return result
         if operation == "checklist":
             return self.request(endpoint + "checklist/", key, timeout=120)
         if operation == "submit":
@@ -611,14 +700,14 @@ def restore_mapping(value):
 
 
 def wizard_selection(args):
-    fields = ("repository_name", "repo_type", "s3_platform", "s3_bucket", "s3_bucket_mode", "s3_endpoint", "s3_region", "s3_prefix", "s3_url_style", "use_tls", "repository_path", "clear_policy", "clear_filter", "continue_backup", "scope", "snapshot_policy", "plan_enabled", "create_missing_target_directories", "mappings", "source_id", "repository_id", "policy_id", "filter_id", "snapshot_id", "source_path", "target_path", "run_now", "configuration_name", "configuration_language",
+    fields = ("repository_name", "repo_type", "s3_platform", "s3_bucket", "s3_bucket_mode", "s3_endpoint", "s3_region", "s3_prefix", "s3_url_style", "use_tls", "repository_path", "clear_policy", "clear_filter", "continue_backup", "scope", "snapshot_policy", "plan_enabled", "create_missing_target_directories", "mappings", "source_id", "repository_id", "policy_id", "filter_id", "snapshot_id", "source_path", "target_path", "run_now", "beginner", "configuration_name", "configuration_language",
               "rule_name", "daily_time", "schedule_timezone", "retention_days", "recent_points", "ignore_patterns",
               "ignore_cache_directories", "current_filesystem_only", "large_file_bytes_max",
               "target_source_id", "plan_id", "rule_id", "is_active", "host_name", "platform", "add_paths", "remove_paths",
               "return_draft_id", "proxy_draft_id", "proxy_choice", "proxy_id", "source_name", "nas_protocol", "nas_server", "nas_path",
               "deployment_method", "remote_host", "remote_user", "remote_port")
     selection = {field: getattr(args, field) for field in fields if getattr(args, field, None) is not None}
-    for field in ("use_tls", "run_now", "ignore_cache_directories", "current_filesystem_only", "is_active", "continue_backup", "plan_enabled", "create_missing_target_directories"):
+    for field in ("use_tls", "run_now", "beginner", "ignore_cache_directories", "current_filesystem_only", "is_active", "continue_backup", "plan_enabled", "create_missing_target_directories"):
         if field in selection:
             selection[field] = selection[field] == "yes"
     return selection
@@ -688,12 +777,12 @@ def remove_generated_repository_credentials(filename):
         return
 
 
-def _read_private_credentials(filename, *, repository):
-    """Only the client reads this private input; it is never part of a draft or stdout."""
+def _read_private_input(filename, *, suffix):
+    """Read a bounded private file without following symlinks or waiting on FIFOs."""
     if os.name == "nt":
         raise Failure("Private credentials-file input on native Windows requires the HFL console; no file was read.")
     path = Path(filename)
-    if not path.is_absolute() or path.suffix != ".json" or path.resolve() != path or not path.parent.is_dir():
+    if not path.is_absolute() or path.suffix != suffix or path.resolve() != path or not path.parent.is_dir():
         raise Failure("Choose an absolute, non-symlink private credentials JSON file.")
     parent = path.parent.stat()
     if parent.st_uid != os.getuid() or parent.st_mode & 0o022:
@@ -710,6 +799,15 @@ def _read_private_credentials(filename, *, repository):
             raw = stream.read(8193)
         if len(raw) > 8192:
             raise Failure("The credentials file exceeds the private input limit.")
+        return raw
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _read_private_credentials(filename, *, repository):
+    try:
+        raw = _read_private_input(filename, suffix=".json")
         values = json.loads(raw.decode("utf-8"))
         if repository:
             allowed = {"access_key_id", "secret_access_key", "session_token", "smb_username", "smb_password", "smb_domain"}
@@ -731,11 +829,217 @@ def _read_private_credentials(filename, *, repository):
                 or len(values["username"]) > 256 or len(values["password"]) > 4096 or len(values.get("domain", "")) > 256):
             raise Failure("Use only username, password and optional domain in the private NAS credentials file.")
         return values
-    except (OSError, ValueError, UnicodeError):
+    except (OSError, ValueError, UnicodeError, RecursionError):
         raise Failure("The private credentials file could not be safely read; no content was printed.") from None
-    finally:
-        if fd is not None:
-            os.close(fd)
+
+
+def _wizard_endpoint(draft_id):
+    if not matches(UUID, draft_id):
+        raise Failure("Use a valid HFL draft UUID.")
+    return "wizard/drafts/{}/".format(draft_id)
+
+
+def _read_wizard_checklist(client, key, draft_id, version, operation):
+    result = client.request(_wizard_endpoint(draft_id) + "checklist/", key, timeout=120)
+    plan = result.get("checklist")
+    token = result.get("confirmation_token")
+    if (not isinstance(plan, dict) or plan.get("draft_id") != draft_id or plan.get("version") != version
+            or plan.get("operation") != operation or not isinstance(token, str) or not 1 <= len(token) <= 1024):
+        raise Failure("HFL did not return the exact requested checklist. Nothing was submitted.")
+    return result, plan, token
+
+
+def save_reviewed_configuration(client, key, args):
+    if not args.save_configuration or not matches(re.compile(r"[0-9a-f]{64}"), args.review_binding):
+        raise Failure("Save only after explicit approval of the exact backup configuration checklist.")
+    endpoint = _wizard_endpoint(args.draft_id)
+    operation = "save_backup_configuration"
+
+    def resumable():
+        draft = client.request(endpoint, key)
+        if draft.get("kind") != "backup" or draft.get("id") != args.draft_id or draft.get("version") != args.version:
+            raise Failure("The approved backup configuration draft changed. Review a fresh checklist.")
+        receipt = draft.get("execution")
+        if (isinstance(receipt, dict) and receipt.get("operation") == operation
+                and receipt.get("state") == "configuration_saved" and receipt.get("draft_id") == args.draft_id):
+            return receipt
+        if draft.get("state") != "draft" or receipt:
+            raise Failure("The draft no longer permits a new save; inspect its current state.")
+        return None
+
+    for attempt in range(2):
+        receipt = resumable()
+        if receipt:
+            return receipt
+        result, plan, token = _read_wizard_checklist(client, key, args.draft_id, args.version, operation)
+        if (result.get("review_binding") != args.review_binding or plan.get("run_now") is not False):
+            raise Failure("The reviewed configuration or linked resources changed. Review a fresh checklist.")
+        try:
+            return client.request(endpoint + "submit/", key, payload={
+                "version": args.version, "confirmed": operation, "confirmation_token": token,
+            }, timeout=120)
+        except InvalidConfigurationConfirmation:
+            if attempt:
+                raise
+    raise AssertionError("Unreachable save retry state")
+
+
+def _prepare_once(client, key, request_id, kind, selection, operation, state):
+    if not matches(UUID, request_id):
+        raise Failure("Use one UUID request ID for this operation, including receipt checks.")
+    draft = client.request("wizard/drafts/", key, payload={"request_id": request_id, "kind": kind, "selection": selection})
+    draft_id = draft.get("id")
+    endpoint = _wizard_endpoint(draft_id)
+    if draft.get("kind") != kind or draft.get("version") != 1 or draft.get("state") not in ("draft", state):
+        raise Failure("The selected operation no longer has a usable draft.")
+    if draft["state"] == state:
+        receipt = client.request(endpoint, key).get("execution")
+        if (not isinstance(receipt, dict) or receipt.get("operation") != operation or receipt.get("state") != state
+                or receipt.get("draft_id") != draft_id):
+            raise Failure("HFL did not return the expected durable receipt. Nothing was resubmitted.")
+        return endpoint, receipt, None, None
+    _, plan, token = _read_wizard_checklist(client, key, draft_id, 1, operation)
+    return endpoint, None, plan, token
+
+
+def create_beginner_policy(client, key, args):
+    if not args.create_policy:
+        raise Failure("Use preset creation only after the user selects a displayed policy for creation.")
+    help_data = client.request("wizard/help/", key)
+    choices = [preset for topic in help_data.get("topics", []) for flow in topic.get("flows", [])
+               if flow.get("id") == "1.4" and flow.get("create") == "confirmable"
+               for preset in flow.get("beginner_configuration", {}).get("policy_presets", [])
+               if preset.get("code") == args.preset and preset.get("schedule", {}).get("timezone") == args.timezone
+               and preset.get("revision") == args.preset_revision]
+    if len(choices) != 1:
+        raise Failure("The selected policy preset or timezone is no longer offered. Refresh the policy options.")
+    selection = {"policy_preset": args.preset, "schedule_timezone": args.timezone}
+    endpoint, receipt, plan, token = _prepare_once(client, key, args.request_id, "backup_policy", selection,
+                                                   "create_backup_policy", "rule_saved")
+    if receipt:
+        return receipt
+    rule = plan.get("rule", {})
+    if (plan.get("policy_preset") != args.preset or plan.get("starts_backup") is not False
+            or plan.get("attaches_to_configurations") is not False or rule.get("is_active") is not True
+            or any(rule.get(field) != choices[0][field] for field in ("schedule", "retention"))):
+        raise Failure("The policy plan no longer matches the displayed preset. Nothing was created.")
+    return client.request(endpoint + "submit/", key, payload={
+        "version": 1, "confirmation_token": token, "confirmed": "create_backup_policy",
+    }, timeout=120)
+
+
+S3_QUICK_FIELDS = {
+    "region": "Copy the region code shown in the provider table.",
+    "access_key_id": "Object storage AK (temporary AK when using STS).",
+    "secret_access_key": "Object storage SK (matching temporary SK when using STS). Keep it local.",
+    "session_token": "Optional. Fill only with the session token matching your temporary AK and SK.",
+}
+
+
+def _quick_s3_store(client, identity, provider, request_id):
+    if os.name != "posix" or not matches(UUID, request_id):
+        raise Failure("Private quick S3 input requires macOS or Linux and a valid request UUID.")
+    context = [client.origin, identity["organization"]["key"], identity["user"]["id"],
+               identity.get("key_id") or identity.get("authorization_id"), provider, request_id]
+    name = "s3-quick-" + hashlib.sha256(json.dumps(context, sort_keys=True).encode("utf-8")).hexdigest() + ".jsonc"
+    return EnvStore(EnvStore().path.parent / name)
+
+
+def _read_quick_s3_file(path):
+    def unique(pairs):
+        values = dict(pairs)
+        if len(values) != len(pairs):
+            raise Failure("Remove duplicate fields from the private S3 input file.")
+        return values
+
+    try:
+        raw = _read_private_input(path, suffix=".jsonc").decode("utf-8-sig")
+        text = "\n".join("" if line.lstrip().startswith("//") else line for line in raw.split("\n"))
+        values = json.loads(text, object_pairs_hook=unique)
+    except json.JSONDecodeError as exc:
+        raise Failure("Fix the private S3 input syntax at line {}, column {}.".format(exc.lineno, exc.colno)) from None
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        raise Failure("Could not read the private S3 input file. No content was printed.") from None
+    if not isinstance(values, dict) or set(values) - set(S3_QUICK_FIELDS):
+        raise Failure("Use only the four fields in the private S3 input template.")
+    for field in S3_QUICK_FIELDS:
+        value = values.get(field, "")
+        if (not isinstance(value, str) or len(value) > (128 if field == "region" else 256 if field == "access_key_id" else 4096)
+                or (field != "session_token" and not value.strip())
+                or (value and not value.strip()) or any(ord(ch) < 32 for ch in value)):
+            raise Failure("Correct {} in the private S3 input file.".format(field))
+    return values
+
+
+def quick_s3(client, key, args):
+    preparing = args.wizard_action == "s3-quick-input"
+    if not preparing and not args.create_repository:
+        raise Failure("Use quick creation only after the user explicitly submits the private S3 settings for creation.")
+    provider_id = args.provider
+    if provider_id == "custom" or not matches(re.compile(r"[a-z0-9][a-z0-9_-]{0,63}"), provider_id):
+        raise Failure("Select a standard provider from the current HFL catalog.")
+    identity = client.context(key)
+    data = client.request("wizard/repository-options/", key)
+    providers = [p for p in data.get("s3_providers", []) if p.get("id") == provider_id]
+    if (data.get("standard_s3_input") != "private_catalog_region_and_credentials" or len(providers) != 1
+            or not providers[0].get("regions")):
+        raise Failure("HFL does not offer quick creation for this provider and account. Use the supported repository workflow.")
+    provider = providers[0]
+    regions = {r["id"]: r for r in provider["regions"] if isinstance(r.get("id"), str)}
+    store = _quick_s3_store(client, identity, provider, args.request_id)
+    if preparing:
+        preset = args.region or ""
+        if preset and preset not in regions:
+            raise Failure("Use a region from the selected provider's HFL catalog.")
+        store._directory(create=True)
+        values = dict.fromkeys(S3_QUICK_FIELDS, "")
+        values["region"] = preset
+        lines = json.dumps(values, ensure_ascii=True, indent=2).split("\n")
+        text = "\n".join([lines[0]] + [item for line, comment in zip(lines[1:-1], S3_QUICK_FIELDS.values())
+                                        for item in ("  // " + comment, line)] + [lines[-1], ""])
+        temp = store._temporary(text.encode("utf-8"))
+        try:
+            try:
+                os.link(temp, store.path)
+            except FileExistsError:
+                store._check_destination()
+        finally:
+            os.unlink(temp)
+        return {"state": "s3_quick_input_ready", "path": str(store.path), "provider": provider,
+                "creates_bucket_on_submission": True, "starts_backup": False}
+    store._directory(create=False)
+    values = _read_quick_s3_file(store.path)
+    region = values.pop("region").strip()
+    catalog_region = regions.get(region)
+    if catalog_region is None:
+        raise Failure("Correct region in the private S3 input file using the selected provider's HFL catalog.")
+    selection = {"repo_type": "s3", "s3_platform": provider_id, "s3_bucket_mode": "new", "s3_region": region}
+    endpoint, receipt, plan, token = _prepare_once(client, key, args.request_id, "repository", selection,
+                                                   "create_repository", "repository_created")
+    if not receipt:
+        repository = plan.get("repository", {})
+        config = repository.get("config", {})
+        if (repository.get("repo_type") != "s3" or repository.get("s3_platform") != provider_id
+                or repository.get("s3_bucket_mode") != "new" or config.get("region") != region
+                or config.get("external_endpoint", config.get("endpoint")) != catalog_region.get("external_endpoint")
+                or config.get("use_tls") is not catalog_region.get("use_tls")
+                or config.get("s3_url_style") != (catalog_region.get("s3_url_style") or "auto")
+                or plan.get("creates_bucket") is not True or plan.get("overwrites_existing_data") is not False
+                or plan.get("creates_backup_configuration") is not False or plan.get("starts_backup") is not False):
+            raise Failure("HFL changed the catalog target or the reviewed operation. Nothing was submitted.")
+        receipt = client.request(endpoint + "submit/", key, payload={
+            "version": 1, "confirmed": "create_repository", "confirmation_token": token,
+            "repository_credentials": {field: value for field, value in values.items() if value},
+        }, timeout=120)
+    if (receipt.get("state") == "repository_created" and receipt.get("provider") == provider_id
+            and receipt.get("region") == region and receipt.get("starts_backup") is False):
+        try:
+            store._check_destination()
+            store.path.unlink()
+        except (OSError, Failure):
+            receipt = dict(receipt, local_cleanup="remove_private_input_file_locally")
+        return receipt
+    raise Failure("HFL did not return a verified creation receipt. Inspect the draft; do not create another repository.")
 
 
 def export_host_installer(client, key, endpoint, output):
@@ -806,6 +1110,16 @@ def host_route(args):
               "requires_checklist_confirmation": True, "starts_installation": False,
               "starts_backup": False}
     target, platform = args.target, args.platform
+    # Decide whether to prepare a new source or look up an existing one before
+    # choosing a deployment method. An OS alone never requests an inventory.
+    if args.beginner_remote == "existing":
+        return dict(result, state="routed", target="remote", platform=platform,
+                    next_step="select_existing_source")
+    if args.beginner_remote == "new":
+        if not platform:
+            return dict(result, state="needs_platform", target="remote", required_fields=["platform"])
+        return dict(result, state="routed", target="remote", platform=platform,
+                    next_step="prepare_new_source")
     if target == "local":
         if not local_supported:
             return dict(result, state="unavailable", reason="unsupported_local_environment")
@@ -854,26 +1168,67 @@ def _installation_process(platform, remote=False):
             base64.b64encode(wrapper.encode("utf-16-le")).decode("ascii")]
 
 
-def _ssh_connection(deployment):
+def _valid_ssh_host(host):
+    if matches(re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}"), host):
+        return not SECRET.search(host)
+    if matches(re.compile(r"[0-9A-Fa-f.:]{2,45}"), host) and ":" in host:
+        try:
+            IPv6Address(host)
+            return True
+        except ValueError:
+            pass
+    return False
+
+
+def _valid_ssh_user(user):
+    return matches(re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}"), user) and not SECRET.search(user)
+
+
+def _valid_ssh_port(port):
+    return type(port) is int and 1 <= port <= 65535
+
+
+def _valid_ssh_target(host, user, port):
+    return _valid_ssh_host(host) and _valid_ssh_user(user) and _valid_ssh_port(port)
+
+
+def _ssh_connection(deployment, *, authentication="existing_key", identity_file=None):
     host, user, port = (deployment.get("remote_host"), deployment.get("remote_user"), deployment.get("remote_port"))
-    if (not matches(re.compile(r"[A-Za-z0-9][A-Za-z0-9.:-]{0,252}"), host)
-            or not matches(re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}"), user)
-            or type(port) is not int or not 1 <= port <= 65535):
-        raise Failure("The approved SSH target is invalid; review a new installation checklist.")
+    if not _valid_ssh_target(host, user, port):
+        raise Failure("The approved SSH target is invalid.")
     binary = _installation_binary("ssh")
     if not binary:
         return None
-    return [binary, "-F", "NUL" if os.name == "nt" else "/dev/null", "-T", "-x", "-a",
-            "-o", "BatchMode=yes", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
-            "-o", "StrictHostKeyChecking=yes", "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=10",
-            "-o", "ForwardAgent=no", "-o", "ControlMaster=no", "-o", "PermitLocalCommand=no",
-            "-p", str(port), "-l", user, host]
+    if authentication in ("password", "key_then_password"):
+        # Let OpenSSH negotiate on the same verified connection. An exit status
+        # cannot distinguish authentication rejection from transport/host-key errors.
+        order = "publickey,password" if authentication == "key_then_password" else "password"
+        options = ["BatchMode=no", "PasswordAuthentication=yes", "PreferredAuthentications=" + order,
+                   "NumberOfPasswordPrompts=1"]
+        if authentication == "password":
+            options += ["PubkeyAuthentication=no", "IdentityAgent=none"]
+    else:
+        options = ["BatchMode=yes", "PasswordAuthentication=no"]
+    if identity_file is not None:
+        options.append("IdentitiesOnly=yes")
+    options += ["KbdInteractiveAuthentication=no", "StrictHostKeyChecking=yes", "ClearAllForwardings=yes",
+                "ConnectTimeout=10", "ForwardAgent=no", "ControlMaster=no", "PermitLocalCommand=no", "UpdateHostKeys=no"]
+    command = [binary, "-F", "NUL" if os.name == "nt" else "/dev/null", "-T", "-x", "-a"]
+    for option in options:
+        command += ["-o", option]
+    if identity_file is not None:
+        command += ["-i", identity_file]
+    return command + ["-p", str(port), "-l", user, host]
+
+
+def _installation_attempt_path(draft_id):
+    return Path.home() / ".config" / "hyperfilelens" / ("installation-" + draft_id + ".attempt")
 
 
 def _reserve_installation(draft_id):
     # Non-secret, exclusive marker prevents concurrent/repeated execution after
     # an ambiguous timeout. It never stores script content or capabilities.
-    path = Path.home() / ".config" / "hyperfilelens" / ("installation-" + draft_id + ".attempt")
+    path = _installation_attempt_path(draft_id)
     EnvStore(path)._directory(create=True)
     try:
         fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -882,6 +1237,377 @@ def _reserve_installation(draft_id):
     with os.fdopen(fd, "w") as stream:
         stream.write("Installation attempted. Inspect the HFL receipt before any retry.\n")
     return True
+
+
+LINUX_ONBOARDING_OPERATION = "prepare_linux_onboarding"
+
+
+LINUX_SSH_COMMENTS = {
+    "host_ip": "Target Linux host IP address or hostname.",
+    "username": "SSH login username.",
+    "password": "SSH login password. Leave blank to use only a private key.",
+    "private_key_path": "Absolute local private key file path. Leave blank to use only a password.",
+    "port": "SSH port. Defaults to 22 when omitted; use a number, not a quoted string.",
+}
+
+
+def linux_ssh_store(draft_id):
+    if os.name != "posix" or not matches(UUID, draft_id):
+        raise Failure("Private Linux SSH input requires a valid draft on macOS or Linux.")
+    path = Path.home() / ".config" / "hyperfilelens" / ("linux-ssh-" + draft_id + ".jsonc")
+    legacy = path.with_suffix(".json")
+    # Keep a pending legacy draft on its original file, never replace it with a new template.
+    if os.path.lexists(legacy):
+        if os.path.lexists(path):
+            raise Failure("Two local SSH input files exist for this draft. Keep only the intended file. No SSH connection was made.")
+        path = legacy
+    return EnvStore(path)
+
+
+def _write_linux_ssh_config(store, values, *, replace=False):
+    text = json.dumps(values, ensure_ascii=True, indent=2)
+    if store.path.suffix == ".jsonc":
+        lines = text.split("\n")
+        commented = [lines[0], "  // Fill in a password or private key path. If both are set, the key is tried first."]
+        for line in lines[1:-1]:
+            field = line.split('"', 2)[1]
+            commented.extend(("  // " + LINUX_SSH_COMMENTS[field], line))
+        text = "\n".join(commented + [lines[-1]])
+    store._directory(create=True)
+    if replace:
+        store._check_destination()
+    temp = store._temporary((text + "\n").encode("utf-8"))
+    try:
+        if replace:
+            os.replace(temp, store.path)
+        else:
+            # Publish an atomic, owner-only template without clobbering local input on a retry.
+            try:
+                os.link(temp, store.path)
+            except FileExistsError:
+                store._check_destination()
+    finally:
+        try:
+            os.unlink(temp)
+        except FileNotFoundError:
+            pass
+
+
+def discard_linux_ssh_config(draft_id):
+    store = linux_ssh_store(draft_id)
+    try:
+        store._directory()
+        store._check_destination()
+        store.path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        raise Failure("Could not remove the private SSH input file; remove it locally.") from None
+
+
+def linux_ssh_open_command(store, local_platform):
+    """Return a shell-quoted local command for opening the private SSH template."""
+    if local_platform == "macos":
+        return "open -t " + shlex.quote(str(store.path))
+    if local_platform == "linux":
+        return "xdg-open " + shlex.quote(str(store.path))
+    raise Failure("No supported local editor command is available for this SSH input.")
+
+
+def prepare_linux_onboarding(client, key, args):
+    if not args.show_sensitive_command or not matches(UUID, args.request_id):
+        raise Failure("Use a request UUID and explicitly request private delivery of the manual Linux command.")
+    host, user, port = args.remote_host, args.remote_user, args.remote_port
+    if not _valid_ssh_target(host or "host", user or "user", port):
+        raise Failure("Only valid non-secret SSH host, account and port values can be prefilled.")
+    result = client.request("wizard/linux-onboarding/", key, payload={"request_id": args.request_id})
+    draft_id = result.get("draft_id")
+    if (not matches(UUID, draft_id) or result.get("platform") != "linux"
+            or result.get("deployment") != {"method": "manual"} or result.get("sensitive") is not True
+            or result.get("state") != "enrollment_prepared" or result.get("installation_executed") is not False
+            or result.get("starts_backup") is not False or not isinstance(result.get("command"), str)
+            or not result["command"].strip()):
+        raise Failure("HFL did not return a usable Linux enrollment. Reuse the same request ID to inspect the outcome.")
+    if args.manual_only:
+        return dict(result, ssh={"state": "manual_only_requested"})
+    local_platform, local_supported = local_host_environment()
+    if local_supported and local_platform in ("macos", "linux"):
+        try:
+            store = linux_ssh_store(draft_id)
+            legacy = store.path.suffix == ".json"
+            if legacy:
+                store._directory()
+                store._check_file(store.path.lstat())
+            else:
+                _write_linux_ssh_config(store, {"host_ip": host or "", "username": user or "", "password": "",
+                                               "private_key_path": "", "port": port})
+            # Do not return a path that the client cannot open. Keep filled input
+            # intact on retries, and verify the same private-file contract used by
+            # the later reader before exposing either local access route.
+            store._directory()
+            store._check_file(store.path.lstat())
+            open_command = linux_ssh_open_command(store, local_platform)
+        except (Failure, OSError):
+            return dict(result, ssh={"state": "local_config_unavailable"})
+        return dict(result, ssh={"state": "ready_for_local_input", "path": str(store.path),
+                                 "absolute_path": str(store.path), "open_command": open_command,
+                                 "authentication_choices": ["password", "key_file", "existing_key"] if legacy
+                                 else ["password", "key_file", "key_then_password"]})
+    return dict(result, ssh={"state": "local_environment_unsupported"})
+
+
+def _ssh_input_failure(message):
+    return Failure(message + " No SSH connection was made.")
+
+
+def _unique_ssh_settings(pairs):
+    result = {}
+    for field, value in pairs:
+        if field in result:
+            raise _ssh_input_failure("Remove duplicate fields from the SSH input file.")
+        result[field] = value
+    return result
+
+
+def _read_linux_ssh_config(store):
+    try:
+        store._directory()
+        before = store.path.lstat()
+        store._check_file(before)
+        with os.fdopen(os.open(store.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            store._check_file(opened)
+            if not os.path.samestat(before, opened):
+                raise OSError
+            raw = stream.read(8193)
+    except FileNotFoundError:
+        raise _ssh_input_failure("The local SSH input file was not found. Open the file from this installation step.") from None
+    except (Failure, OSError):
+        raise _ssh_input_failure("The SSH input must be an owner-only (0600) regular file in the private HFL directory.") from None
+    if len(raw) > 8192:
+        raise _ssh_input_failure("The SSH input file is too large. Keep only the template fields and comments.")
+    legacy = store.path.suffix == ".json"
+    try:
+        text = raw.decode("utf-8-sig")
+        if not legacy:
+            # Only full-line comments are supported. Never strip markers inside values.
+            text = "\n".join("" if line.lstrip().startswith("//") else line for line in text.split("\n"))
+        values = json.loads(text, object_pairs_hook=_unique_ssh_settings)
+    except json.JSONDecodeError as error:
+        raise _ssh_input_failure("Invalid JSON in the SSH input file at line {}, column {}.".format(
+            error.lineno, error.colno)) from None
+    except (ValueError, RecursionError):
+        raise _ssh_input_failure("Use a UTF-8 SSH input file with the template fields.") from None
+    host_field = "host" if legacy else "host_ip"
+    fields = set(LINUX_SSH_COMMENTS)
+    if legacy:
+        fields.remove("host_ip")
+        fields.update(("host", "authentication"))
+    if not isinstance(values, dict) or values.keys() - fields:
+        raise _ssh_input_failure("Use a single JSON object with only the SSH template fields.")
+    if not _valid_ssh_host(values.get(host_field)):
+        raise _ssh_input_failure("Enter a host IP address or hostname in {}.".format(host_field))
+    if not _valid_ssh_user(values.get("username")):
+        raise _ssh_input_failure("Enter a valid SSH login username in username.")
+    port = values.get("port", 22)
+    if not _valid_ssh_port(port):
+        raise _ssh_input_failure("Use an integer from 1 to 65535 for port, or omit it to use 22.")
+    password = values.get("password", "")
+    try:
+        valid_password = (isinstance(password, str) and len(password.encode("utf-8")) <= 4096
+                          and not any(c in password for c in "\x00\r\n"))
+    except UnicodeError:
+        valid_password = False
+    if not valid_password:
+        raise _ssh_input_failure("Use a single-line string for password or leave it blank.")
+    identity = values.get("private_key_path", "")
+    if not isinstance(identity, str):
+        raise _ssh_input_failure("Use a string for private_key_path or leave it blank.")
+    identity_file = None
+    if identity:
+        try:
+            path = Path(identity).expanduser() if legacy else Path(identity)
+            if path.is_absolute() and not any(c in identity for c in "\x00\r\n%$") and path.is_file():
+                identity_file = str(path)
+        except (OSError, ValueError, RuntimeError):
+            pass
+        if identity_file is None:
+            raise _ssh_input_failure("Set private_key_path to the absolute path of an existing local key file.")
+    if legacy:
+        auth = values.get("authentication")
+        if (auth not in ("existing_key", "key_file", "password") or bool(password) != (auth == "password")
+                or bool(identity_file) != (auth == "key_file")):
+            raise _ssh_input_failure("Match password and private_key_path to authentication in the legacy SSH input.")
+    elif identity_file and password:
+        auth = "key_then_password"
+    elif identity_file or password:
+        auth = "key_file" if identity_file else "password"
+    else:
+        raise _ssh_input_failure("Fill in password or private_key_path; at least one is required.")
+    target = {"remote_host": values[host_field], "remote_user": values["username"], "remote_port": port}
+    return values, target, auth, identity_file
+
+
+@contextmanager
+def _ssh_environment(password, target):
+    env = {key: value for key, value in os.environ.items() if key not in ("SSH_ASKPASS", "SSH_ASKPASS_REQUIRE")}
+    if not password:
+        yield env
+        return
+    # OpenSSH deliberately reads authentication out of band. Only a private socket path,
+    # never the password, reaches argv/environment. The socket and helper are owner-only.
+    with tempfile.TemporaryDirectory(prefix="hfl-ssh-", dir="/tmp") as folder, socket.socket(socket.AF_UNIX) as listener:
+        sockname = str(Path(folder) / "p")
+        listener.bind(sockname)
+        listener.listen(1)
+        listener.settimeout(0.2)
+        helper = Path(folder) / "askpass"
+        code = ("import socket, sys; s=socket.socket(socket.AF_UNIX); s.settimeout(3); "
+                "s.connect(sys.argv[1]); sys.stdout.buffer.write(s.makefile('rb').read(4097))")
+        helper_cmd = " ".join(shlex.quote(arg) for arg in (sys.executable, "-I", "-S", "-c", code, sockname))
+        # A login password is not an identity-file passphrase or a host-key answer.
+        prompt = "{}@{}'s password: ".format(target["remote_user"], target["remote_host"].lower())
+        helper.write_text("#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = " + shlex.quote(prompt) + " ] || exit 1\n"
+                          "exec " + helper_cmd + "\n")
+        helper.chmod(0o700)
+        stopped = threading.Event()
+
+        def serve():
+            while not stopped.is_set():
+                try:
+                    connection, _ = listener.accept()
+                except socket.timeout:
+                    continue
+                with connection:
+                    try:
+                        connection.settimeout(1)
+                        connection.sendall(password.encode("utf-8") + b"\n")
+                    except OSError:
+                        pass
+                return  # One answer per SSH process, never a password loop.
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        try:
+            yield dict(env, LC_ALL="C", SSH_ASKPASS=str(helper), SSH_ASKPASS_REQUIRE="force")
+        finally:
+            stopped.set()
+            thread.join()
+
+
+def _ssh_readiness(stream, ready, mismatch, timeout=20):
+    """Read one bounded, framed readiness message without waiting for EOF."""
+    deadline = time.monotonic() + timeout
+    prefix = b""
+    while len(prefix) < len(ready):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([stream], [], [], remaining)[0]:
+            raise subprocess.TimeoutExpired("SSH readiness", timeout)
+        chunk = os.read(stream.fileno(), len(ready) - len(prefix))
+        if not chunk:
+            return "ssh_authentication_host_key_or_connection_failed"
+        prefix += chunk
+        if not (ready.startswith(prefix) or mismatch.startswith(prefix)):
+            return "ssh_authentication_host_key_or_connection_failed"
+    if prefix == ready:
+        return None
+    return "remote_platform_mismatch"
+
+
+def install_linux_over_ssh(client, key, draft_id):
+    platform, supported = local_host_environment()
+    if not supported or platform not in ("macos", "linux"):
+        raise Failure("Linux SSH onboarding must run from the local macOS or Linux client.")
+    endpoint = "wizard/drafts/" + draft_id + "/"
+    current = client.request(endpoint, key)
+    receipt = current.get("execution", {})
+    if (current.get("kind") != "host" or receipt.get("operation") != LINUX_ONBOARDING_OPERATION
+            or receipt.get("platform") != "linux" or receipt.get("deployment") != {"method": "manual"}):
+        raise Failure("Use the draft from this Linux onboarding screen.")
+    status = receipt.get("enrollment_status")
+    if status != "awaiting_installation":
+        discard_linux_ssh_config(draft_id)
+        return {"state": status if status in ("registered", "revoked", "expired") else "enrollment_unavailable",
+                "installation_executed": False, "execution": receipt}
+    try:
+        expires_at = receipt["expires_at"]
+        # HFL emits offset-aware ISO timestamps. strptime works in the supported Python 3.6 runtime.
+        if not matches(REPORT_DATETIME, expires_at):
+            raise ValueError
+        normalized = expires_at[:-1] + "+0000" if expires_at.endswith("Z") else expires_at[:-3] + expires_at[-2:]
+        fmt = "%Y-%m-%dT%H:%M:%S.%f%z" if "." in normalized else "%Y-%m-%dT%H:%M:%S%z"
+        if datetime.strptime(normalized, fmt) <= datetime.now(timezone.utc):
+            discard_linux_ssh_config(draft_id)
+            return {"state": "expired", "installation_executed": False}
+    except (KeyError, TypeError, ValueError):
+        raise Failure("HFL did not return a valid Linux enrollment expiry.") from None
+    # An outstanding attempt may already have delivered the installer. Do not even authenticate again.
+    if _installation_attempt_path(draft_id).exists():
+        discard_linux_ssh_config(draft_id)
+        return {"state": "installation_outcome_unknown", "installation_executed": False}
+    store = linux_ssh_store(draft_id)
+    values, target, auth, identity_file = _read_linux_ssh_config(store)
+    command = _ssh_connection(target, authentication=auth, identity_file=identity_file)
+
+    def not_started(reason):
+        return {"state": "ssh_installation_not_started", "reason": reason, "installation_executed": False}
+
+    if not command:
+        return not_started("ssh_client_unavailable")
+    password = values.get("password", "")
+    if password:
+        try:
+            # Keep the validated settings but clear temporary password input before network activity.
+            _write_linux_ssh_config(store, dict(values, password=""), replace=True)
+        except (Failure, OSError):
+            raise _ssh_input_failure("Could not clear the private SSH password input.") from None
+
+    # One authenticated connection for the Linux check and subsequent private stdin.
+    # No second password attempt or installer payload before the readiness check.
+    marker = "hfl-" + secrets.token_hex(16)
+    ready, mismatch = (marker + suffix + "\n" for suffix in ("-1", "-0"))
+    wrapper = ("if [ \"$(uname -s)\" = Linux ]; then printf '%s\\n' {}; "
+               "exec /bin/bash -s >/dev/null 2>&1; fi; printf '%s\\n' {}; exit 1").format(
+                   shlex.quote(ready.rstrip("\n")), shlex.quote(mismatch.rstrip("\n")))
+    with _ssh_environment(password, target) as env:
+        try:
+            process = subprocess.Popen(command + [wrapper], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, env=env)
+        except OSError:
+            return not_started("ssh_connection_unavailable")
+        with process:
+            try:
+                try:
+                    reason = _ssh_readiness(process.stdout, ready.encode("ascii"), mismatch.encode("ascii"))
+                except (OSError, subprocess.TimeoutExpired):
+                    return not_started("ssh_connection_unavailable")
+                if reason:
+                    return not_started(reason)
+                installer = client.request(endpoint + "host-installer/", key)
+                script = installer.get("script")
+                if (installer.get("platform") != "linux" or installer.get("sensitive") is not True
+                        or not isinstance(script, str) or not 0 < len(script) <= 262144):
+                    raise Failure("Unexpected Linux installer response; no installation was started.")
+                if not _reserve_installation(draft_id):
+                    discard_linux_ssh_config(draft_id)
+                    return {"state": "installation_outcome_unknown", "installation_executed": False}
+                discard_linux_ssh_config(draft_id)
+                try:
+                    process.communicate(input=script.encode("utf-8"), timeout=600)
+                    finished = process.returncode == 0
+                except (OSError, subprocess.TimeoutExpired):
+                    finished = False
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    try:
+        receipt = client.request(endpoint, key).get("execution", {})
+    except Failure:
+        return {"state": "installation_outcome_unknown", "installation_executed": None}
+    registered = receipt.get("enrollment_status") == "registered"
+    return {"state": ("registered" if registered else "installation_finished_registration_unverified" if finished
+                      else "installation_outcome_unknown"),
+            "installation_executed": True if finished else None, "execution": receipt}
 
 
 def install_host(client, key, endpoint, draft_id):
@@ -1453,6 +2179,28 @@ def arguments(argv):
     actions = wizard.add_subparsers(dest="wizard_action")
     actions.add_parser("help", allow_abbrev=False)
     actions.add_parser("repository-options", allow_abbrev=False)
+    for action in ("s3-quick-input", "s3-quick-create"):
+        quick = actions.add_parser(action, allow_abbrev=False)
+        quick.add_argument("--provider", required=True)
+        quick.add_argument("--request-id", required=True)
+        if action == "s3-quick-input":
+            quick.add_argument("--region")
+        else:
+            quick.add_argument("--create-repository", action="store_true")
+    preset = actions.add_parser("policy-preset", allow_abbrev=False)
+    preset.add_argument("--preset", required=True, choices=("B1", "B2", "B3"))
+    preset.add_argument("--timezone", required=True)
+    preset.add_argument("--preset-revision", required=True)
+    preset.add_argument("--request-id", required=True)
+    preset.add_argument("--create-policy", action="store_true")
+    save = actions.add_parser("save-reviewed", allow_abbrev=False)
+    save.add_argument("draft_id")
+    save.add_argument("--version", type=int, required=True)
+    save.add_argument("--review-binding", required=True)
+    save.add_argument("--save-configuration", action="store_true")
+    repo_check = actions.add_parser("configuration-repository", allow_abbrev=False)
+    repo_check.add_argument("source_id", type=int)
+    repo_check.add_argument("repository_id", type=int)
     credentials_template = actions.add_parser("repository-credentials-template", allow_abbrev=False,
                                                help="Create a private local S3/SMB credential input template; never prints secrets.")
     credentials_template.add_argument("--repo-type", choices=("s3", "smb"), default="s3")
@@ -1460,7 +2208,10 @@ def arguments(argv):
     route = actions.add_parser("host-route", allow_abbrev=False,
                                help="Read-only source-host onboarding defaults; no connection or draft is created.")
     route.add_argument("--platform", choices=("linux", "macos", "windows"))
-    route.add_argument("--target", choices=("local", "remote"))
+    route_target = route.add_mutually_exclusive_group()
+    route_target.add_argument("--target", choices=("local", "remote"))
+    route_target.add_argument("--beginner-remote", choices=("new", "existing"),
+                              help="Choose the remote beginner branch; does not prepare or list sources itself.")
     route.add_argument("--manual", action="store_true", help="Honor an explicit request for manual installation.")
     restore_source = actions.add_parser("restore-source", allow_abbrev=False)
     restore_source.add_argument("source_id", type=int)
@@ -1468,6 +2219,8 @@ def arguments(argv):
     source.add_argument("source_id", type=int)
     configuration_source = actions.add_parser("configuration-source", allow_abbrev=False)
     configuration_source.add_argument("source_id", type=int)
+    configuration_source.add_argument("--browse-directories", action="store_true",
+                                      help="Include the first directory page for an online, unconfigured source.")
     paths = actions.add_parser("paths", allow_abbrev=False)
     paths.add_argument("--source-id", type=int, action="append", required=True)
     paths.add_argument("--path", action="append", help="Exact parent path; repeat for a bounded batch. Omit to list roots.")
@@ -1482,6 +2235,21 @@ def arguments(argv):
     candidates.add_argument("--source-path")
     candidates.add_argument("--start")
     candidates.add_argument("--end")
+    linux_setup = actions.add_parser("linux-onboarding", allow_abbrev=False,
+                                      help="Prepare a manual command and an optional local SSH config for a new Linux source.")
+    linux_setup.add_argument("--request-id", required=True)
+    linux_setup.add_argument("--show-sensitive-command", action="store_true")
+    linux_setup.add_argument("--manual-only", action="store_true")
+    linux_setup.add_argument("--remote-host", help="Optional non-secret SSH host or IP for local prefill.")
+    linux_setup.add_argument("--remote-user", help="Optional non-secret SSH account for local prefill.")
+    linux_setup.add_argument("--remote-port", type=int, default=22)
+    linux_ssh = actions.add_parser("linux-ssh-install", allow_abbrev=False,
+                                    help="Use the private local SSH config after an explicit instruction to start installation.")
+    linux_ssh.add_argument("draft_id")
+    linux_ssh.add_argument("--start-installation", action="store_true")
+    linux_discard = actions.add_parser("linux-ssh-discard", allow_abbrev=False,
+                                        help="Remove only the private local SSH config; the enrollment is unchanged.")
+    linux_discard.add_argument("draft_id")
     windows_command = actions.add_parser("windows-install-command", allow_abbrev=False,
                                          help="Issue a private command for an explicitly selected remote Windows source; never execute it.")
     windows_command.add_argument("--request-id", required=True)
@@ -1537,7 +2305,7 @@ def arguments(argv):
             draft.add_argument("--deployment-method", choices=("manual", "local", "ssh"))
             draft.add_argument("--nas-protocol", choices=("nfs", "smb"))
             draft.add_argument("--proxy-choice", choices=("existing", "new"))
-            for field in ("run-now", "ignore-cache-directories", "current-filesystem-only", "is-active"):
+            for field in ("run-now", "beginner", "ignore-cache-directories", "current-filesystem-only", "is-active"):
                 draft.add_argument("--" + field, choices=("yes", "no"))
     return parser.parse_args(argv)
 
@@ -1604,6 +2372,9 @@ def run(args, store_factory=system_store, client_factory=Client, stdin=None, saa
             raise Failure("HFL returned a different API key identity; nothing was saved.")
         store.save({"origin": client.origin, "key": key, "standalone": args.standalone, **tls_options})
         return identity
+    if args.command == "wizard" and args.wizard_action == "linux-ssh-discard":
+        discard_linux_ssh_config(args.draft_id)
+        return {"state": "local_ssh_config_discarded", "enrollment_changed": False}
     if args.command == "wizard" and args.wizard_action == "repository-credentials-template":
         return create_repository_credentials_template(args.repo_type, draft_id=args.draft_id)
     if saas:

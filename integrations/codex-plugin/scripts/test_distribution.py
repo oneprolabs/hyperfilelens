@@ -100,7 +100,7 @@ class SourceArchiveTests(unittest.TestCase):
             archive(path, {name: (MODULE / "package" / name).read_bytes() for name in FILES})
             result = stage(path, root)
             release = json.loads((root / "manifest.json").read_bytes())
-            release.update(installer="python-v1", installer_enrollment="stdin-v1", platforms=["macos"])
+            release.update(installer="python-v1", installer_enrollment="stdin-v1", platforms=["macos", "windows"])
             manifest = json.dumps(release).encode()
             with patch("verify_hosted_release.download", side_effect=[manifest, INSTALLER.read_bytes(), INSTALLER.with_suffix(".py").read_bytes(), result.read_bytes()]):
                 verify(11443)

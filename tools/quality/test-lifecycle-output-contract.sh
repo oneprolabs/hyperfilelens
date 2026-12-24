@@ -369,6 +369,25 @@ grep -F 'source_stamp=v3:0.47.9:' "${wrapped_terminal}" >/dev/null
 grep -E '^ +source_stamp=' "${wrapped_terminal}" >/dev/null
 [[ "$(wc -l <"${wrapped_terminal}")" -gt 1 ]]
 
+# A malformed UTF-8 byte from a native tool must not make the terminal-only
+# renderer exit and close the stream. Preserve the record in both destinations
+# and leave non-ASCII output unwrapped.
+invalid_terminal="${fixture}/invalid-utf8-terminal.log"
+invalid_session="${fixture}/invalid-utf8-session.log"
+invalid_expected="${fixture}/invalid-utf8-expected.log"
+invalid_message='[2026-08-23T02:43:53.000Z] [INFO] [sourcelens] A long native tool message with invalid byte: \377 and enough trailing text to exceed terminal width without wrapping'
+HFL_LOG_TERMINAL_WRAP_COLUMNS=70 HFL_INVALID_MESSAGE="${invalid_message}" \
+	bash -c '
+set -euo pipefail
+source "$1/tools/lib/logging.sh"
+exec 5>"$2"
+printf "%b\\n" "$HFL_INVALID_MESSAGE" | hfl_log_capture_stream "$3" 5
+exec 5>&-
+' _ "${ROOT_REPO}" "${invalid_terminal}" "${invalid_session}"
+printf '%b\n' "${invalid_message}" >"${invalid_expected}"
+cmp -s "${invalid_expected}" "${invalid_terminal}"
+cmp -s "${invalid_expected}" "${invalid_session}"
+
 git_output="$({
 	source "${ROOT_REPO}/tools/sourcelens/common.sh"
 	export HFL_LOG_TERMINAL_TIMESTAMPS=1 HFL_LOG_COLOR=0

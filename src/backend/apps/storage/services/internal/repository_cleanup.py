@@ -2410,6 +2410,7 @@ def _execute_s3_repository_cleanup_locked(
         bucket=str(repository.s3_bucket or ""),
         access_key_id=str(config.get("access_key_id") or ""),
         secret_access_key=str(secrets_payload.get("secret_access_key") or ""),
+        session_token=str(secrets_payload.get("session_token") or ""),
         s3_url_style=normalize_s3_url_style(
             config.get("s3_url_style"), platform=repository.s3_platform
         ),
@@ -2489,6 +2490,7 @@ def _s3_cleanup_repository_payload(repository: Repository) -> dict[str, Any]:
         "secret_access_key": str(
             secrets_payload.get("secret_access_key") or ""
         ).strip(),
+        "session_token": str(secrets_payload.get("session_token") or "").strip(),
         "use_tls": config.get("use_tls") is not False,
         "s3_url_style": normalize_s3_url_style(
             config.get("s3_url_style"), platform=repository.s3_platform

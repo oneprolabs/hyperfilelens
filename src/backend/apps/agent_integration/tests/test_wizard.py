@@ -12,7 +12,7 @@ from apps.agent_integration.models import IntegrationApiKey, IntegrationDeviceCr
 from apps.audit.models import AuditLog
 from apps.iam.models import Membership, Organization
 from apps.node.models import Node
-from apps.protection.models import BackupConfig, BackupConfigDirectory, BackupSourceSnapshot
+from apps.protection.models import BackupConfig, BackupConfigDirectory, BackupPolicy, BackupSourceSnapshot, FileFilterRule
 from apps.storage.repositories.models import Repository
 from common.extension_spi import get_authz_provider
 
@@ -69,6 +69,40 @@ class WizardPreparationTests(APITestCase):
             response = self.client.get(BASE + "candidates/", {"kind": "source", "name": "same-name"}, secure=True)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.json()["data"]["items"]), 2)
+
+    def test_policy_candidates_supply_schedule_and_retention_without_foreign_rules(self):
+        schedule = {"enabled": True, "mode": "daily", "time": "02:00", "timezone": "Asia/Shanghai"}
+        retention = {"enabled": True, "daily_enabled": True, "daily_days": 30, "recent_points": 3}
+        policy = BackupPolicy.objects.create(organization_id=self.org.pk, name="Fixture policy",
+                                             schedule=schedule, retention=retention)
+        BackupPolicy.objects.create(organization_id=self.foreign.pk, name=policy.name)
+        response = self.client.get(BASE + "candidates/", {"kind": "policy", "name": policy.name}, secure=True)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.json()["data"]["items"], [{
+            "id": policy.pk, "name": policy.name, "is_active": True, "schedule": schedule, "retention": retention,
+        }])
+        self.assertFalse(IntegrationWizardDraft.objects.exists())
+
+    def test_filter_candidates_supply_bounded_patterns_and_options(self):
+        rule = FileFilterRule.objects.create(organization_id=self.org.pk, name="Fixture filter",
+                                             ignore_patterns="*.tmp\n" + "x" * 700,
+                                             ignore_cache_directories=True, current_filesystem_only=True,
+                                             large_file_limit_enabled=True, large_file_bytes_max=2048)
+        FileFilterRule.objects.create(organization_id=self.foreign.pk, name=rule.name, ignore_patterns="foreign")
+        response = self.client.get(BASE + "candidates/", {"kind": "filter", "name": rule.name}, secure=True)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.json()["data"]["items"], [{
+            "id": rule.pk, "name": rule.name, "is_active": True, "ignore_patterns_preview": "*.tmp",
+            "ignore_patterns_truncated": True, "ignore_cache_directories": True, "current_filesystem_only": True,
+            "large_file_limit_enabled": True, "large_file_bytes_max": 2048,
+        }])
+        rule.ignore_patterns = "*.tmp\n.cache"
+        rule.save(update_fields=["ignore_patterns"])
+        response = self.client.get(BASE + "candidates/", {"kind": "filter", "name": rule.name}, secure=True)
+        item = response.json()["data"]["items"][0]
+        self.assertEqual(item["ignore_patterns_preview"], rule.ignore_patterns)
+        self.assertFalse(item["ignore_patterns_truncated"])
+        self.assertFalse(IntegrationWizardDraft.objects.exists())
 
     def test_existing_snapshot_draft_does_not_accept_a_different_target_agent(self):
         if get_authz_provider() is not None:

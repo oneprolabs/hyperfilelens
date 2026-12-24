@@ -83,6 +83,39 @@ class WizardConfigurationTests(APITestCase):
     def submit(self, url, payload):
         return self.client.post(url + "submit/", payload, format="json", secure=True)
 
+    def test_beginner_no_policy_validates_repository_and_saves_balanced_without_filter(self):
+        path = BASE + f"configuration-sources/{self.source.pk}/repositories/{self.repo.pk}/"
+        with self.grants(), patch(PROBE, return_value=self.probe_result), patch(START) as run:
+            Repository.objects.filter(pk=self.repo.pk).update(health=Repository.Health.OFFLINE)
+            not_ready = self.client.get(path, secure=True)
+            self.assertEqual(not_ready.status_code, 200, not_ready.data)
+            self.assertFalse(not_ready.json()["data"]["ready"])
+            self.assertEqual(not_ready.json()["data"]["validation"], "repository_health_not_online")
+            Repository.objects.filter(pk=self.repo.pk).update(health=Repository.Health.ONLINE)
+            ready = self.client.get(path, secure=True)
+            self.assertEqual(ready.status_code, 200, ready.data)
+            self.assertFalse(ready.json()["data"]["live_probe_performed"])
+            url = self.draft(beginner=True)
+            plan, confirm = self.confirmation(url)
+            self.assertIsNone(plan["policy"])
+            self.assertIsNone(plan["filter"])
+            self.assertEqual(plan["compression_level"], "balanced")
+            self.assertFalse(plan["scheduled_backup_enabled"])
+            response = self.client.get(url + "checklist/", secure=True).json()["data"]
+            self.assertEqual(response["review_binding"], self.client.get(url + "checklist/", secure=True)
+                             .json()["data"]["review_binding"])
+            Repository.objects.filter(pk=self.repo.pk).update(health=Repository.Health.OFFLINE)
+            self.assertEqual(self.submit(url, confirm).status_code, 409)
+            self.assertFalse(BackupConfig.objects.exists())
+            Repository.objects.filter(pk=self.repo.pk).update(health=Repository.Health.ONLINE)
+            saved = self.submit(url, confirm)
+            self.assertEqual(saved.status_code, 200, saved.data)
+            config = BackupConfig.objects.get(pk=saved.json()["data"]["backup_config_id"])
+            self.assertIsNone(config.backup_policy_id)
+            self.assertIsNone(config.file_filter_rule_id)
+            self.assertEqual(config.compression_level, "balanced")
+            run.assert_not_called()
+
     def test_save_does_not_start_or_modify_an_existing_configuration(self):
         with self.grants(), patch(PROBE, return_value=self.probe_result) as probe, patch(START) as run:
             url = self.draft()

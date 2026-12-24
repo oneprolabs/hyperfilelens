@@ -106,7 +106,7 @@
     "generate": "生成安装提示词",
     "promptEmpty": "选择接口密钥后生成提示词。",
     "usageGuide": {
-      "title": "示例问题",
+      "title": "快速开始问题",
       "topics": {
         "setup": {
           "title": "安装与接入"
@@ -134,7 +134,7 @@
         "install": "如何安装 HyperFileLens 插件并连接 HFL？",
         "connect": "请帮我检查 HyperFileLens 插件是否已成功连接 HFL。",
         "verify": "我当前连接的是哪个 HFL 实例和组织？",
-        "scope": "当前 HFL 账号可以执行哪些平台操作？请一次列出两级帮助菜单。",
+        "scope": "HyperFileLens 能帮我做什么？请从新手引导开始，并显示高级功能入口。",
         "recent": "请汇总当前组织最近的备份任务状态。",
         "successful": "当前组织最近有哪些备份任务已成功？",
         "failed": "最近有哪些备份任务失败？请列出状态和 HFL 中的任务详情链接。",
@@ -153,7 +153,7 @@
       "copied": "已复制示例问题。"
     },
     "clientsHeading": "支持的平台",
-    "universalPrompt": "HyperFileLens 插件安装与连接\n\n请在智能体实际运行的本机安装或升级插件，不要使用 SSH 或云端环境。需要 Python 3.6+，无需 pip。\n\n1. 从以下地址下载安装器到临时文件并检查。仅接受 HTTP 200，不跟随重定向。\n{installer}\n{certificateNote}\n\n2. 检查通过后执行以下命令，将 PYTHON 和 INSTALLER_PATH 替换为实际路径：\nPYTHON -I -S INSTALLER_PATH {args}\n\n{connection}\n\n3. 根据安装器回执 HFL_INSTALL_RESULT 分别报告插件版本和连接状态。只有连接已核验，才报告已连接的组织；安装成功但连接失败时，明确区分。按包内指南，用用户的语言简短说明怎么用，并给两个示例：\n- 查看帮助：「HyperFileLens 能做什么？请一次列出两级帮助菜单。」\n- 直接提问：「列出昨天失败的备份和任务链接。」\n只展示示例，不执行。涉及业务变更时，须先展示执行清单并明确确认。\n\n接口密钥：{keyValidity}",
+    "universalPrompt": "HyperFileLens 插件安装与连接\n\n请在智能体实际运行的本机安装或升级插件，不要使用 SSH 或云端环境。需要 Python 3.6+，无需 pip。\n\n1. 从以下地址下载安装器到临时文件并检查。仅接受 HTTP 200，不跟随重定向。\n{installer}\n{certificateNote}\n\n2. 检查通过后执行以下命令，将 PYTHON 和 INSTALLER_PATH 替换为实际路径：\nPYTHON -I -S INSTALLER_PATH {args}\n\n{connection}\n\n3. 根据安装器回执 HFL_INSTALL_RESULT 分别报告插件版本、安装状态和连接状态。只有连接已核验，才报告已连接的组织；安装或升级成功但连接失败时，明确区分。连接核验成功后，按包内指南用用户的语言简短说明怎么用，并展示以下简短的“快速开始”首页：\n1. 新手引导：从零开始创建第一个备份\n2. 查看备份是否正常\n3. 运行已有备份\n4. 查找并恢复文件\n5. 添加电脑、服务器或 NAS\n6. 排查失败任务和健康问题\n7. 查看报告和保护风险\n8. 全部功能（高级用户）\n请用户回复编号或直接描述目标。默认不要追加示例问题；只有用户明确索要示例时才展示。示例只展示，不执行。涉及业务变更时，须先展示执行清单并明确确认。\n\n接口密钥：{keyValidity}",
     "localConnectionPrompt": "将下方一次性安装令牌通过标准输入传入，加一个换行后关闭输入。不要回显、写入文件或放进命令参数。无法安全传入时停止；令牌失效时，请用户回 HFL 重新生成整份提示词，不要索要密钥或要求再次输入令牌。\n{code}",
     "keyValidityRemaining": "剩余约 {remaining}。",
     "keyValidityNoExpiry": "永不过期。",

@@ -13,7 +13,7 @@ from apps.agent_integration.api.wizard import (
     WizardCandidatesView, WizardChecklistView, WizardDraftDetailView, WizardDraftView, WizardHelpView, WizardSubmitView, WizardHostInstallerView, WizardHostInstallCommandView, WizardBackupSourceView, WizardConfigurationSourceView, WizardPathInventoryView,
 )
 
-from apps.agent_integration.api.wizard import WizardRestoreSourceView, WizardWindowsManualCommandView, WizardRepositoryOptionsView
+from apps.agent_integration.api.wizard import WizardConfigurationRepositoryView, WizardRestoreSourceView, WizardWindowsManualCommandView, WizardLinuxOnboardingView, WizardRepositoryOptionsView
 
 urlpatterns = [
     path("oauth/authorize/", oauth.authorize, name="integration-oauth-authorize"),
@@ -39,6 +39,7 @@ urlpatterns = [
     path("reports/backup-failures/", BackupFailuresReportView.as_view(), name="integration-report-backup-failures"),
     path("reports/protection-gaps/", ProtectionGapsReportView.as_view(), name="integration-report-protection-gaps"),
     path("wizard/configuration-sources/<int:source_id>/", WizardConfigurationSourceView.as_view(), name="integration-configuration-source"),
+    path("wizard/configuration-sources/<int:source_id>/repositories/<int:repository_id>/", WizardConfigurationRepositoryView.as_view(), name="integration-configuration-repository"),
     path("wizard/backup-sources/<int:source_id>/", WizardBackupSourceView.as_view(), name="integration-backup-source"),
     path("wizard/path-inventory/", WizardPathInventoryView.as_view(), name="integration-path-inventory"),
     path("wizard/restore-sources/<int:source_id>/", WizardRestoreSourceView.as_view(), name="integration-restore-source"),
@@ -47,6 +48,7 @@ urlpatterns = [
     path("wizard/drafts/", WizardDraftView.as_view(), name="integration-wizard-drafts"),
     path("wizard/drafts/<uuid:draft_id>/", WizardDraftDetailView.as_view(), name="integration-wizard-draft"),
     path("wizard/help/", WizardHelpView.as_view(), name="integration-wizard-help"),
+    path("wizard/linux-onboarding/", WizardLinuxOnboardingView.as_view(), name="integration-linux-onboarding"),
     path("wizard/windows-install-command/", WizardWindowsManualCommandView.as_view(), name="integration-windows-manual-command"),
     path("wizard/drafts/<uuid:draft_id>/checklist/", WizardChecklistView.as_view(), name="integration-wizard-checklist"),
     path("wizard/drafts/<uuid:draft_id>/submit/", WizardSubmitView.as_view(), name="integration-wizard-submit"),
