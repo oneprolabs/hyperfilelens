@@ -36,6 +36,10 @@ from apps.node.services.internal.agent_upgrade import (
     node_platform_arch,
     validate_agent_upgrade,
 )
+from apps.node.services.internal.cache_management import (
+    CAPABILITY as CACHE_MANAGEMENT_CAPABILITY,
+    GIB_POLICY_CAPABILITY,
+)
 from apps.node.services.capabilities import INSIGHT_SAFE_RESTORE_CAPABILITY
 from apps.node.services.internal import redis_store
 from apps.node.services.internal.node_registry import agent_ws_routable
@@ -357,6 +361,45 @@ def _task_observed_capabilities(task: NodeTask) -> set[str]:
     }
 
 
+# Connect inventory may add cache_management_v1 after a runtime probe.
+# Older Agents also omitted cache_policy_gib_v1 from periodic heartbeats.
+# A same-session heartbeat missing these flags must not look like a new
+# Agent identity.
+_INVENTORY_ONLY_CAPABILITIES = frozenset(
+    {CACHE_MANAGEMENT_CAPABILITY, GIB_POLICY_CAPABILITY}
+)
+
+
+def _normalize_capability_set(raw: object) -> set[str] | None:
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return None
+    return {
+        value
+        for raw_value in raw
+        if (value := str(raw_value or "").strip())
+    }
+
+
+def _merge_same_session_capabilities(
+    *,
+    previous: set[str],
+    incoming: object,
+) -> set[str]:
+    """Keep inventory-only capabilities already proven in this session."""
+    incoming_capabilities = _normalize_capability_set(incoming)
+    if incoming_capabilities is None:
+        return set(previous)
+    merged = set(incoming_capabilities)
+    for capability in _INVENTORY_ONLY_CAPABILITIES:
+        if capability in previous:
+            merged.add(capability)
+    return merged
+
+
+def _material_upgrade_capabilities(capabilities: set[str]) -> set[str]:
+    return set(capabilities) - _INVENTORY_ONLY_CAPABILITIES
+
+
 def _required_upgrade_capabilities(*, node: Node) -> frozenset[str]:
     """Return capabilities required before a Data Gateway upgrade is complete."""
     if node.role == NodeRole.GATEWAY:
@@ -444,36 +487,37 @@ def record_upgrade_session_observation(
                     # fields. It must not erase complete evidence already
                     # captured for this exact session and build version.
                     observed_commit = previous_commit
+            same_session = result.get("inventory_session_id") == session_id
+            previous_capabilities = (
+                _task_observed_capabilities(task) if same_session else set()
+            )
+            if same_session:
+                observed_capabilities = _merge_same_session_capabilities(
+                    previous=previous_capabilities,
+                    incoming=inventory.get("capabilities"),
+                )
+            else:
+                observed_capabilities = (
+                    _normalize_capability_set(inventory.get("capabilities")) or set()
+                )
             identity_changed = (
-                result.get("inventory_session_id") != session_id
+                not same_session
                 or str(result.get("observed_agent_version") or "").strip()
                 != observed_version
                 or str(result.get("observed_agent_commit") or "").strip().lower()
                 != observed_commit
+                or _material_upgrade_capabilities(observed_capabilities)
+                != _material_upgrade_capabilities(previous_capabilities)
             )
-            incoming_capabilities = inventory.get("capabilities")
-            capabilities_present = isinstance(
-                incoming_capabilities, (list, tuple, set, frozenset)
-            )
-            observed_capabilities = {
-                value
-                for raw_value in (incoming_capabilities or [])
-                if (value := str(raw_value or "").strip())
-            }
-            if (
-                result.get("inventory_session_id") == session_id
-                and not capabilities_present
-            ):
-                observed_capabilities = _task_observed_capabilities(task)
-            if observed_capabilities != _task_observed_capabilities(task):
-                identity_changed = True
-            if identity_changed:
+            capabilities_changed = observed_capabilities != previous_capabilities
+            if identity_changed or (same_session and capabilities_changed):
                 result["inventory_session_id"] = session_id
                 result["inventory_observed_at"] = now
                 result["observed_agent_version"] = observed_version
                 result["observed_agent_commit"] = observed_commit
                 result["observed_capabilities"] = sorted(observed_capabilities)
-                result.pop("verify_started_at", None)
+                if identity_changed:
+                    result.pop("verify_started_at", None)
                 changed = True
     if changed:
         task.result = result

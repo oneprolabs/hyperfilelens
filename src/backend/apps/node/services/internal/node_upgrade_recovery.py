@@ -206,31 +206,70 @@ def record_failed_upgrade_observation(
             "reconnect_observed_at": timezone.now().isoformat(),
         }
     if inventory is not None:
+        from .node_lifecycle import (
+            _material_upgrade_capabilities,
+            _merge_same_session_capabilities,
+            _normalize_capability_set,
+        )
+
         version = str(inventory.get("agent_version") or "").strip()
         commit = str(inventory.get("agent_commit") or "").strip().lower()
         same_session = recovery.get("inventory_session_id") == session_id
-        if same_session:
-            previous_version = recovery.get("observed_agent_version", "")
-            if not version:
-                version = previous_version
-                commit = recovery.get("observed_agent_commit", "")
-            elif version == previous_version and not commit:
-                commit = recovery.get("observed_agent_commit", "")
-        capabilities = inventory.get("capabilities")
-        if isinstance(capabilities, (list, tuple, set, frozenset)):
-            capabilities = sorted({
-                value for raw in capabilities if (value := str(raw or "").strip())
-            })
-        else:
-            capabilities = recovery.get("observed_capabilities", []) if same_session else []
-        identity = (session_id, version, commit, capabilities)
-        previous_identity = (
-            recovery.get("inventory_session_id"),
-            recovery.get("observed_agent_version"),
-            recovery.get("observed_agent_commit"),
-            recovery.get("observed_capabilities", []),
+        failed_result = task.result if isinstance(task.result, dict) else {}
+        failed_same_session = (
+            str(failed_result.get("reconnect_session_id") or "").strip() == session_id
+            and str(failed_result.get("inventory_session_id") or "").strip()
+            == session_id
         )
-        if identity != previous_identity:
+        recovery_version = str(recovery.get("observed_agent_version") or "").strip()
+        recovery_commit = str(recovery.get("observed_agent_commit") or "").strip().lower()
+        failed_version = str(failed_result.get("observed_agent_version") or "").strip()
+        failed_commit = str(failed_result.get("observed_agent_commit") or "").strip().lower()
+        if not version:
+            if same_session and recovery_version:
+                version = recovery_version
+                commit = recovery_commit
+            elif failed_same_session:
+                version = failed_version
+                commit = failed_commit
+        elif not commit:
+            if same_session and version == recovery_version:
+                commit = recovery_commit
+            elif failed_same_session and version == failed_version:
+                commit = failed_commit
+        previous_capabilities = set()
+        if same_session:
+            previous_capabilities = (
+                _normalize_capability_set(recovery.get("observed_capabilities")) or set()
+            )
+        elif failed_same_session:
+            previous_capabilities = (
+                _normalize_capability_set(failed_result.get("observed_capabilities"))
+                or set()
+            )
+        if same_session or failed_same_session:
+            observed_capabilities = _merge_same_session_capabilities(
+                previous=previous_capabilities,
+                incoming=inventory.get("capabilities"),
+            )
+        else:
+            observed_capabilities = (
+                _normalize_capability_set(inventory.get("capabilities")) or set()
+            )
+        capabilities = sorted(observed_capabilities)
+        previous_version = str(recovery.get("observed_agent_version") or "").strip()
+        previous_commit = str(recovery.get("observed_agent_commit") or "").strip().lower()
+        previous_caps = (
+            _normalize_capability_set(recovery.get("observed_capabilities")) or set()
+        )
+        identity_changed = (
+            recovery.get("inventory_session_id") != session_id
+            or previous_version != version
+            or previous_commit != commit
+            or _material_upgrade_capabilities(observed_capabilities)
+            != _material_upgrade_capabilities(previous_caps)
+        )
+        if identity_changed or observed_capabilities != previous_caps:
             recovery.update(
                 inventory_session_id=session_id,
                 inventory_observed_at=timezone.now().isoformat(),
@@ -238,7 +277,8 @@ def record_failed_upgrade_observation(
                 observed_agent_commit=commit,
                 observed_capabilities=capabilities,
             )
-            recovery.pop("verify_started_at", None)
+            if identity_changed:
+                recovery.pop("verify_started_at", None)
     if recovery == previous:
         return False
     _save_recovery(task, recovery)
@@ -250,7 +290,7 @@ def advance_failed_upgrade_recovery(
     *, node_id: int, organization_id: int | None
 ) -> bool:
     """Repair only current state, under the same Node fence as new operations."""
-    from .node_lifecycle import _upgrade_verify_ready
+    from .node_lifecycle import _current_agent_session, _upgrade_verify_ready
     from .task import _update_node_lifecycle_status
 
     # Existing result handlers take Task before projecting Node. Never wait
@@ -283,21 +323,50 @@ def advance_failed_upgrade_recovery(
     ):
         return False
     result = task.result or {}
-    recovery = dict(result.get(_RECOVERY_KEY) or {})
+    stored_recovery = dict(result.get(_RECOVERY_KEY) or {})
+    recovery = dict(stored_recovery)
     # An expired verification may already have a current, durable inventory
     # observation. Seed only that exact session; never reuse pre-upgrade or
-    # prior-session build/capability evidence.
-    if not recovery and result.get("failure_code") == _VERIFICATION_TIMEOUT:
-        session = result.get("reconnect_session_id")
-        if session and result.get("inventory_session_id") == session:
-            recovery = {
-                **{key: result.get(key) for key in (
-                    "detached_session_id", "reconnect_session_id", "inventory_session_id",
-                    "inventory_observed_at", "observed_agent_version", "observed_agent_commit",
-                    "observed_capabilities",
-                )},
-                "task_id": str(task.pk),
-            }
+    # prior-session build/capability evidence. A same-session heartbeat can
+    # create an incomplete recovery record before this sweep runs, so fill
+    # missing build identity from the failed task when the session still matches.
+    if result.get("failure_code") == _VERIFICATION_TIMEOUT:
+        session = str(result.get("reconnect_session_id") or "").strip()
+        current_session = _current_agent_session(node_id=node.pk)
+        if (
+            session
+            and result.get("inventory_session_id") == session
+            and current_session == session
+        ):
+            if not recovery:
+                recovery = {
+                    **{key: result.get(key) for key in (
+                        "detached_session_id", "reconnect_session_id", "inventory_session_id",
+                        "inventory_observed_at", "observed_agent_version", "observed_agent_commit",
+                        "observed_capabilities",
+                    )},
+                    "task_id": str(task.pk),
+                }
+            elif (
+                str(recovery.get("reconnect_session_id") or "").strip() in {"", session}
+                and not str(recovery.get("observed_agent_version") or "").strip()
+                and str(result.get("observed_agent_version") or "").strip()
+            ):
+                recovery.update(
+                    {
+                        "task_id": str(task.pk),
+                        "detached_session_id": result.get("detached_session_id"),
+                        "reconnect_session_id": session,
+                        "inventory_session_id": session,
+                        "inventory_observed_at": result.get("inventory_observed_at"),
+                        "observed_agent_version": result.get("observed_agent_version"),
+                        "observed_agent_commit": result.get("observed_agent_commit"),
+                        "observed_capabilities": result.get("observed_capabilities")
+                        or recovery.get("observed_capabilities")
+                        or [],
+                    }
+                )
+    recovery_updated = recovery != stored_recovery
     # Reuse the normal session/build readiness predicates, but never pass this
     # detached copy into completion or normal projection.
     evidence = copy(task)
@@ -321,6 +390,8 @@ def advance_failed_upgrade_recovery(
         ).exists()
     if not ready:
         if recovery.pop("verify_started_at", None):
+            recovery_updated = True
+        if recovery_updated:
             _save_recovery(task, recovery)
         return False
     now = timezone.now()
