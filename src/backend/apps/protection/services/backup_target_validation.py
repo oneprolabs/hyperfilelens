@@ -8,15 +8,21 @@ import uuid
 from copy import copy
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Callable
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import close_old_connections, transaction
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
+from redis import Redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
 from apps.node import agent_paths
-from apps.node.models import NodeTask
+from apps.node.models import Node, NodeTask
+from apps.node.services.internal import redis_store
 from apps.task.error_contract import (
     node_task_error_contract,
     repository_ownership_failure_reason,
@@ -58,6 +64,7 @@ from apps.storage.services.internal.repository_access import (
 )
 from apps.storage.services.internal.repository_endpoints import repository_data_endpoint
 from apps.storage.services.internal.repository_provider import (
+    MANAGED_REPOSITORY_AGENT_CAPABILITY,
     MANAGED_REPOSITORY_AGENT_UPGRADE_MESSAGE,
     ManagedRepositoryAgentUpgradeRequired,
 )
@@ -78,6 +85,13 @@ TARGET_VALIDATION_AGENT_SECONDS = 60
 # boundary so validation cannot time out while the Proxy is still starting.
 TARGET_VALIDATION_SERVER_START_SECONDS = 35
 TARGET_VALIDATION_CORRELATION_TYPE = "protection.target_validation"
+MANAGED_STORAGE_AGENT_CAPABILITIES_UNVERIFIED = (
+    "MANAGED_STORAGE_AGENT_CAPABILITIES_UNVERIFIED"
+)
+MANAGED_STORAGE_AGENT_CAPABILITIES_UNVERIFIED_MESSAGE = (
+    "Could not confirm whether the host that accesses this "
+    "backup source supports managed storage. Please try again later."
+)
 S3_CLOCK_SKEW_CODE = "S3_CLOCK_SKEW"
 S3_CLOCK_SKEW_MESSAGE = (
     "The source host clock differs too much from the S3 server, so the signed "
@@ -566,6 +580,140 @@ def _managed_validation_authority(assignment):
     return {"repository_authority": authority} if authority is not None else {}
 
 
+@lru_cache(maxsize=1)
+def _capability_route_client(broker_url: str) -> Redis:
+    # Capability readiness is a short diagnostic read. Do not let an
+    # unavailable Redis turn a fast preflight into a long timeout.
+    return Redis.from_url(
+        broker_url,
+        decode_responses=True,
+        socket_connect_timeout=1,
+        socket_timeout=1,
+        retry=Retry(NoBackoff(), 0),
+    )
+
+
+def _reload_node_metadata(node: Node) -> Node:
+    """Use the latest persisted inventory instead of the request-start snapshot."""
+    try:
+        node.refresh_from_db(fields=["metadata"])
+    except Node.DoesNotExist:
+        return node
+    return node
+
+
+def _capability_snapshot_list(metadata: dict[str, Any]) -> list[str] | None:
+    """Return a verifiable capability list from current or legacy metadata."""
+    inventory = metadata.get("inventory")
+    if isinstance(inventory, dict) and isinstance(inventory.get("capabilities"), list):
+        capabilities = inventory.get("capabilities")
+    elif isinstance(metadata.get("capabilities"), list):
+        capabilities = metadata.get("capabilities")
+    else:
+        return None
+    if not all(isinstance(capability, str) and capability.strip() for capability in capabilities):
+        return None
+    return capabilities
+
+
+def _unverified_capability_reason(node: Node) -> str | None:
+    """Return why a capability verdict cannot yet be verified."""
+    metadata = node.metadata if isinstance(node.metadata, dict) else {}
+    capabilities = _capability_snapshot_list(metadata)
+    session = metadata.get("inventory_capabilities_session_id")
+    if (
+        not isinstance(session, str)
+        or not session.strip()
+        or capabilities is None
+    ):
+        return "capability_snapshot_missing_or_invalid"
+    if metadata.get("inventory_session_id") != session:
+        return "capability_snapshot_session_mismatch"
+    route_matches = redis_store.is_agent_session_current(
+        agent_id=node.id,
+        session_id=session,
+        redis_client=_capability_route_client(settings.CELERY_BROKER_URL),
+    )
+    if route_matches is None:
+        return "agent_route_unverified"
+    if not route_matches:
+        return "agent_route_missing_or_changed"
+    return None
+
+
+def _unverified_capability_result() -> TargetValidationResult:
+    return TargetValidationResult(
+        status="failed",
+        code=MANAGED_STORAGE_AGENT_CAPABILITIES_UNVERIFIED,
+        message=MANAGED_STORAGE_AGENT_CAPABILITIES_UNVERIFIED_MESSAGE,
+    )
+
+
+def _log_managed_capability_rejection(
+    *,
+    request_id: str,
+    node: Node,
+    repository_id: int,
+    code: str,
+    reason: str,
+) -> None:
+    logger.info(
+        "managed storage target capability check rejected "
+        "request_id=%s node_id=%s repository_id=%s code=%s reason=%s",
+        request_id,
+        node.id,
+        repository_id,
+        code,
+        reason,
+    )
+
+
+def _managed_backup_capability_gate(
+    assignment: _ResolvedAssignment,
+    request_id: str,
+) -> TargetValidationResult | None:
+    """Refresh and verify managed-storage capability evidence before dispatch."""
+    if (
+        assignment.probe != "backup_target_validation"
+        or assignment.request.source_type not in {"agent", "nas"}
+    ):
+        return None
+    from apps.storage.services.internal.repository_provider import (
+        managed_repository_provider,
+    )
+
+    if managed_repository_provider(assignment.repository) is None:
+        return None
+    node = _reload_node_metadata(assignment.target.node)
+    reason = _unverified_capability_reason(node)
+    if reason:
+        _log_managed_capability_rejection(
+            request_id=request_id,
+            node=node,
+            repository_id=assignment.repository.id,
+            code=MANAGED_STORAGE_AGENT_CAPABILITIES_UNVERIFIED,
+            reason=reason,
+        )
+        return _unverified_capability_result()
+    metadata = node.metadata if isinstance(node.metadata, dict) else {}
+    capabilities = _capability_snapshot_list(metadata) or []
+    if MANAGED_REPOSITORY_AGENT_CAPABILITY not in {
+        capability.strip() for capability in capabilities
+    }:
+        _log_managed_capability_rejection(
+            request_id=request_id,
+            node=node,
+            repository_id=assignment.repository.id,
+            code="AGENT_UPGRADE_REQUIRED",
+            reason="capability_unsupported",
+        )
+        return _validation_exception_result(
+            ManagedRepositoryAgentUpgradeRequired(),
+            repository=assignment.repository,
+        )
+    return None
+
+
 def _validate_s3_route(
     *,
     assignment: _ResolvedAssignment,
@@ -575,6 +723,9 @@ def _validate_s3_route(
     validation_deadline: float,
 ) -> TargetValidationResult:
     try:
+        capability_gate = _managed_backup_capability_gate(assignment, request_id)
+        if capability_gate is not None:
+            return capability_gate
         repository_payload = (
             assignment.repository_access.repository_payload
             if assignment.repository_access is not None
@@ -607,6 +758,27 @@ def _validate_s3_route(
             managed_backup_validation=bool(authority) and assignment.probe == "backup_target_validation",
             execution_node_name=assignment.target.node.name,
         )
+    except ManagedRepositoryAgentUpgradeRequired as exc:
+        if (
+            assignment.probe == "backup_target_validation"
+            and assignment.request.source_type in {"agent", "nas"}
+        ):
+            node = _reload_node_metadata(assignment.target.node)
+            reason = _unverified_capability_reason(node)
+            _log_managed_capability_rejection(
+                request_id=request_id,
+                node=node,
+                repository_id=assignment.repository.id,
+                code=(
+                    MANAGED_STORAGE_AGENT_CAPABILITIES_UNVERIFIED
+                    if reason
+                    else exc.code
+                ),
+                reason=reason or "capability_unsupported",
+            )
+            if reason:
+                return _unverified_capability_result()
+        return _validation_exception_result(exc, repository=assignment.repository)
     except Exception as exc:
         return _validation_exception_result(exc, repository=assignment.repository)
 

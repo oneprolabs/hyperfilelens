@@ -33,6 +33,8 @@ const proxyRepositoryCodes = new Set([
 ])
 const s3ClockSkewCode = 'S3_CLOCK_SKEW'
 const agentClockSkewCode = 'AGENT_CLOCK_SKEW'
+const managedStorageAgentCapabilitiesUnverified = 'MANAGED_STORAGE_AGENT_CAPABILITIES_UNVERIFIED'
+const managedStorageAgentUpgradeRequired = 'AGENT_UPGRADE_REQUIRED'
 const storageRequestTimeRejectedCode = 'S3_REQUEST_TIME_REJECTED'
 const lifetimeOutOfRangeCode = 'REPOSITORY_CREDENTIAL_LIFETIME_OUT_OF_RANGE'
 const managedStorageKeys: Readonly<Record<string, string>> = {
@@ -92,12 +94,37 @@ function managedClockEstimate({ result, t, hasTranslation }: ValidationFailureDe
   return t(key, { node: mountHelperNodeLabel(result.details || {}, t), seconds: Math.abs(offset) })
 }
 
+function managedStorageAgentUpgradeCopyKeys(validationKind?: 'backup' | 'restore') {
+  const restore = validationKind === 'restore'
+  return {
+    summary: restore
+      ? 'protection.backupsPage.targetValidationManagedAgentUpgradeRequiredRestore'
+      : 'protection.backupsPage.targetValidationManagedAgentUpgradeRequired',
+    issue: restore
+      ? 'protection.backupsPage.targetValidationManagedAgentUpgradeRequiredRestoreIssue'
+      : 'protection.backupsPage.targetValidationManagedAgentUpgradeRequiredIssue',
+    action: restore
+      ? 'protection.backupsPage.targetValidationManagedAgentUpgradeRequiredRestoreAction'
+      : 'protection.backupsPage.targetValidationManagedAgentUpgradeRequiredAction',
+    retry: restore
+      ? 'protection.backupsPage.targetValidationManagedAgentUpgradeRequiredRestoreRetry'
+      : 'protection.backupsPage.targetValidationManagedAgentUpgradeRequiredRetry',
+  }
+}
+
 export function backupTargetValidationFailureSummary({
   result,
   sourceName,
   t,
   hasTranslation,
+  validationKind,
 }: ValidationFailureDetailsInput): string {
+  if (result.code === managedStorageAgentCapabilitiesUnverified) {
+    return t('protection.backupsPage.targetValidationManagedAgentCapabilitiesUnverified')
+  }
+  if (result.code === managedStorageAgentUpgradeRequired) {
+    return t(managedStorageAgentUpgradeCopyKeys(validationKind).summary)
+  }
   if (result.code === agentClockSkewCode && result.details) {
     const { clock_offset_seconds: offset, clock_limit_seconds: limit } = result.details
     if (typeof offset === 'number' && typeof limit === 'number' && Math.abs(offset) >= limit && limit > 0) {
@@ -144,6 +171,32 @@ function backupTargetValidationFailureDetailsBase({
   hasTranslation,
 }: ValidationFailureDetailsInput): ErrorDetailsPayload {
   const input = { result, sourceName, t, title, validationKind, hasTranslation }
+  if (result.code === managedStorageAgentCapabilitiesUnverified) {
+    return {
+      title: validationFailureTitle(input),
+      summary: backupTargetValidationFailureSummary(input),
+      errorCode: result.code,
+      issue: t('protection.backupsPage.targetValidationManagedAgentCapabilitiesUnverifiedIssue'),
+      resolutions: [
+        t('protection.backupsPage.targetValidationManagedAgentCapabilitiesUnverifiedRetry'),
+        t('protection.backupsPage.targetValidationManagedAgentCapabilitiesUnverifiedKeep'),
+      ],
+    }
+  }
+  if (result.code === managedStorageAgentUpgradeRequired) {
+    const copy = managedStorageAgentUpgradeCopyKeys(validationKind)
+    return {
+      title: validationFailureTitle(input),
+      summary: backupTargetValidationFailureSummary(input),
+      errorCode: result.code,
+      issue: t(copy.issue),
+      resolutions: [
+        t(copy.action),
+        t(copy.retry),
+      ],
+    }
+  }
+
   const message = String(result.message || '').trim()
     || t('protection.backupsPage.targetValidationFailedFallback')
 
@@ -461,7 +514,11 @@ export function backupTargetValidationFailureDetails(
 ): ErrorDetailsPayload {
   const details = backupTargetValidationFailureDetailsBase(input)
   const contract = input.result.error_details
-  if (!contract || isManagedStorageValidationFailure(input.result)) {
+  if (
+    !contract
+    || isManagedStorageValidationFailure(input.result)
+    || input.result.code === managedStorageAgentUpgradeRequired
+  ) {
     return details
   }
   const contractMetadata = {
