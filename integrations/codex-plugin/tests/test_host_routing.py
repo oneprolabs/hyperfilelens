@@ -29,6 +29,30 @@ class HostRoutingTests(unittest.TestCase):
         self.assertIs(result["starts_backup"], False)
         return result
 
+    def test_beginner_remote_new_prepares_source_without_inventory_or_target_question(self):
+        for runtime, platform in (("darwin", "linux"), ("linux", "linux"), ("win32", "windows"), ("darwin", "macos")):
+            with self.subTest(runtime=runtime, platform=platform):
+                result = self.route("--beginner-remote", "new", "--platform", platform, runtime=runtime)
+                self.assertEqual((result["state"], result["target"], result["platform"]), ("routed", "remote", platform))
+                self.assertEqual(result["next_step"], "prepare_new_source")
+                self.assertNotIn("selection", result)
+
+    def test_beginner_bare_option_two_only_needs_platform(self):
+        result = self.route("--beginner-remote", "new")
+        self.assertEqual(result["state"], "needs_platform")
+        self.assertEqual(result["required_fields"], ["platform"])
+        self.assertNotIn("next_step", result)
+
+    def test_beginner_existing_source_can_filter_by_os_without_enrollment(self):
+        for platform in (None, "linux"):
+            with self.subTest(platform=platform):
+                arguments = ["--platform", platform] if platform else []
+                result = self.route("--beginner-remote", "existing", *arguments)
+                self.assertEqual(result["state"], "routed")
+                self.assertEqual(result["next_step"], "select_existing_source")
+                self.assertEqual(result["platform"], platform)
+                self.assertNotIn("selection", result)
+
     def test_current_machine_detects_os_without_a_method_question(self):
         for runtime, platform in (("darwin", "macos"), ("linux", "linux"), ("win32", "windows")):
             with self.subTest(platform=platform):

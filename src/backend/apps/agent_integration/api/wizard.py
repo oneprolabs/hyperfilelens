@@ -119,6 +119,7 @@ class Selection(StrictSerializer):
     configuration_language = serializers.ChoiceField(required=False, choices=wizard_configuration.LEGACY_CONFIGURATION_LANGUAGES)
     source_path = serializers.CharField(required=False, max_length=512, trim_whitespace=False)
     target_path = serializers.CharField(required=False, max_length=512, trim_whitespace=False)
+    beginner = serializers.BooleanField(required=False)
     run_now = serializers.BooleanField(required=False)
     clear_policy = serializers.BooleanField(required=False)
     clear_filter = serializers.BooleanField(required=False)
@@ -145,6 +146,7 @@ class Selection(StrictSerializer):
     remote_user = serializers.RegexField(r"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\Z", required=False)
     remote_port = serializers.IntegerField(required=False, min_value=1, max_value=65535)
 
+    policy_preset = serializers.ChoiceField(choices=tuple(wizard_rules.POLICY_PRESETS), required=False)
     rule_name = serializers.CharField(required=False, max_length=128)
     daily_time = serializers.RegexField(r"\A(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z", required=False)
     schedule_timezone = serializers.RegexField(r"\A[A-Za-z0-9_+/-]+\Z", max_length=64, required=False)
@@ -201,7 +203,7 @@ class Selection(StrictSerializer):
 
 SELECTION_FIELDS = {
     "repository": wizard_repository.COMMON | set().union(*wizard_repository.TYPE_FIELDS.values()),
-    "backup": {"source_id", "repository_id", "policy_id", "filter_id", "source_path", "run_now", "configuration_name", "configuration_language"},
+    "backup": {"source_id", "repository_id", "policy_id", "filter_id", "source_path", "run_now", "beginner", "configuration_name", "configuration_language"},
     "backup_paths": {"source_id", "add_paths", "remove_paths"},
     "backup_settings": {"source_id", "add_paths", "remove_paths", "policy_id", "filter_id", "clear_policy", "clear_filter", "continue_backup"},
     "restore": {"source_id", "snapshot_id", "source_path", "target_path", "target_source_id"},
@@ -210,7 +212,7 @@ SELECTION_FIELDS = {
     "host": {"host_name", "platform", "deployment_method", "remote_host", "remote_user", "remote_port"},
     "proxy_host": {"host_name", "platform", "return_draft_id"},
     "source_nas": {"source_name", "nas_protocol", "nas_server", "nas_path", "proxy_choice", "proxy_id", "proxy_draft_id"},
-    "backup_policy": {"rule_id", "is_active", "rule_name", "daily_time", "schedule_timezone", "retention_days", "recent_points"},
+    "backup_policy": {"rule_id", "is_active", "rule_name", "daily_time", "schedule_timezone", "retention_days", "recent_points", "policy_preset"},
     "file_filter_rule": {"rule_id", "is_active", "rule_name", "ignore_patterns", "ignore_cache_directories", "current_filesystem_only", "large_file_bytes_max"},
 }
 
@@ -235,6 +237,10 @@ class CreateDraft(StrictSerializer):
 class ReviseDraft(StrictSerializer):
     version = serializers.IntegerField(min_value=1, max_value=2**31 - 1)
     selection = Selection()
+
+
+class LinuxOnboarding(StrictSerializer):
+    request_id = serializers.UUIDField()
 
 
 class WindowsManualCommand(StrictSerializer):
@@ -354,6 +360,8 @@ class WizardHelpView(WizardView):
                                         "explicit_manual": "manual", "same_platform_target": "ask",
                                         "method_selection_required": False},
                  "manual_command_delivery": "same_turn_after_checklist_confirmation",
+                 "linux_remote_onboarding": ("manual_and_private_ssh" if not isinstance(request.auth, IntegrationOAuthGrant)
+                                             else "checklist_required") if wizard_host.can(request) else "permission_denied",
                  "windows_remote_manual_command_format": WINDOWS_COMMAND_FORMAT,
                  "windows_remote_manual_command": ("checklist_required" if isinstance(request.auth, IntegrationOAuthGrant)
                                                    else "same_turn_on_explicit_selection") if wizard_host.can(request) else "permission_denied"},
@@ -364,6 +372,10 @@ class WizardHelpView(WizardView):
                  "create": "confirmable" if configure else "permission_denied",
                  "edit": "confirmable" if wizard_backup_paths.can(request) else "permission_denied",
                  "configuration_read": "configuration-source", "edit_kind": "backup_settings",
+                 "create_repository_types": list(wizard_configuration.SUPPORTED_REPOSITORY_TYPES),
+                 "beginner_configuration": {"policy_presets": wizard_rules.beginner_presets(request) if configure else [],
+                                            "without_policy": "B4", "compression": "balanced", "file_filter": None,
+                                            "save": "review_binding"},
                  "automatic_name": True, "configuration_languages": ["en"],
                  "editable_fields": ["directories", "policy_association", "filter_association"],
                  "shared_rule_edits": {"policy": "3.4", "filter": "3.5"},
@@ -531,6 +543,23 @@ class WizardWindowsManualCommandView(WizardView):
         return Response(result)
 
 
+class WizardLinuxOnboardingView(WizardView):
+    draft_schema_required = True
+    http_method_names = ["post", "options"]
+    audit_action = "wizard_linux_onboarding_prepared"
+    audit_endpoint = "/api/v1/agent-integration/wizard/linux-onboarding/"
+
+    @sensitive_variables("result")
+    def post(self, request):
+        if isinstance(request.auth, IntegrationOAuthGrant):
+            raise PermissionDenied("Review and confirm a host enrollment checklist for SaaS Linux onboarding.")
+        form = LinuxOnboarding(data=request.data)
+        form.is_valid(raise_exception=True)
+        result = wizard_host.prepare_linux_onboarding(request, request_id=form.validated_data["request_id"])
+        request.integration_audit_metadata = {field: result[field] for field in ("draft_id", "enrollment_id", "state")}
+        return Response(result, headers={"Cache-Control": "no-store"})
+
+
 class WizardHostInstallCommandView(WizardView):
     draft_schema_required = True
     audit_action = "wizard_host_install_command_revealed"
@@ -552,6 +581,14 @@ class WizardConfigurationSourceView(WizardView):
 
     def get(self, request, source_id):
         return Response(wizard_configuration.describe_source(request, source_id))
+
+
+class WizardConfigurationRepositoryView(WizardView):
+    audit_action = "wizard_configuration_repository_read"
+    audit_endpoint = "/api/v1/agent-integration/wizard/configuration-sources/{source_id}/repositories/{repository_id}/"
+
+    def get(self, request, source_id, repository_id):
+        return Response(wizard_configuration.repository_preflight(request, source_id, repository_id))
 
 
 class WizardBackupSourceView(WizardView):

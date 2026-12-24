@@ -19,6 +19,7 @@ from apps.node.services.internal.enrollment_installation import installation
 from apps.task.models import Task
 
 DIRECT = "/api/v1/agent-integration/wizard/windows-install-command/"
+LINUX = "/api/v1/agent-integration/wizard/linux-onboarding/"
 
 
 class HostInstallationTests(APITestCase):
@@ -38,6 +39,59 @@ class HostInstallationTests(APITestCase):
         response = self.client.post(url + "submit/", confirmation, format="json", secure=True)
         self.assertEqual(response.status_code, 200, response.data)
         return NodeToken.objects.get(pk=response.json()["data"]["enrollment_id"])
+
+    def test_linux_onboarding_prepares_one_expiring_source_enrollment_for_both_paths(self):
+        payload = {"request_id": str(uuid4())}
+        help_data = self.client.get("/api/v1/agent-integration/wizard/help/", secure=True).json()["data"]
+        self.assertEqual(help_data["topics"][0]["flows"][1]["linux_remote_onboarding"], "manual_and_private_ssh")
+        node_count, task_count = Node.objects.count(), Task.objects.count()
+        response = self.client.post(LINUX, payload, format="json", secure=True)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        result = response.json()["data"]
+        self.assertEqual(result["platform"], "linux")
+        self.assertEqual(result["deployment"], {"method": "manual"})
+        self.assertIs(result["installation_executed"], False)
+        self.assertIs(result["starts_backup"], False)
+        token = NodeToken.objects.get(pk=result["enrollment_id"])
+        self.assertEqual(token.organization_id, self.org.pk)
+        self.assertEqual(token.created_by_id, self.user.pk)
+        self.assertEqual((token.role, token.target_platform), ("agent", "linux"))
+        self.assertLessEqual(token.expires_at, timezone.now() + timedelta(minutes=15))
+        self.assertIn(token.token, result["command"])
+        self.assertEqual(self.client.post(LINUX, payload, format="json", secure=True).json()["data"], result)
+        draft_url = f"/api/v1/agent-integration/wizard/drafts/{result['draft_id']}/"
+        receipt = self.client.get(draft_url, secure=True).json()["data"]["execution"]
+        self.assertEqual(receipt["enrollment_status"], "awaiting_installation")
+        self.assertEqual(receipt["operation"], "prepare_linux_onboarding")
+        installer = self.client.get(draft_url + "host-installer/", secure=True)
+        self.assertEqual(installer.status_code, 200, installer.data)
+        self.assertIn(token.token, installer.json()["data"]["script"])
+        self.assertEqual(NodeToken.objects.count(), 1)
+        self.assertEqual(Node.objects.count(), node_count)
+        self.assertEqual(Task.objects.count(), task_count)
+        audits = AuditLog.objects.filter(action="agent_integration.wizard_linux_onboarding_prepared")
+        self.assertTrue(audits.exists())
+        for surface in (receipt, list(audits.values("metadata"))):
+            self.assertNotIn(token.token, str(surface))
+            self.assertNotIn(result["command"], str(surface))
+        NodeToken.objects.filter(pk=token.pk).update(expires_at=timezone.now() - timedelta(seconds=1))
+        self.assertEqual(self.client.post(LINUX, payload, format="json", secure=True).status_code, 409)
+        self.assertEqual(self.client.get(draft_url + "host-installer/", secure=True).status_code, 409)
+        self.assertEqual(NodeToken.objects.count(), 1)
+
+    def test_linux_onboarding_rejects_remote_fields_and_reauthorizes_without_writes(self):
+        payload = {"request_id": str(uuid4())}
+        self.assertEqual(self.client.post(LINUX, payload, format="json").status_code, 403)
+        for field in ("remote_host", "remote_user", "password", "private_key_path", "deployment_method", "role"):
+            response = self.client.post(LINUX, {**payload, field: "fixture"}, format="json", secure=True)
+            self.assertEqual(response.status_code, 400, response.data)
+        with patch("apps.agent_integration.services.wizard_host.can", return_value=False):
+            self.assertEqual(self.client.post(LINUX, payload, format="json", secure=True).status_code, 403)
+        with patch("apps.node.services.internal.enrollment_installation.installation", side_effect=ValidationError("fixture render failure")):
+            self.assertEqual(self.client.post(LINUX, payload, format="json", secure=True).status_code, 400)
+        self.assertFalse(NodeToken.objects.exists())
+        self.assertFalse(IntegrationWizardDraft.objects.exists())
 
     def test_direct_windows_matches_pre_integration_console_bytes_for_both_tls_modes(self):
         self.org.key = "tenant-a"

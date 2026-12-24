@@ -375,22 +375,17 @@ def _apply_bucket_retention(
     keep_ids: set[int],
     protected_ids: set[int],
     snapshots: list[BackupSourceSnapshot],
-    now,
-    enabled: bool,
-    amount: int,
     unit: str,
-    delta: timedelta,
+    cutoff: datetime,
+    upper_bound: datetime | None,
     policy_timezone: ZoneInfo,
 ) -> None:
-    if not enabled or amount < 1:
-        return
-    # Retention windows are elapsed durations, including across DST changes.
-    cutoff = now.astimezone(UTC) - delta
     seen: set[str] = set()
     for snapshot in snapshots:
         if int(snapshot.id) in protected_ids:
             continue
-        if _snapshot_time(snapshot) < cutoff:
+        stamp = _snapshot_time(snapshot)
+        if stamp < cutoff or (upper_bound is not None and stamp >= upper_bound):
             continue
         key = _bucket_key(snapshot, unit, policy_timezone)
         if key in seen:
@@ -437,61 +432,34 @@ def retention_delete_candidates_for_config(
         if int(snapshot.id) not in protected_ids
     ][:recent_points]
     keep_ids = protected_ids | set(unprotected_recent_ids)
-    _apply_bucket_retention(
-        keep_ids=keep_ids,
-        protected_ids=protected_ids,
-        snapshots=snapshots,
-        now=current,
-        policy_timezone=policy_timezone,
-        enabled=bool(retention.get("hourly_enabled", False)),
-        amount=int(retention.get("hourly_hours") or 0),
-        unit="hour",
-        delta=timedelta(hours=max(1, int(retention.get("hourly_hours") or 1))),
-    )
-    _apply_bucket_retention(
-        keep_ids=keep_ids,
-        protected_ids=protected_ids,
-        snapshots=snapshots,
-        now=current,
-        policy_timezone=policy_timezone,
-        enabled=bool(retention.get("daily_enabled", False)),
-        amount=int(retention.get("daily_days") or 0),
-        unit="day",
-        delta=timedelta(days=max(1, int(retention.get("daily_days") or 1))),
-    )
-    _apply_bucket_retention(
-        keep_ids=keep_ids,
-        protected_ids=protected_ids,
-        snapshots=snapshots,
-        now=current,
-        policy_timezone=policy_timezone,
-        enabled=bool(retention.get("weekly_enabled", False)),
-        amount=int(retention.get("weekly_weeks") or 0),
-        unit="week",
-        delta=timedelta(weeks=max(1, int(retention.get("weekly_weeks") or 1))),
-    )
-    _apply_bucket_retention(
-        keep_ids=keep_ids,
-        protected_ids=protected_ids,
-        snapshots=snapshots,
-        now=current,
-        policy_timezone=policy_timezone,
-        enabled=bool(retention.get("monthly_enabled", False)),
-        amount=int(retention.get("monthly_months") or 0),
-        unit="month",
-        delta=timedelta(days=31 * max(1, int(retention.get("monthly_months") or 1))),
-    )
-    _apply_bucket_retention(
-        keep_ids=keep_ids,
-        protected_ids=protected_ids,
-        snapshots=snapshots,
-        now=current,
-        policy_timezone=policy_timezone,
-        enabled=bool(retention.get("annual_enabled", False)),
-        amount=int(retention.get("annual_years") or 0),
-        unit="year",
-        delta=timedelta(days=366 * max(1, int(retention.get("annual_years") or 1))),
-    )
+    utc_now = current.astimezone(UTC)
+    age_bands = retention.get("age_bands") is True
+    upper_bound = None
+    for unit, tier, quantity, interval in (
+        ("hour", "hourly", "hourly_hours", lambda n: timedelta(hours=n)),
+        ("day", "daily", "daily_days", lambda n: timedelta(days=n)),
+        ("week", "weekly", "weekly_weeks", lambda n: timedelta(weeks=n)),
+        ("month", "monthly", "monthly_months", lambda n: timedelta(days=31 * n)),
+        ("year", "annual", "annual_years", lambda n: timedelta(days=366 * n)),
+    ):
+        if not retention.get(f"{tier}_enabled", False):
+            continue
+        amount = max(1, int(retention.get(quantity) or 1))
+        if age_bands and unit == "month":
+            # Match the calendar month limit, with an end-of-month clamp.
+            local_now = current.astimezone(policy_timezone)
+            total_months = local_now.year * 12 + local_now.month - 1 - amount
+            year, month0 = divmod(total_months, 12)
+            month = month0 + 1
+            cutoff = local_now.replace(year=year, month=month,
+                                       day=min(local_now.day, calendar.monthrange(year, month)[1])).astimezone(UTC)
+        else:
+            cutoff = utc_now - interval(amount)
+        _apply_bucket_retention(keep_ids=keep_ids, protected_ids=protected_ids, snapshots=snapshots,
+                               unit=unit, cutoff=cutoff,
+                               upper_bound=upper_bound, policy_timezone=policy_timezone)
+        if age_bands:
+            upper_bound = cutoff if upper_bound is None else min(upper_bound, cutoff)
     return [snapshot for snapshot in snapshots if int(snapshot.id) not in keep_ids]
 
 

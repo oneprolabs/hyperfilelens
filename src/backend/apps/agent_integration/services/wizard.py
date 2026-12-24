@@ -6,6 +6,7 @@ import re
 
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q, Subquery
+from django.db.models.functions import Substr
 from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 
@@ -20,15 +21,18 @@ from apps.source.models import SourceResource
 from common.extension_spi import get_authz_provider
 
 LIMIT = 25
+FILTER_PREVIEW_LIMIT = 512
 DRAFT_LIFETIME = timedelta(hours=1)
 RESOURCE_TYPES = {
     "proxy": (Node, "node", ("name", "role", "status", "os_name", "availability")),
     "nas": (SourceResource, "source_resource", ("name", "resource_type", "bound_node_id", "status", "availability", "mount_status")),
     "source": (Node, "node", ("name", "status", "os_name", "availability")),
     "configured_source": (Node, "node", ("name", "status", "os_name", "availability", "backup_config_id", "backup_config_status")),
-    "repository": (Repository, "repository", ("name", "status", "repo_type")),
-    "policy": (BackupPolicy, "backup_policy", ("name", "is_active")),
-    "filter": (FileFilterRule, "file_filter_rule", ("name", "is_active")),
+    "repository": (Repository, "repository", ("name", "status", "repo_type", "health")),
+    "policy": (BackupPolicy, "backup_policy", ("name", "is_active", "schedule", "retention")),
+    "filter": (FileFilterRule, "file_filter_rule", ("name", "is_active", "ignore_cache_directories",
+                                                  "current_filesystem_only", "large_file_limit_enabled",
+                                                  "large_file_bytes_max")),
     "restore_plan": (RestorePlan, "restore_plan", ("source_ref_id", "source_path", "target_ref_id", "restore_dir", "conflict_mode", "enabled")),
     "snapshot": (BackupSourceSnapshot, "backup_config", ("created_at", "status", "backup_config_id")),
 }
@@ -104,7 +108,22 @@ def candidates(request, kind, *, name=None, source_id=None, snapshot_id=None, so
     if kind == "snapshot":
         return snapshot_candidates(queryset, org_id=request.auth.organization_id, kind=kind,
                                    source_path=source_path, window=window)
-    return _candidate_rows(queryset, kind, RESOURCE_TYPES[kind][2])
+    fields = RESOURCE_TYPES[kind][2]
+    if kind == "filter":
+        # Only fetch a bounded preview, even for rules created through the web UI.
+        queryset = queryset.annotate(pattern_sample=Substr("ignore_patterns", 1, FILTER_PREVIEW_LIMIT + 1))
+        fields = (*fields, "pattern_sample")
+    result = _candidate_rows(queryset, kind, fields)
+    if kind == "filter":
+        for item in result["items"]:
+            sample = item.pop("pattern_sample")
+            truncated = len(sample) > FILTER_PREVIEW_LIMIT
+            # Never display a partial pattern as if it were an effective rule.
+            if truncated:
+                sample = sample[:FILTER_PREVIEW_LIMIT + 1].rpartition("\n")[0]
+            item["ignore_patterns_preview"] = sample
+            item["ignore_patterns_truncated"] = truncated
+    return result
 
 
 def snapshot_candidates(queryset, *, org_id, kind, source_path=None, window=None):
@@ -203,6 +222,9 @@ def get(request, draft_id, *, lock=False):
 def create(request, *, request_id, kind, selection):
     # Serialize create/retry under the key, preserving optional legacy-device isolation.
     raw_selection = dict(selection)
+    if kind == "backup_policy" and "policy_preset" in raw_selection:
+        from apps.agent_integration.services import wizard_rules
+        raw_selection = wizard_rules.prepare_preset_selection(raw_selection, request_id)
     key, device = lock_identity(request)
     existing = _owned(request).filter(request_id=request_id).first()
     if existing is not None:
@@ -243,6 +265,8 @@ def revise(request, draft_id, *, version, selection):
     assert_editable(draft)
     if draft.version != version:
         raise DraftConflict()
+    if draft.kind == "backup_policy" and ("policy_preset" in selection or "policy_preset" in draft.selection):
+        raise DraftConflict("Select a new preset instead of revising a beginner preset draft.")
     if draft.kind == "repository":
         from apps.agent_integration.services import wizard_repository
         selection = wizard_repository.prepare_selection(request, selection, previous=draft.selection)

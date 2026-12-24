@@ -71,6 +71,12 @@ def smoke(archive, marketplace=False, expected_source=None):
                 or route.get("next_step") != "issue_windows_manual_command"
                 or route.get("requires_checklist_confirmation") is not False or route.get("starts_installation") is not False):
             raise ValueError("Unexpected packaged source-host onboarding route")
+        for intent, step in (("new", "prepare_new_source"), ("existing", "select_existing_source")):
+            route = json.loads(run_check(cli, "wizard", directory, "host-route", "--beginner-remote", intent,
+                                         "--platform", "linux"))
+            if (route.get("next_step") != step or route.get("target") != "remote"
+                    or route.get("platform") != "linux" or route.get("starts_installation") is not False):
+                raise ValueError("Unexpected packaged beginner remote-host route")
         run_check(cli, "wizard", directory, "windows-install-command", "--help")
 
 

@@ -310,7 +310,11 @@ hfl_log_terminal_wrap_stream() {
 		cat >&"${console_fd}"
 		return 0
 	fi
-	awk -v width="${columns}" '
+	# Force byte-oriented awk processing. macOS awk can abort when a child
+	# process writes invalid UTF-8 while the user's locale is multibyte (for
+	# example, a translated Git transport error). Keep such records intact and
+	# unwrapped; only wrap printable ASCII so a split never corrupts UTF-8.
+	LC_ALL=C awk -v width="${columns}" '
 function strip_ansi(value) {
 	gsub(/\033\[[0-9;]*m/, "", value)
 	return value
@@ -320,7 +324,7 @@ function emit_wrapped(prefix, message,    prefix_width, available, indent, rest,
 	available = width - prefix_width
 	# Do not corrupt embedded ANSI sequences in a message. Such output is
 	# uncommon for structured records and remains available in the full log.
-	if (available < 8 || length(strip_ansi(prefix message)) <= width || index(message, "\033") > 0) {
+	if (available < 8 || message ~ /[^ -~]/ || length(strip_ansi(prefix message)) <= width || index(message, "\033") > 0) {
 		print prefix message
 		return
 	}
@@ -385,7 +389,7 @@ hfl_log_timestamp_stream() {
 	structured_prefix='^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.000Z\] \[[^]]+\] \[[^]]+\] '
 	# Strip ANSI once for the whole stream rather than spawning sed once per
 	# line during large Docker/BuildKit logs.
-	sed $'s/\\033\\[[0-9;]*m//g' | while IFS= read -r line || [[ -n "${line}" ]]; do
+	LC_ALL=C sed $'s/\\033\\[[0-9;]*m//g' | while IFS= read -r line || [[ -n "${line}" ]]; do
 		# Structured terminal lines already carry their own timestamp. Do not
 		# prepend a second timestamp when the capture stream mirrors them.
 		if [[ "${line}" =~ ${structured_prefix} ]]; then

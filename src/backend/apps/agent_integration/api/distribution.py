@@ -13,8 +13,8 @@ VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}")
 SHA256 = re.compile(r"[a-f0-9]{64}")
 FORMAT = "skill-cli-v1"
 MAX_MANIFEST_BYTES = 16_384
-# Enable a platform only after end-to-end validation in native Codex.
-SUPPORTED_PLATFORMS = ("macos",)
+# Platforms accepted by the HFL-hosted native Codex bootstrap.
+SUPPORTED_PLATFORMS = ("macos", "windows")
 ORIGIN = re.compile(r"https://(?:[A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?")
 
 

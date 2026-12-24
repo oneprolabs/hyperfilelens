@@ -10,6 +10,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied
 
 from apps.agent_integration.services import wizard, wizard_backup
 from apps.agent_integration.services.access import drafts_ready
+from apps.iam.backup_repository_selection import validate_backup_repository_choice
 from apps.iam.permissions_org import IsOrgOperator
 from apps.iam.query_authorization import request_authorization
 from apps.iam.resource_access import assert_resource_access
@@ -18,7 +19,7 @@ from apps.protection.models import BackupConfig
 from apps.protection.services.backup_task import start_backup_tasks
 from apps.protection.services.user_backup_config import create_user_backup_config
 from apps.source.services.internal.backup_source_directory import BackupSourceDirectoryError, get_backup_source_path_info
-from apps.storage.repositories.models import Credential
+from apps.storage.repositories.models import Credential, Repository
 from apps.storage.services.internal.repository_endpoints import repository_data_endpoint
 from apps.storage.services.internal.repository_workload import (
     RepositoryWorkload,
@@ -30,6 +31,7 @@ from common.extension_spi import get_authz_provider
 SAVE = "save_backup_configuration"
 SAVE_AND_RUN = "create_and_run_backup"
 MANAGE = "protection.backup_configurations.manage"
+SUPPORTED_REPOSITORY_TYPES = (Repository.Type.S3,)
 TOKEN_SALT = "hfl.agent_integration.create_backup_configuration.v2"
 # Accepted for older clients and existing drafts, but not used to name configs.
 LEGACY_CONFIGURATION_LANGUAGES = ("en", "zh-hans", "es")
@@ -128,6 +130,44 @@ def _assert_configure(request):
         raise PermissionDenied("The connected account is not authorized to create backup configurations.")
 
 
+def _repository_for_source(request, source_id, repository_id, *, stage, lock=False, require_online=False):
+    repository = wizard_backup._one(wizard.visible(request, "repository").filter(pk=repository_id), lock=lock)
+    if not repository or repository.status != repository.Status.CREATED or repository.repo_type not in SUPPORTED_REPOSITORY_TYPES:
+        raise _repository_unavailable(stage)
+    if require_online and repository.health != Repository.Health.ONLINE:
+        raise _repository_unavailable(stage)
+    binding = _repository_destination_digest(repository, lock=lock, stage=stage)
+    owner_id = validate_backup_repository_choice(request, {
+        "source_type": "agent", "source_ref_id": source_id, "repository_id": repository.pk,
+        "repository_endpoint_type": BackupConfig.RepositoryEndpointType.EXTERNAL,
+    })
+    return repository, binding, owner_id
+
+
+def repository_preflight(request, source_id, repository_id):
+    _assert_configure(request)
+    source = wizard.visible(request, "source").filter(pk=source_id).first()
+    if not source or source.availability != source.Availability.ONLINE or source.status != source.Status.ACTIVE:
+        raise ConfigurationConflict("CONFIG_SOURCE_UNAVAILABLE", "checklist", "The selected Agent must be active and online.")
+    if _existing_configuration(request.auth.organization_id, source.pk):
+        raise _already_configured("checklist")
+    repository = wizard.visible(request, "repository").filter(pk=repository_id).first()
+    if not repository or repository.repo_type not in SUPPORTED_REPOSITORY_TYPES:
+        raise _repository_unavailable("checklist")
+    if repository.status != repository.Status.CREATED:
+        return {"source_id": source_id, "repository_id": repository.pk, "repository_name": repository.name,
+                "status": repository.status, "health": repository.health, "ready": False,
+                "validation": "initialization_pending", "live_probe_performed": False, "starts_backup": False}
+    if repository.health != Repository.Health.ONLINE:
+        return {"source_id": source_id, "repository_id": repository.pk, "repository_name": repository.name,
+                "status": repository.status, "health": repository.health, "ready": False,
+                "validation": "repository_health_not_online", "live_probe_performed": False, "starts_backup": False}
+    repository, _, _ = _repository_for_source(request, source_id, repository_id, stage="checklist", require_online=True)
+    return {"source_id": source_id, "repository_id": repository.pk, "repository_name": repository.name,
+            "status": repository.status, "health": repository.health, "ready": True,
+            "validation": "server_backup_admission", "live_probe_performed": False, "starts_backup": False}
+
+
 def _plan(request, draft, *, stage, lock=False):
     try:
         wizard.assert_editable(draft)
@@ -144,10 +184,12 @@ def _plan(request, draft, *, stage, lock=False):
         raise ConfigurationConflict("CONFIG_SOURCE_UNAVAILABLE", stage, "The selected Agent must be active and online.")
     if _existing_configuration(request.auth.organization_id, source.pk):
         raise _already_configured(stage)
-    repository = wizard_backup._one(wizard.visible(request, "repository").filter(pk=choice["repository_id"]), lock=lock)
-    if not repository or repository.status != repository.Status.CREATED or repository.repo_type != repository.Type.S3:
-        raise _repository_unavailable(stage)
-    repository_binding = _repository_destination_digest(repository, lock=lock, stage=stage)
+    beginner = choice.get("beginner") is True
+    if beginner and (choice["run_now"] or "filter_id" in choice):
+        raise ConfigurationConflict("CONFIG_SELECTION_INCOMPLETE", stage,
+            "Beginner configuration saves only and uses no custom file filter.")
+    repository, repository_binding, owner_id = _repository_for_source(
+        request, source.pk, choice["repository_id"], stage=stage, lock=lock, require_online=beginner)
     rules = {}
     for kind, fields in (
         ("policy", ("schedule", "retention", "throttling", "error_handling")),
@@ -173,6 +215,7 @@ def _plan(request, draft, *, stage, lock=False):
     payload = {
         "name": _configuration_name(choice, source), "source_type": "agent", "source_ref_id": source.pk,
         "repository_id": repository.pk, "repository_endpoint_type": BackupConfig.RepositoryEndpointType.EXTERNAL,
+        "compression_level": BackupConfig.CompressionLevel.BALANCED,
         "backup_policy_id": choice.get("policy_id"),
         "file_filter_rule_id": choice.get("filter_id"),
         "directories": [{"path": choice["source_path"], "path_type": "directory"}],
@@ -186,10 +229,12 @@ def _plan(request, draft, *, stage, lock=False):
         "repository": {"id": repository.pk, "name": repository.name,
                        "endpoint_type": payload["repository_endpoint_type"]},
         "directories": [choice["source_path"]], **rules,
-        "run_now": choice["run_now"], "scheduled_backup_enabled": scheduled,
+        "run_now": choice["run_now"], "scheduled_backup_enabled": scheduled, "beginner": beginner,
+        "compression_level": payload["compression_level"],
         "source_check": "agent_directory_probe_after_confirmation_before_create", "filter_preview": "not_performed",
         "modifies_existing_resources": False,
     }
+    payload["_owner_id"] = owner_id
     return plan, payload, repository_binding
 
 
@@ -210,8 +255,10 @@ def _binding(draft, plan, repository_binding):
 def preview(request, draft):
     _assert_configure(request)
     plan, _, repository_binding = _plan(request, draft, stage="checklist")
-    token = signing.dumps(_binding(draft, plan, repository_binding), salt=TOKEN_SALT, compress=True)
-    return {"checklist": plan, "confirmation_token": token, "confirmation_required": True}
+    bound = _binding(draft, plan, repository_binding)
+    token = signing.dumps(bound, salt=TOKEN_SALT, compress=True)
+    return {"checklist": plan, "confirmation_token": token, "confirmation_required": True,
+            "review_binding": _digest("review-binding", bound)}
 
 
 def _invalid_confirmation(stage):
@@ -321,7 +368,9 @@ def _commit(request, draft_id, *, version, confirmed, bound):
     plan, payload, repository_binding = _plan(request, draft, stage="commit", lock=True)
     _confirm(draft, plan, repository_binding, bound=bound, version=version, confirmed=confirmed, stage="commit")
     try:
-        config = create_user_backup_config(organization_id=request.auth.organization_id, user_id=request.user.pk, data=payload)
+        owner_id = payload.pop("_owner_id", None)
+        config = create_user_backup_config(organization_id=request.auth.organization_id, user_id=request.user.pk,
+                                           owner_id=owner_id, data=payload)
     except IntegrityError:
         if _existing_configuration(request.auth.organization_id, payload["source_ref_id"]):
             raise _already_configured("commit") from None

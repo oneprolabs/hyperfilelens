@@ -54,6 +54,8 @@ class MarketplaceTests(unittest.TestCase):
                 self.assertNotIn(b"https://localhost", cli_source)
                 self.assertNotIn("mcp", manifest)
                 self.assertIn(b"# HyperFileLens backup operations", bundle.read(SKILL + "SKILL.md"))
+                self.assertNotIn(b"`wizard linux-onboarding", bundle.read(SKILL + "SKILL.md"))
+                self.assertNotIn(b"`wizard linux-ssh-install", bundle.read(SKILL + "SKILL.md"))
                 self.assertIn(b'SAAS_ORIGIN = "https://app.hyperfilelens.com"', cli_source)
                 bundle.extractall(root)
             cli = root / SKILL / "scripts/hflctl.py"

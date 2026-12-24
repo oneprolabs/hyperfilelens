@@ -100,10 +100,11 @@ def options(request):
     for provider in list_effective_storage_providers() if "s3" in types else []:
         if provider.get("enabled"):
             providers.append({"id": provider["id"], "name": provider.get("display_name") or provider.get("name", provider["id"]),
-                              "regions": [{key: region[key] for key in ("id", "name", "external_endpoint", "internal_endpoint", "use_tls", "s3_url_style") if key in region}
+                              "regions": [{key: region[key] for key in ("id", "display_name", "region_group", "region_group_en", "external_endpoint", "internal_endpoint", "use_tls", "s3_url_style") if key in region}
                                           for region in provider.get("regions", [])]})
     return {"repository_types": types, "s3_providers": providers, "nas_protocols": ["nfs", "smb"] if "nas" in types else [],
-            "local_disk_binding": "proxy", "credentials_input": "private_credentials_file"}
+            "local_disk_binding": "proxy", "credentials_input": "private_credentials_file",
+            "standard_s3_input": "private_catalog_region_and_credentials" if "s3" in types else None}
 
 
 def validate_selection(request, selection):
@@ -224,7 +225,9 @@ def execute(request, draft, plan, *, credentials=None):
     row = form.save()
     record_resource_owner(organization_id=row.organization_id, resource_type="repository",
                           resource_id=row.pk, owner_id=request.user.pk)
-    return {"state": "repository_created", "repository_id": row.pk, "creates_backup_configuration": False, "starts_backup": False}
+    return {"state": "repository_created", "repository_id": row.pk, "creates_backup_configuration": False,
+            "starts_backup": False, **({"uses_session_token": bool(credentials.get("session_token"))}
+                                       if row.repo_type == Repository.Type.S3 else {})}
 
 
 def _row(request, draft):
@@ -246,4 +249,6 @@ def receipt(request, draft):
     row = _row(request, draft)
     return {**draft.execution_receipt, "repository_name": row.name, "repo_type": row.repo_type,
             "status": row.status, "health": row.health,
+            **({"provider": row.s3_platform, "bucket": row.s3_bucket, "region": row.config.get("region"),
+                "prefix": row.config.get("prefix")} if row.repo_type == Repository.Type.S3 else {}),
             "next_step": "Check asynchronous initialization before using this repository. No backup has started."}

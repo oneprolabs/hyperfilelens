@@ -539,6 +539,7 @@ def _s3_args(repository: Repository) -> dict[str, object]:
         "bucket": str(repository.s3_bucket or ""),
         "access_key_id": str(config.get("access_key_id") or ""),
         "secret_access_key": str(secrets_payload.get("secret_access_key") or ""),
+        "session_token": str(secrets_payload.get("session_token") or ""),
         "s3_url_style": normalize_s3_url_style(
             config.get("s3_url_style"), platform=repository.s3_platform
         ),

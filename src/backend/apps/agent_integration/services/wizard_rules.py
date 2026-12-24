@@ -6,6 +6,7 @@ import json
 from django.core import signing
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
+from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.agent_integration.services import wizard, wizard_backup, wizard_extended
@@ -25,6 +26,46 @@ RULE_KINDS = {
 }
 OPERATIONS = tuple(spec[0] for spec in RULE_KINDS.values()) + ("update_backup_policy", "update_file_filter_rule")
 SALT = "hfl.agent_integration.create_backup_rule.v1"
+
+
+# Stable beginner choices; B4 is deliberately not a rule preset.
+POLICY_PRESETS = {
+    "B1": ("Hourly", 1, 48),
+    "B2": ("Every six hours", 6, 0),
+    "B3": ("Daily at 02:00", 0, 0),
+}
+
+
+def _preset_values(code, zone):
+    _, hours, hourly_retention = POLICY_PRESETS[code]
+    schedule = normalize_schedule({"enabled": True, "timezone": zone,
+        **({"mode": "interval", "interval_unit": "hour", "interval_value": hours} if hours else
+           {"mode": "daily", "time": "02:00"})})
+    retention = normalize_retention({"enabled": True, "age_bands": True, "recent_points": 10,
+        "hourly_enabled": bool(hourly_retention), "hourly_hours": hourly_retention,
+        "daily_enabled": True, "daily_days": 30, "weekly_enabled": False,
+        "monthly_enabled": True, "monthly_months": 12, "annual_enabled": False})
+    return {"schedule": schedule, "retention": retention}
+
+
+def beginner_presets(request):
+    if not can_create(request, "backup_policy"):
+        return []
+    # Use a server-validated, explicit timezone; never derive it from chat language.
+    zone = timezone.get_default_timezone_name()
+    result = []
+    for code, (name, _, _) in POLICY_PRESETS.items():
+        card = {"code": code, "name": name, **_preset_values(code, zone)}
+        revision = hashlib.sha256(json.dumps(card, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        result.append({**card, "revision": revision})
+    return result
+
+
+def prepare_preset_selection(selection, request_id):
+    code = selection["policy_preset"]
+    if set(selection) != {"policy_preset", "schedule_timezone"} or code not in POLICY_PRESETS:
+        raise ValidationError("Select only an available beginner preset and the displayed timezone.")
+    return {**selection, "rule_name": f"HFL {POLICY_PRESETS[code][0]} ({str(request_id)})"}
 
 
 def can_create(request, kind):
@@ -63,6 +104,12 @@ def _rule(kind, selection):
                 "ignore_cache_directories": selection.get("ignore_cache_directories", False),
                 "current_filesystem_only": selection.get("current_filesystem_only", False),
                 "large_file_limit_enabled": size > 0, "large_file_bytes_max": size}
+    if "policy_preset" in selection:
+        try:
+            return {**common, **_preset_values(selection["policy_preset"], selection["schedule_timezone"]),
+                    "throttling": {}, "error_handling": {}}
+        except (DjangoValidationError, KeyError):
+            raise ValidationError("Select an available preset and a valid IANA timezone.") from None
     required = ("daily_time", "schedule_timezone", "retention_days", "recent_points")
     if any(field not in selection for field in required):
         raise ValidationError("Provide an explicit daily time, timezone, daily retention and minimum recent recovery point count.")
@@ -93,6 +140,7 @@ def _plan(request, draft, *, lock=False):
         raise wizard.DraftConflict("This rule name is already in use. Reuse the existing rule or choose a different name.")
     return {"operation": operation, "draft_id": str(draft.pk), "version": draft.version,
             "organization": request.auth.organization.key, "rule": rule,
+            **({"policy_preset": draft.selection["policy_preset"]} if "policy_preset" in draft.selection else {}),
             "attaches_to_configurations": False, "starts_backup": False,
             "filter_preview": "not_performed" if draft.kind == "file_filter_rule" else "not_applicable"}
 

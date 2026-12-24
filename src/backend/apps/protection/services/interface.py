@@ -271,6 +271,8 @@ def normalize_retention(value: Any) -> dict[str, Any]:
         "monthly_enabled": monthly_enabled,
         "annual_enabled": annual_enabled,
     }
+    if _bool(value, "age_bands", False):
+        normalized["age_bands"] = True
     tier_specs = (
         ("hourly", "hourly_hours", hourly_enabled, _resolve_hourly_hours, 87600),
         ("daily", "daily_days", daily_enabled, lambda raw: _int(raw, "daily_days"), 3650),

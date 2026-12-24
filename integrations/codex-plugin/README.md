@@ -4,7 +4,7 @@ The `hfl-backup-ops` Skill uses the installed local `hflctl` CLI for authorized 
 
 For compatible servers, recovery-plan configuration checks the live destination directories before approval. The checklist distinguishes reuse from confirmed creation under an existing parent, and shows whether the saved plan is enabled. Saving does not start recovery. A run requires separate approval and an existing destination.
 
-The initial installer is supported on Apple Silicon macOS. The client uses Python 3.6 or newer and only the standard library, without `pip`. Use a maintained Python version for normal operation. The launcher checks standard macOS and Homebrew installation paths so it does not depend on the project's working directory or desktop `PATH`.
+The initial installer supports Apple Silicon macOS and native Windows 10/11. On Windows, use the local Codex CLI and Python; WSL is not supported. The client uses Python 3.6 or newer and only the standard library, without `pip`. Use a maintained Python version for normal operation. The launcher checks standard macOS and Homebrew installation paths so it does not depend on the project's working directory or desktop `PATH`.
 
 ## Source and proxy onboarding
 
@@ -21,12 +21,24 @@ local file at submit, never through drafts or chat; native Windows retains the
 console handoff for unsupported private-file operations. See the packaged
 `SKILL.md` onboarding sections for exact commands and limitations.
 
+On compatible self-hosted instances, adding a remote Linux source offers a
+manual command and one owner-only `.jsonc` SSH input file together. The two
+paths share the same short-lived enrollment. In the local file, enter the host
+and SSH username, a password or an absolute private key path (or both), and an
+optional port (default 22). Choosing **Start SSH installation** is the single
+execution approval. The client uses one SSH session with strict host-key
+verification, preferring the key before password authentication when both are
+configured. It clears the password from the file before connecting and never
+sends it to the HFL server. HFL verifies registration by receipt without
+starting a backup. Pending legacy `.json` files stay usable; older instances
+and the SaaS OAuth profile retain reviewed onboarding.
+
 ## Install and connect
 
 Select a key and verify your current account password in the HFL console before copying the installation prompt. An HFL-hosted release installs the verified Skill and CLI in the Codex profile. The same Python prompt works for every supported execution environment; there is no platform selector. The HFL preview masks the single-use code; copying the prompt includes its full value. A newly issued code is valid for up to 30 minutes, or until the selected API key expires, whichever is sooner. The prompt sends the code to the verified installer through noninteractive stdin to establish the device connection without additional input. Paste the prompt only into your trusted local Codex session. Never use a key as a command argument or paste it into chat. The one-time code is exchanged for the original API key selected in the console. The prompt never contains that key.
 
 
-Detailed usage ships in the verified package as `skills/hfl-backup-ops/USAGE.md`, not in the page prompt. The installation prompt asks Codex to report the version and connection outcome, then answer in the user's language with two short sections: how to use the plugin and two example requests. `HFL_INSTALL_RESULT` distinguishes install or upgrade status from connection status. Examples are not executed during installation. When asked for help, show both menu levels together using the existing flow IDs; a direct natural-language goal skips the menu.
+Detailed usage ships in the verified package as `skills/hfl-backup-ops/USAGE.md`, not in the page prompt. The installation prompt asks Codex to report the version, installation status and connection outcome separately, then show a compact goal-oriented Quick start home page after verified connection. Examples are not appended by default; direct natural-language goals skip the menu, and the advanced entry preserves the existing two-level flow IDs for experienced operators. When a user describes a backup directory instead of giving an absolute path, the Skill verifies bounded candidate paths on the selected source Agent and asks the user to choose or confirm the returned directory before preparing a configuration. After a verified directory, repository, policy and filter choices are shown together; repositories are grouped by type and usability is checked before the configuration checklist. A saved configuration offers a separately confirmed immediate backup or restore-plan setup.
 ```sh
 /path/to/installed/skills/hfl-backup-ops/scripts/hflctl context --json
 /path/to/installed/skills/hfl-backup-ops/scripts/hflctl backup tasks list --page 1 --page-size 20 --json
@@ -54,7 +66,7 @@ The protection report follows the owner's existing protection permissions and vi
 
 ## Native platform validation
 
-The console advertises only validated environments. Apple Silicon macOS is the supported target now. The shared release also has native Windows and Linux desktop bootstrap candidates for platform acceptance; the installer refuses those environments until the HFL release advertises verified support. Native Windows requires the local Codex CLI and Python (no WSL or Bash). Linux no longer needs a desktop Secret Service session to store the connection. Headless Linux, WSL and Intel Mac are not currently advertised. The installer checks the private configuration location before registration without replacing an existing connection. Automatic enrollment uses the code from the copied HFL prompt, with no separate terminal input.
+The console advertises Apple Silicon macOS and native Windows 10/11. Windows requires the local Codex CLI and Python; WSL is not supported. Linux has a native bootstrap candidate but is not yet advertised. Headless Linux and Intel Mac are not currently advertised. The installer checks the private configuration location before registration without replacing an existing connection. Automatic enrollment uses the code from the copied HFL prompt, with no separate terminal input.
 
 For candidate testing, download the HFL-hosted `/api/v1/agent-integration/plugin-release/install.py` from a trusted instance, inspect it, then invoke it in your native terminal. The bootstrap detects the execution environment itself; there is no platform argument. For automatic enrollment use `--connect-stdin --key-id` with the public HFL key ID and send the full one-time code only via stdin. A supplied token saves the selected API key without rotating it in HFL. Do not put codes or credentials in command arguments. Use a disposable `CODEX_HOME` and HFL test tenant. For the store probe alone, run the bundled `hflctl.py check-store`: it tests the configuration directory with a non-secret temporary file without changing the active connection.
 
@@ -90,7 +102,7 @@ A bare `1.1` selects the flow only. The Skill lists visible configured sources a
 
 Use `hflctl wizard help` for the two-level capability menu, or describe the goal directly. For 1.1, choose an explicitly selected already configured source using `wizard candidates configured_source`, read `wizard backup-source ID`, and create `wizard create backup --request-id UUID --source-id ID --run-now yes` WITHOUT --source-path. The complete current configured path list is loaded on the server and bound to the checklist. The normal backup admission service decides repository compatibility; the integration does not impose an extra S3-only filter. `wizard checklist DRAFT_ID` returns the finalized list and a short-lived token bound to the API key, optional legacy device, version and linked resources. Show the checklist first; only after explicit user confirmation invoke `wizard submit DRAFT_ID --version VERSION --confirmed run_existing_backup` and send the token through private stdin. If no response arrives, use `wizard show` to reconcile, not automatic retry. The receipt identifies the submitted backup; it does not assert completion.
 
-Restore drafts can now be submitted through the non-overwriting flow described below, after repository admission and explicit checklist confirmation. The wizard has no credential-template or import functionality yet. Do not route unsupported actions through generic APIs, ask for credentials in chat, or assume a user has granted execution merely by choosing a menu item.
+Restore drafts can now be submitted through the non-overwriting flow described below, after repository admission and explicit checklist confirmation. Repository S3/SMB credentials use a private local file. For standard cloud S3 in the beginner flow, `wizard s3-quick-input` creates a catalog-bound file for region, AK, SK and optional STS token; only an explicit `wizard s3-quick-create` submits it. Use the separate reviewed workflow for other repository types, custom S3 or native Windows. Never ask for credentials in chat or put them in draft fields.
 
 ### Create a backup configuration from existing resources
 
@@ -113,6 +125,11 @@ Dedicated rule creation follows the account's normal rule management permissions
 
 
 ### Extended confirmed operations (0.8.0)
+
+In the beginner device choice, `2 Linux` prepares a new Linux source directly;
+`2` without a known OS asks only for the OS. The existing-source lookup is an
+explicit branch (`wizard host-route --beginner-remote existing`), not a prerequisite
+for onboarding. A new-source route is not permission to start installation.
 
 Source Agent onboarding routes by target instead of asking users to choose an installation method. The read-only `wizard host-route` detects the native CLI OS: an explicit current-machine target defaults to local installation; remote Linux defaults to SSH using existing keys; remote macOS/Windows default to manual commands. A different target OS implies remote, while a matching OS without a location needs one target clarification. Explicit manual requests are honored on any OS. It never loads connection credentials, probes SSH, creates a draft or installs software. Existing explicitly requested advanced SSH installation remains supported for other OSes; these defaults are UX policy, not a removal of platform support.
 

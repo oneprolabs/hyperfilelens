@@ -233,6 +233,7 @@ def prepare_s3_creation(create):
                         )
                     ),
                     secret_access_key=str(secrets.get("secret_access_key") or ""),
+                    session_token=str(secrets.get("session_token") or ""),
                     s3_url_style=normalize_s3_url_style(
                         config.get("s3_url_style"), platform=candidate.s3_platform
                     ),

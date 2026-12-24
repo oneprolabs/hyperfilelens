@@ -300,6 +300,26 @@ class PolicyExecutionTests(TestCase):
                             config=self.config, policy=self.policy, now=now)
                     self.assertEqual([snapshot.id for snapshot in candidates], [old.id])
 
+    def test_beginner_retention_uses_disjoint_age_bands_and_calendar_month_cutoff(self):
+        now = datetime(2026, 12, 23, 12, tzinfo=UTC)
+        self.policy.schedule = {"timezone": "UTC"}
+        self.policy.retention = {"enabled": True, "age_bands": True, "recent_points": 10,
+                                 "hourly_enabled": True, "hourly_hours": 48,
+                                 "daily_enabled": True, "daily_days": 30,
+                                 "monthly_enabled": True, "monthly_months": 12}
+        for n in range(10):
+            self._snapshot(f"recent-{n}", now - timedelta(minutes=n))
+        self._snapshot("hourly-at-boundary", now - timedelta(days=2))
+        old_daily = self._snapshot("older-daily", now - timedelta(days=2, hours=2))
+        self._snapshot("latest-daily", now - timedelta(days=2, hours=1))
+        self._snapshot("daily-at-boundary", now - timedelta(days=30))
+        old_monthly = self._snapshot("older-monthly", now - timedelta(days=32))
+        self._snapshot("latest-monthly", now - timedelta(days=30, hours=1))
+        self._snapshot("calendar-year-cutoff", now.replace(year=2025))
+        too_old = self._snapshot("before-calendar-cutoff", now.replace(year=2025) - timedelta(minutes=1))
+        dropped = retention_delete_candidates_for_config(config=self.config, policy=self.policy, now=now)
+        self.assertEqual({row.pk for row in dropped}, {old_daily.pk, old_monthly.pk, too_old.pk})
+
     def test_retention_dst_window_is_elapsed_time_and_repeated_hour_is_one_bucket(self):
         from zoneinfo import ZoneInfo
 

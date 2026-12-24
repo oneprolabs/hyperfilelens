@@ -48,8 +48,8 @@ def verify(port):
         raise ValueError("The HFL-hosted installer does not match the release source")
     if tuple(map(int, version.split("."))) >= (0, 3, 0):
         if (manifest.get("installer") != "python-v1" or manifest.get("installer_enrollment") != "stdin-v1"
-                or "macos" not in manifest.get("platforms", [])):
-            raise ValueError("HFL is not advertising the universal Python installer and a validated platform")
+                or not {"macos", "windows"}.issubset(manifest.get("platforms", []))):
+            raise ValueError("HFL is not advertising the universal Python installer and required platforms")
         if download(port, "install.py", 131072) != INSTALLER.with_suffix(".py").read_bytes():
             raise ValueError("The HFL-hosted Python installer does not match the release source")
     contents = download(port, "artifacts/" + name, 1024 * 1024)
