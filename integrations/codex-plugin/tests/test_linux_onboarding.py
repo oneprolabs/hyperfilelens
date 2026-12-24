@@ -264,7 +264,8 @@ class LinuxOnboardingTests(unittest.TestCase):
 
     def test_legacy_ssh_input_is_kept_and_read_in_place(self):
         path = Path(self.prepare()["ssh"]["path"])
-        legacy = path.rename(path.with_suffix(".json"))
+        legacy = path.with_suffix(".json")
+        path.rename(legacy)
         raw = json.dumps(dict(host="linux.example.test", username="tester", port=22,
                               authentication="existing_key", password="", private_key_path=""))
         legacy.write_text(raw)
