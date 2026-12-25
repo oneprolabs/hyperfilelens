@@ -5509,7 +5509,9 @@ async function showBackupQuotaUsageUnavailable(meta?: Record<string, unknown>, t
     scope, blocking_repository_ids: ids, blocking_repositories_truncated: meta?.blocking_repositories_truncated === true,
   } }, repositories, t, canAccessPersonalBilling())
   details.traceId = traceId
-  const repositoryList = scope === 'instance' || scope === 'organization_user' ? undefined : list
+  const repositoryList = scope === 'instance' || scope === 'organization_user' || scope === 'personal_subscription'
+    ? undefined
+    : list
   if (repositoryList) details.quotaUsageRepositoryOrg = org
   const focused = details.entities?.length === 1
     ? quotaUsageRepositoryLocation(hasTenantPermission, org, { id: Number(details.entities[0].id), repo_type: details.entities[0].repositoryTab || '' })

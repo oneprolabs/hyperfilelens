@@ -13,12 +13,31 @@ from apps.protection.services.backup_orchestrator import _finalize_backup_task, 
 from apps.protection.services.backup_task import (
     _directory_error,
     classify_kopia_execution_failure,
+    node_quota_error_meta,
 )
 from apps.task.error_contract import task_error_contract
 from apps.task.models import Task, TaskStep
 
 
 class UserStorageLimitFailureTests(SimpleTestCase):
+    def test_personal_usage_unavailable_keeps_subscription_scope_and_owner(self):
+        self.assertEqual(
+            node_quota_error_meta({
+                "error_code": "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE",
+                "error_meta": {
+                    "scope": "personal_subscription",
+                    "quota_type": "max_storage_bytes",
+                    "user_id": 11,
+                    "secret": "not-public",
+                },
+            }),
+            {"error_meta": {
+                "scope": "personal_subscription",
+                "quota_type": "max_storage_bytes",
+                "user_id": 11,
+            }},
+        )
+
     def test_quota_denial_takes_precedence_over_stale_process_diagnostics(self):
         result = {
             "error_code": "USER_BACKUP_STORAGE_LIMIT_REACHED",

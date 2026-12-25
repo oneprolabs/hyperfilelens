@@ -32,6 +32,16 @@ describe('backup quota usage diagnostics', () => {
     expect(details.resolutions).toEqual([t('repositoriesPage.quotaUsageContactAdmin')])
   })
 
+  it('identifies personal subscription usage that cannot be verified', () => {
+    const details = backupQuotaUsageDetails({
+      ...failed, error_meta: { scope: 'personal_subscription', quota_type: 'max_storage_bytes', user_id: 11 },
+    }, visible, t, true)
+    expect(details.summary).toBe(t('repositoriesPage.quotaUsageOrganizationUser'))
+    expect(details.entities).toEqual([])
+    expect(details.reasons).toEqual([])
+    expect(details.resolutions).toEqual([t('platformSupport.storageEscalation')])
+  })
+
   it('identifies only server-reported blockers visible through the repository API', () => {
     const details = backupQuotaUsageDetails(failed, visible, t)
     expect(details.summary).toBe(t('repositoriesPage.quotaUsageOrganization'))
