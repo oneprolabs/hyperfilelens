@@ -89,6 +89,116 @@ const t = ((key: string, params?: Record<string, unknown>) => {
 }) as ComposerTranslation
 
 describe('backup target validation failure details', () => {
+  it.each([
+    ['en', en],
+    ['zh-hans', zh],
+    ['es', es],
+  ] as const)('localizes an unverified Agent capability in %s without generic network guidance', (locale, catalog) => {
+    const translator = createI18n({ legacy: false, locale, messages: { en, 'zh-hans': zh, es } }).global.t
+    const expected = catalog.protection.backupsPage.targetValidationManagedAgentCapabilitiesUnverified
+    const code = 'MANAGED_STORAGE_AGENT_CAPABILITIES_UNVERIFIED'
+    const input = {
+      result: { key: 'source-row', status: 'failed', code, message: 'Backend fallback' },
+      sourceName: 'Source Host',
+      t: translator,
+    } satisfies Parameters<typeof backupTargetValidationFailureSummary>[0]
+
+    const details = backupTargetValidationFailureDetails(input)
+    expect(backupTargetValidationFailureSummary(input)).toBe(expected)
+    expect(details).toMatchObject({
+      summary: expected,
+      errorCode: code,
+      issue: catalog.protection.backupsPage.targetValidationManagedAgentCapabilitiesUnverifiedIssue,
+    })
+    expect(details.resolutions).toEqual([
+      catalog.protection.backupsPage.targetValidationManagedAgentCapabilitiesUnverifiedRetry,
+      catalog.protection.backupsPage.targetValidationManagedAgentCapabilitiesUnverifiedKeep,
+    ])
+    const retryCopy = [
+      backupTargetValidationFailureSummary(input),
+      details.issue,
+      details.resolutions?.[0],
+    ].join(' ')
+    expect(retryCopy.toLowerCase()).not.toContain('upgrade')
+    expect(retryCopy.toLowerCase()).not.toContain('connection validation')
+    expect(retryCopy).not.toContain(catalog.protection.backupsPage.btnNext)
+  })
+
+  it.each([
+    ['en', en],
+    ['zh-hans', zh],
+    ['es', es],
+  ] as const)('localizes a confirmed Agent upgrade requirement in %s without generic connection guidance', (locale, catalog) => {
+    const translator = createI18n({ legacy: false, locale, messages: { en, 'zh-hans': zh, es } }).global.t
+    const expected = catalog.protection.backupsPage.targetValidationManagedAgentUpgradeRequired
+    const code = 'AGENT_UPGRADE_REQUIRED'
+    const input = {
+      result: {
+        key: 'source-row',
+        status: 'failed',
+        code,
+        message: 'The execution Agent must be upgraded to use Managed Storage.',
+        error_details: {
+          version: 1,
+          task_uuid: 'upgrade-task',
+          severity: 'error',
+          outcome: 'failed',
+          error_code: code,
+          summary: 'Connection validation failed.',
+          reasons: [{ code, detail: 'generic contract summary' }],
+          suggestions: [{ code: 'check_network', detail: 'Verify repository connectivity and credentials.' }],
+        },
+      },
+      sourceName: 'Source Host',
+      t: translator,
+    } satisfies Parameters<typeof backupTargetValidationFailureSummary>[0]
+
+    const details = backupTargetValidationFailureDetails(input)
+    expect(backupTargetValidationFailureSummary(input)).toBe(expected)
+    expect(details).toMatchObject({
+      summary: expected,
+      errorCode: code,
+      issue: catalog.protection.backupsPage.targetValidationManagedAgentUpgradeRequiredIssue,
+    })
+    expect(details.resolutions).toEqual([
+      catalog.protection.backupsPage.targetValidationManagedAgentUpgradeRequiredAction,
+      catalog.protection.backupsPage.targetValidationManagedAgentUpgradeRequiredRetry,
+    ])
+    const visible = [
+      backupTargetValidationFailureSummary(input),
+      details.issue,
+      ...(details.resolutions || []),
+    ].join(' ')
+    expect(visible).toContain(catalog.protection.backupsPage.targetValidationManagedAgentUpgradeRequiredAction)
+    expect(visible).not.toContain(catalog.protection.backupsPage.targetValidationFailedSummary)
+    expect(visible).not.toContain(catalog.protection.backupsPage.btnNext)
+    expect(visible).not.toContain('Verify repository connectivity and credentials.')
+    expect(visible).not.toContain(catalog.protection.backupsPage.targetValidationUnknownCheckAgent)
+  })
+
+  it.each([
+    ['en', en],
+    ['zh-hans', zh],
+    ['es', es],
+  ] as const)('uses restore-target upgrade guidance in %s', (locale, catalog) => {
+    const translator = createI18n({ legacy: false, locale, messages: { en, 'zh-hans': zh, es } }).global.t
+    const input = {
+      result: {
+        key: 'restore-row',
+        status: 'failed' as const,
+        code: 'AGENT_UPGRADE_REQUIRED',
+        message: 'The execution Agent must be upgraded to use Managed Storage.',
+      },
+      sourceName: 'Restore Host',
+      t: translator,
+      validationKind: 'restore' as const,
+    }
+    expect(backupTargetValidationFailureSummary(input))
+      .toBe(catalog.protection.backupsPage.targetValidationManagedAgentUpgradeRequiredRestore)
+    expect(backupTargetValidationFailureDetails(input).issue)
+      .toBe(catalog.protection.backupsPage.targetValidationManagedAgentUpgradeRequiredRestoreIssue)
+  })
+
   it('uses repository authorization guidance from the server for an existing Agent denial', () => {
     const details = backupTargetValidationFailureDetails({
       result: {

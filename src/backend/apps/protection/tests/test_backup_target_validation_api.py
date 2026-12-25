@@ -24,6 +24,7 @@ from apps.protection.services.backup_target_validation import (
     TargetValidationResult,
     validate_backup_targets,
 )
+from apps.protection.services.source_execution import ExecutionTarget
 from apps.source.constants import ResourceType
 from apps.restore.services.interface import (
     pending_restore_repository_stop_payload,
@@ -38,6 +39,10 @@ from apps.storage.services.internal.repository_location import (
     mark_repository_location_owned,
     mark_repository_location_ownership_verified,
     reserve_direct_nas_location,
+)
+from apps.storage.services.internal.repository_provider import (
+    MANAGED_CREDENTIAL_MODE,
+    MANAGED_REPOSITORY_AGENT_CAPABILITY,
 )
 
 
@@ -474,6 +479,300 @@ class BackupTargetValidationApiTests(TransactionTestCase):
         )
         self.assertTrue(call["payload"]["health_only"])
         self.assertNotIn("backup_config_dir_id", call["payload"])
+
+    @mock.patch("apps.node.services.internal.redis_store.is_agent_session_current")
+    @mock.patch("apps.storage.services.internal.repository_provider.get_repository_provider")
+    @mock.patch("apps.protection.services.backup_target_validation._execute_agent_task")
+    def test_managed_s3_only_requires_upgrade_after_verifying_capabilities(
+        self, execute, get_provider, is_current_session
+    ):
+        self.s3_repository.config["credential_mode"] = MANAGED_CREDENTIAL_MODE
+        self.s3_repository.save(update_fields=["config"])
+        provider = get_provider.return_value
+        provider.manages.return_value = True
+        provider.runtime_payload.side_effect = lambda _repository, payload: payload
+        execute.return_value = _AgentOutcome(ok=True, status="success", message="", result={})
+        snapshot = {
+            "inventory_session_id": "reported-session",
+            "inventory_capabilities_session_id": "reported-session",
+            "inventory": {"capabilities": []},
+        }
+        unverified = "MANAGED_STORAGE_AGENT_CAPABILITIES_UNVERIFIED"
+        rejection_cases = (
+            ({}, True, unverified, "capability_snapshot_missing_or_invalid", False),
+            (
+                {**snapshot, "inventory": {"capabilities": [None]}},
+                True, unverified, "capability_snapshot_missing_or_invalid", False,
+            ),
+            (
+                {**snapshot, "inventory_session_id": "new-session"},
+                True, unverified, "capability_snapshot_session_mismatch", False,
+            ),
+            (snapshot, False, unverified, "agent_route_missing_or_changed", True),
+            (snapshot, None, unverified, "agent_route_unverified", True),
+            (snapshot, True, "AGENT_UPGRADE_REQUIRED", "capability_unsupported", True),
+        )
+
+        for metadata, route_matches, code, reason, checks_route in rejection_cases:
+            with self.subTest(reason=reason):
+                Node.objects.filter(pk=self.agent.pk).update(metadata=metadata)
+                is_current_session.reset_mock()
+                is_current_session.return_value = route_matches
+                with self.assertLogs("apps.protection.services.backup_target_validation", "INFO") as logs:
+                    response = self.client.post(
+                        "/api/v1/protection/backup-target-validations/",
+                        {"sources": [self._source()]},
+                        format="json",
+                        **self._headers(),
+                    )
+                self.assertEqual(response.status_code, status.HTTP_200_OK)
+                row = response.data["results"][0]
+                self.assertEqual(row["status"], "failed")
+                self.assertEqual(row["code"], code)
+                if code == unverified:
+                    self.assertNotIn("upgrade", row["message"].lower())
+                    self.assertIn("Please try again later.", row["message"])
+                    self.assertNotIn("Next", row["message"])
+                self.assertEqual(is_current_session.call_count, int(checks_route))
+                self.assertTrue(any(f"code={code} reason={reason}" in line for line in logs.output))
+                execute.assert_not_called()
+
+        # Positive evidence is accepted only after the current session is verified.
+        Node.objects.filter(pk=self.agent.pk).update(metadata={
+            **snapshot,
+            "inventory": {"capabilities": [MANAGED_REPOSITORY_AGENT_CAPABILITY]},
+        })
+        is_current_session.reset_mock()
+        is_current_session.return_value = True
+        response = self.client.post(
+            "/api/v1/protection/backup-target-validations/",
+            {"sources": [self._source()]},
+            format="json",
+            **self._headers(),
+        )
+        self.assertEqual(response.data["results"][0]["status"], "success")
+        is_current_session.assert_called_once()
+        execute.assert_called_once()
+
+        execute.reset_mock()
+        Node.objects.filter(pk=self.agent.pk).update(metadata={
+            "inventory_session_id": "old-session",
+            "inventory_capabilities_session_id": "old-session",
+            "inventory": {"capabilities": [MANAGED_REPOSITORY_AGENT_CAPABILITY]},
+        })
+        is_current_session.return_value = False
+        with self.assertLogs("apps.protection.services.backup_target_validation", "INFO") as logs:
+            response = self.client.post(
+                "/api/v1/protection/backup-target-validations/",
+                {"sources": [self._source()]},
+                format="json",
+                **self._headers(),
+            )
+        row = response.data["results"][0]
+        self.assertEqual(row["code"], unverified)
+        self.assertNotIn("upgrade", row["message"].lower())
+        self.assertTrue(any("reason=agent_route_missing_or_changed" in line for line in logs.output))
+        execute.assert_not_called()
+
+        Node.objects.filter(pk=self.agent.pk).update(metadata={
+            "inventory_session_id": "reported-session",
+            "inventory_capabilities_session_id": "old-session",
+            "inventory": {"capabilities": [MANAGED_REPOSITORY_AGENT_CAPABILITY]},
+        })
+        response = self.client.post(
+            "/api/v1/protection/backup-target-validations/",
+            {"sources": [self._source()]},
+            format="json",
+            **self._headers(),
+        )
+        self.assertEqual(response.data["results"][0]["code"], unverified)
+        execute.assert_not_called()
+
+        Node.objects.filter(pk=self.agent.pk).update(metadata={
+            "inventory_session_id": "legacy-session",
+            "inventory_capabilities_session_id": "legacy-session",
+            "capabilities": [],
+        })
+        is_current_session.return_value = True
+        response = self.client.post(
+            "/api/v1/protection/backup-target-validations/",
+            {"sources": [self._source()]},
+            format="json",
+            **self._headers(),
+        )
+        self.assertEqual(response.data["results"][0]["code"], "AGENT_UPGRADE_REQUIRED")
+        execute.assert_not_called()
+
+        Node.objects.filter(pk=self.agent.pk).update(metadata={
+            "inventory_session_id": "legacy-session",
+            "inventory_capabilities_session_id": "legacy-session",
+            "capabilities": [MANAGED_REPOSITORY_AGENT_CAPABILITY],
+        })
+        response = self.client.post(
+            "/api/v1/protection/backup-target-validations/",
+            {"sources": [self._source()]},
+            format="json",
+            **self._headers(),
+        )
+        self.assertEqual(response.data["results"][0]["status"], "success")
+        execute.assert_called_once()
+
+    @mock.patch("apps.node.services.internal.redis_store.is_agent_session_current")
+    @mock.patch("apps.storage.services.internal.repository_provider.get_repository_provider")
+    @mock.patch("apps.protection.services.backup_target_validation._execute_agent_task")
+    def test_managed_s3_nas_source_uses_proxy_capability_readiness(
+        self, execute, get_provider, is_current_session
+    ):
+        proxy = Node.objects.create(
+            organization=self.org,
+            name="nas-managed-proxy",
+            role=Node.Role.PROXY,
+            status=Node.Status.ACTIVE,
+            availability=Node.Availability.ONLINE,
+            ip_address="10.0.0.42",
+        )
+        source = SourceResource.objects.create(
+            organization=self.org,
+            name="nas-managed-source",
+            resource_type=ResourceType.NAS,
+            bound_node=proxy,
+            availability="online",
+            config={
+                "protocol": "nfs",
+                "server": "10.0.0.50",
+                "export_path": "/source",
+            },
+        )
+        self.s3_repository.config["credential_mode"] = MANAGED_CREDENTIAL_MODE
+        self.s3_repository.save(update_fields=["config"])
+        provider = get_provider.return_value
+        provider.manages.return_value = True
+        provider.runtime_payload.side_effect = lambda _repository, payload: payload
+        execute.return_value = _AgentOutcome(ok=True, status="success", message="", result={})
+        nas_source = {
+            "key": "nas-row",
+            "source_type": "nas",
+            "source_ref_id": source.id,
+            "repository_id": self.s3_repository.id,
+            "repository_endpoint_type": "external",
+        }
+
+        response = self.client.post(
+            "/api/v1/protection/backup-target-validations/",
+            {"sources": [nas_source]},
+            format="json",
+            **self._headers(),
+        )
+        row = response.data["results"][0]
+        self.assertEqual(row["code"], "MANAGED_STORAGE_AGENT_CAPABILITIES_UNVERIFIED")
+        self.assertNotIn("upgrade", row["message"].lower())
+        self.assertIn("Please try again later.", row["message"])
+        self.assertNotIn("Next", row["message"])
+        execute.assert_not_called()
+
+        Node.objects.filter(pk=proxy.pk).update(metadata={
+            "inventory_session_id": "proxy-session",
+            "inventory_capabilities_session_id": "proxy-session",
+            "inventory": {"capabilities": []},
+        })
+        is_current_session.return_value = True
+        response = self.client.post(
+            "/api/v1/protection/backup-target-validations/",
+            {"sources": [nas_source]},
+            format="json",
+            **self._headers(),
+        )
+        self.assertEqual(response.data["results"][0]["code"], "AGENT_UPGRADE_REQUIRED")
+        execute.assert_not_called()
+
+        Node.objects.filter(pk=proxy.pk).update(metadata={
+            "inventory_session_id": "proxy-session",
+            "inventory_capabilities_session_id": "old-session",
+            "inventory": {"capabilities": [MANAGED_REPOSITORY_AGENT_CAPABILITY]},
+        })
+        response = self.client.post(
+            "/api/v1/protection/backup-target-validations/",
+            {"sources": [nas_source]},
+            format="json",
+            **self._headers(),
+        )
+        self.assertEqual(
+            response.data["results"][0]["code"],
+            "MANAGED_STORAGE_AGENT_CAPABILITIES_UNVERIFIED",
+        )
+        execute.assert_not_called()
+
+        Node.objects.filter(pk=proxy.pk).update(metadata={
+            "inventory_session_id": "proxy-session",
+            "inventory_capabilities_session_id": "proxy-session",
+            "inventory": {"capabilities": [MANAGED_REPOSITORY_AGENT_CAPABILITY]},
+        })
+        is_current_session.return_value = None
+        response = self.client.post(
+            "/api/v1/protection/backup-target-validations/",
+            {"sources": [nas_source]},
+            format="json",
+            **self._headers(),
+        )
+        self.assertEqual(
+            response.data["results"][0]["code"],
+            "MANAGED_STORAGE_AGENT_CAPABILITIES_UNVERIFIED",
+        )
+        execute.assert_not_called()
+
+        is_current_session.return_value = True
+        response = self.client.post(
+            "/api/v1/protection/backup-target-validations/",
+            {"sources": [nas_source]},
+            format="json",
+            **self._headers(),
+        )
+        self.assertEqual(response.data["results"][0]["status"], "success")
+        execute.assert_called_once()
+        self.assertEqual(execute.call_args.kwargs["node_id"], proxy.id)
+
+    @mock.patch(
+        "apps.protection.services.backup_target_validation.resolve_source_execution_target"
+    )
+    @mock.patch("apps.node.services.internal.redis_store.is_agent_session_current")
+    @mock.patch("apps.storage.services.internal.repository_provider.get_repository_provider")
+    @mock.patch("apps.protection.services.backup_target_validation._execute_agent_task")
+    def test_managed_s3_refreshes_stale_node_metadata_before_capability_check(
+        self, execute, get_provider, is_current_session, resolve_target
+    ):
+        self.s3_repository.config["credential_mode"] = MANAGED_CREDENTIAL_MODE
+        self.s3_repository.save(update_fields=["config"])
+        provider = get_provider.return_value
+        provider.manages.return_value = True
+        provider.runtime_payload.side_effect = lambda _repository, payload: payload
+        execute.return_value = _AgentOutcome(ok=True, status="success", message="", result={})
+        is_current_session.return_value = True
+        Node.objects.filter(pk=self.agent.pk).update(metadata={
+            "inventory_session_id": "reported-session",
+            "inventory_capabilities_session_id": "reported-session",
+            "inventory": {"capabilities": []},
+        })
+        stale_node = Node.objects.get(pk=self.agent.pk)
+        Node.objects.filter(pk=self.agent.pk).update(metadata={
+            "inventory_session_id": "reported-session",
+            "inventory_capabilities_session_id": "reported-session",
+            "inventory": {"capabilities": [MANAGED_REPOSITORY_AGENT_CAPABILITY]},
+        })
+        resolve_target.return_value = ExecutionTarget(
+            node=stale_node,
+            source_type="agent",
+            source_ref_id=self.agent.id,
+        )
+
+        response = self.client.post(
+            "/api/v1/protection/backup-target-validations/",
+            {"sources": [self._source()]},
+            format="json",
+            **self._headers(),
+        )
+
+        self.assertEqual(response.data["results"][0]["status"], "success")
+        execute.assert_called_once()
 
     @mock.patch("apps.protection.services.backup_target_validation._execute_agent_task")
     def test_s3_clock_skew_reports_actionable_error_before_generic_status(

@@ -9985,6 +9985,7 @@ function restoreTargetValidationFailureSummary(hostId: string) {
     result,
     sourceName: recoveryTargetNodeLabel(recoveryTargetNodeModelForSource(hostId), hostId),
     t,
+    validationKind: 'restore',
   })
 }
 
