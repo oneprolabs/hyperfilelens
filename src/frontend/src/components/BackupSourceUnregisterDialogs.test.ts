@@ -156,6 +156,19 @@ const unreachableAgentPreflight: BackupSourceDeletePreflight = {
 }
 const unreachableAgentLabel = 'The Agent "Source Host" is temporarily unreachable. Please try deregistering again later.'
 const runningTasksBlocker = { code: 'running_tasks', detail: 'Running tasks', source_name: 'Another source' }
+const transientPolicyPreflight: BackupSourceDeletePreflight = {
+  risks: [],
+  blocking: [{
+    code: 'node_workload_active',
+    detail: 'Source Host is synchronizing backup configuration.',
+    source_id: 'agent:25',
+    source_name: 'Source Host',
+    reference_task_type: 'repository.policy.apply',
+    transient: true,
+  }],
+  strict_may_fail: true,
+  delete_disabled: true,
+}
 
 const riskyPreflight: BackupSourceDeletePreflight = {
   risks: [{
@@ -448,6 +461,78 @@ describe.each([
     expect(wrapper.text()).toContain(otherBlockerLabel)
     expect(wrapper.get('[data-test="confirm-delete"]').attributes('disabled')).toBeDefined()
     expect(bulkDeleteBackupSources).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('rechecks a transient host operation without showing an internal task name', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    preflightDeleteBackupSources
+      .mockResolvedValueOnce(transientPolicyPreflight)
+      .mockResolvedValueOnce(successfulPreflight)
+    const wrapper = mountDialog(component, ['agent:25'], true)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain(en.protection.backupsPage.deleteBackgroundCheckPending)
+    expect(wrapper.text()).not.toContain('Deregistration Is Blocked')
+    expect(wrapper.text()).not.toContain('repository.policy.apply')
+    const input = wrapper.get<HTMLInputElement>('input[placeholder="DEREGISTER"]')
+    const submit = wrapper.get('[data-test="confirm-delete"]')
+    await input.setValue('DEREGISTER')
+    expect(submit.attributes('disabled')).toBeDefined()
+
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(preflightDeleteBackupSources).toHaveBeenNthCalledWith(2, ['agent:25'], false, { signal: expect.any(AbortSignal) })
+    expect(wrapper.text()).not.toContain(en.protection.backupsPage.deleteBackgroundCheckPending)
+    expect(input.element.value).toBe('DEREGISTER')
+    expect(submit.attributes('disabled')).toBeUndefined()
+    expect(bulkDeleteBackupSources).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('times out a transient host operation and keeps a readable retry reason', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    preflightDeleteBackupSources.mockResolvedValue(transientPolicyPreflight)
+    const wrapper = mountDialog(component, ['agent:25'], true)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(preflightDeleteBackupSources.mock.calls.length).toBeGreaterThan(1)
+    expect(wrapper.text()).toContain(en.protection.backupsPage.deleteBackgroundCheckTimedOut)
+    expect(wrapper.text()).not.toContain('Deregistration Is Blocked')
+    expect(wrapper.text()).not.toContain('Source Host is synchronizing backup configuration.')
+    expect(wrapper.text()).not.toContain('repository.policy.apply')
+    expect(wrapper.text()).not.toContain(en.protection.backupsPage.deleteBlockingHint)
+    const checkAgain = wrapper.findAll('button').find(button =>
+      button.text() === en.protection.backupsPage.deleteAgentCheckAgain,
+    )
+    expect(checkAgain).toBeDefined()
+    expect(wrapper.get('[data-test="confirm-delete"]').attributes('disabled')).toBeDefined()
+    preflightDeleteBackupSources.mockResolvedValueOnce(successfulPreflight)
+    await checkAgain?.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain(en.protection.backupsPage.deleteBackgroundCheckTimedOut)
+    expect(wrapper.get('[data-test="confirm-delete"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('input[placeholder="DEREGISTER"]').setValue('DEREGISTER')
+    expect(wrapper.get('[data-test="confirm-delete"]').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('does not treat a mixed hard blocker as a transient wait', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    preflightDeleteBackupSources.mockResolvedValue({
+      ...transientPolicyPreflight,
+      blocking: [...transientPolicyPreflight.blocking, runningTasksBlocker],
+    })
+    const wrapper = mountDialog(component, ['agent:25'], true)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(preflightDeleteBackupSources).toHaveBeenCalledOnce()
+    expect(wrapper.text()).toContain('Deregistration Is Blocked')
+    expect(wrapper.text()).toContain('Source Host is synchronizing backup configuration.')
+    expect(wrapper.text()).toContain('Another source has running backup or restore tasks.')
+    expect(wrapper.text()).not.toContain(en.protection.backupsPage.deleteBackgroundCheckPending)
+    expect(wrapper.text()).not.toContain('repository.policy.apply')
     wrapper.unmount()
   })
 

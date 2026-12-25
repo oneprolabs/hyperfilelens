@@ -4,10 +4,22 @@ import { preflightDeleteBackupSources, type BackupSourceDeletePreflight } from '
 
 export const AGENT_CAPABILITIES_NOT_READY = 'agent_capabilities_not_ready'
 export const AGENT_OFFLINE = 'agent_offline'
+export const NODE_WORKLOAD_ACTIVE = 'node_workload_active'
 const RECHECK_INTERVAL_MS = 2_000
 const RECHECK_WINDOW_MS = 10_000
 
 export type UnregisterCapabilityCheck = 'checking' | 'timed-out'
+export type UnregisterBackgroundCheck = 'checking' | 'timed-out'
+
+export function isTransientUnregisterBlocker(reason: { code?: string; transient?: boolean }) {
+  return reason.code === NODE_WORKLOAD_ACTIVE && reason.transient === true
+}
+
+function isTransientOnlyBlockers(result: BackupSourceDeletePreflight) {
+  return result.delete_disabled
+    && result.blocking.length > 0
+    && result.blocking.every(isTransientUnregisterBlocker)
+}
 
 export function useBackupSourceUnregisterPreflight(options: {
   sourceIds: () => string[]
@@ -19,6 +31,7 @@ export function useBackupSourceUnregisterPreflight(options: {
   const offlineRetryPending = ref(false)
   const preflightError = ref(false)
   const capabilityCheck = ref<UnregisterCapabilityCheck | null>(null)
+  const backgroundCheck = ref<UnregisterBackgroundCheck | null>(null)
   let activeCheck: AbortController | undefined
   let recheckTimer: ReturnType<typeof setTimeout> | undefined
   let offlineRetryUsed = false
@@ -35,6 +48,7 @@ export function useBackupSourceUnregisterPreflight(options: {
     preflightLoading.value = false
     preflightError.value = false
     capabilityCheck.value = null
+    backgroundCheck.value = null
     offlineRetryUsed = false
   }
 
@@ -51,7 +65,8 @@ export function useBackupSourceUnregisterPreflight(options: {
     activeCheck = controller
     const force = options.force()
     capabilityCheck.value = !force && capabilityCheck.value ? 'checking' : null
-    let recheckUntil = capabilityCheck.value ? Date.now() + RECHECK_WINDOW_MS : null
+    backgroundCheck.value = backgroundCheck.value ? 'checking' : null
+    let recheckUntil = capabilityCheck.value || backgroundCheck.value ? Date.now() + RECHECK_WINDOW_MS : null
     return check()
 
     async function check(retryingOffline = false) {
@@ -59,7 +74,8 @@ export function useBackupSourceUnregisterPreflight(options: {
       if (retryingOffline) offlineRetryUsed = true
       const remaining = recheckUntil === null ? undefined : recheckUntil - Date.now()
       if (remaining !== undefined && remaining <= 0) {
-        capabilityCheck.value = 'timed-out'
+        if (capabilityCheck.value) capabilityCheck.value = 'timed-out'
+        if (backgroundCheck.value) backgroundCheck.value = 'timed-out'
         return
       }
       preflightError.value = false
@@ -87,19 +103,23 @@ export function useBackupSourceUnregisterPreflight(options: {
         const waitingForAgent = !force && !retryingOffline && result.delete_disabled
           && result.blocking.some(reason => reason.code === AGENT_CAPABILITIES_NOT_READY)
         capabilityCheck.value = waitingForAgent ? 'checking' : null
-        if (waitingForAgent) {
+        const waitingForBackground = !retryingOffline && isTransientOnlyBlockers(result)
+        backgroundCheck.value = waitingForBackground ? 'checking' : null
+        if (waitingForAgent || waitingForBackground) {
           recheckUntil ??= Date.now() + RECHECK_WINDOW_MS
           recheckTimer = setTimeout(() => void check(), Math.min(RECHECK_INTERVAL_MS, recheckUntil - Date.now()))
         }
       } catch (error) {
         if (controller.signal.aborted) return
         if (recheckUntil !== null && error instanceof DOMException && error.name === 'TimeoutError') {
-          capabilityCheck.value = 'timed-out'
+          if (capabilityCheck.value) capabilityCheck.value = 'timed-out'
+          if (backgroundCheck.value) backgroundCheck.value = 'timed-out'
           return
         }
         preflight.value = null
         preflightError.value = true
         capabilityCheck.value = null
+        backgroundCheck.value = null
       } finally {
         if (!controller.signal.aborted && !keepLoading) {
           preflightLoading.value = false
@@ -109,5 +129,5 @@ export function useBackupSourceUnregisterPreflight(options: {
     }
   }
 
-  return { preflight, preflightLoading, offlineRetryPending, preflightError, capabilityCheck, loadPreflight, resetPreflight }
+  return { preflight, preflightLoading, offlineRetryPending, preflightError, capabilityCheck, backgroundCheck, loadPreflight, resetPreflight }
 }

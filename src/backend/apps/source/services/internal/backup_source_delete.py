@@ -17,6 +17,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from apps.audit.constants import AuditAction, AuditResult
 from apps.audit.services.interface import write_audit_log
@@ -86,6 +87,10 @@ from apps.task.signals import task_updated
 
 logger = logging.getLogger(__name__)
 
+_TRANSIENT_UNREGISTER_WAIT_SECONDS = 10
+_TRANSIENT_UNREGISTER_RETRY_SECONDS = 2
+_TRANSIENT_UNREGISTER_WAIT_KEY = "_transient_wait_until"
+
 _ACTIVE_TASK_STATUSES = {
     Task.Status.PENDING,
     Task.Status.WAITING,
@@ -140,6 +145,7 @@ class DeleteReason:
     blocking_task_uuid: str = ""
     snapshot_id: int | None = None
     consumers: tuple[dict[str, str], ...] = ()
+    transient: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"code": self.code, "detail": self.detail}
@@ -163,6 +169,8 @@ class DeleteReason:
             payload["snapshot_id"] = self.snapshot_id
         if self.consumers:
             payload["consumers"] = list(self.consumers)
+        if self.transient:
+            payload["transient"] = True
         return payload
 
 
@@ -840,6 +848,36 @@ def _complete_unregister_task(
         error_code=error_code,
         error_message=error_message,
     )
+    _resume_backup_config_policy_after_unregister(task=task)
+
+
+def _resume_backup_config_policy_after_unregister(*, task: Task | None) -> None:
+    """Resume deferred policy sync once unregister no longer owns the source."""
+    if task is None:
+        return
+    try:
+        from apps.protection.services.repository_policy import (
+            queue_active_backup_config_policy_sync_for_source,
+        )
+
+        resources = TaskResource.objects.filter(
+            task_id=task.id,
+            resource_type=TaskResource.Type.BACKUP_SOURCE,
+        )
+        for resource in resources:
+            source_type = str(resource.resource_subtype or "").strip()
+            if not source_type:
+                continue
+            queue_active_backup_config_policy_sync_for_source(
+                organization_id=int(task.organization_id),
+                source_type=source_type,
+                source_ref_id=int(resource.resource_id),
+            )
+    except Exception:
+        logger.exception(
+            "failed to resume repository policy sync after source unregister task id=%s",
+            getattr(task, "id", None),
+        )
 
 
 def _active_unregister_task_for_source(
@@ -1328,6 +1366,8 @@ def _prepare_delete_batch(
             )
             from apps.node.services.internal.node_workload import (
                 get_node_workload_blockers,
+                is_transient_unregister_node_task,
+                unregister_node_workload_detail,
             )
 
             active_lifecycle = _active_lifecycle_task(org=org, node=ctx.agent_node)
@@ -1373,6 +1413,7 @@ def _prepare_delete_batch(
                 blocker_reasons: list[DeleteReason] = []
                 for blocker in non_product_blockers:
                     product_task = None
+                    node_task = None
                     if blocker.code == "node_task_running":
                         node_task = NodeTask.objects.filter(
                             pk=blocker.task_uuid
@@ -1391,10 +1432,26 @@ def _prepare_delete_batch(
                         )
                     ):
                         continue
+                    transient = False
+                    detail = unregister_node_workload_detail(
+                        kind=str(blocker.task_type or ""),
+                        transient=False,
+                        source_name=ctx.display_name,
+                    )
+                    if blocker.code == "node_task_running" and node_task is not None:
+                        transient = is_transient_unregister_node_task(
+                            kind=str(node_task.kind or ""),
+                            correlation_type=str(node_task.correlation_type or ""),
+                        )
+                        detail = unregister_node_workload_detail(
+                            kind=str(node_task.kind or ""),
+                            transient=transient,
+                            source_name=ctx.display_name,
+                        )
                     blocker_reasons.append(
                         DeleteReason(
                             code="node_workload_active",
-                            detail=blocker.label,
+                            detail=detail,
                             source_id=ctx.selectable_id,
                             source_name=ctx.display_name,
                             reference_type=(
@@ -1413,6 +1470,7 @@ def _prepare_delete_batch(
                                 if product_task is not None
                                 else ""
                             ),
+                            transient=transient,
                         )
                     )
                 if blocker_reasons:
@@ -3573,6 +3631,42 @@ def _ack_initial_unregister_dispatch(
     return task
 
 
+def _reasons_are_transient_unregister_only(reasons: Iterable[DeleteReason]) -> bool:
+    items = list(reasons)
+    return bool(items) and all(
+        reason.code == "node_workload_active" and reason.transient for reason in items
+    )
+
+
+def _parse_transient_wait_deadline(payload: dict[str, Any]):
+    parsed = parse_datetime(str(payload.get(_TRANSIENT_UNREGISTER_WAIT_KEY) or ""))
+    if parsed is None:
+        return None
+    return timezone.make_aware(parsed) if timezone.is_naive(parsed) else parsed
+
+
+@transaction.atomic
+def _defer_transient_unregister_wait(*, task_id: int) -> bool:
+    """Keep a pending unregister waiting while only helper tasks remain.
+
+    Returns True when the wait window is still open. The caller must
+    reschedule the worker after releasing the execution lease. Returns False
+    when the wait window has already expired so the attempt can be rejected.
+    """
+    task = Task.objects.select_for_update().filter(pk=int(task_id)).first()
+    if task is None or task.status != Task.Status.PENDING:
+        return False
+    payload = dict(task.request_payload or {})
+    now = timezone.now()
+    deadline = _parse_transient_wait_deadline(payload)
+    if deadline is None:
+        deadline = now + timedelta(seconds=_TRANSIENT_UNREGISTER_WAIT_SECONDS)
+        payload[_TRANSIENT_UNREGISTER_WAIT_KEY] = deadline.isoformat()
+        task.request_payload = payload
+        task.save(update_fields=["request_payload", "updated_at"])
+    return now < deadline
+
+
 def run_source_unregister_task(
     *,
     organization_id: int,
@@ -3627,6 +3721,14 @@ def run_source_unregister_task(
         )
     except BackupSourceDeleteFailed as exc:
         if initial_dispatch:
+            if _reasons_are_transient_unregister_only(exc.reasons) and _defer_transient_unregister_wait(
+                task_id=task.id,
+            ):
+                return {
+                    "result": "waiting_for_background",
+                    "task_id": int(task.id),
+                    "retry_in_seconds": _TRANSIENT_UNREGISTER_RETRY_SECONDS,
+                }
             task = _ack_initial_unregister_dispatch(
                 task_id=task.id, source_ids=normalized, owner_token=lease_owner_token,
                 rejected=exc.reasons,

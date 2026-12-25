@@ -134,6 +134,74 @@ describe('BackupSourceUnregisterDialogBody', () => {
     wrapper.unmount()
   })
 
+  it('never shows an internal node task kind for an active workload blocker', () => {
+    const wrapper = mountBody({
+      sources: [{ id: 'agent:25', name: 'Source Host' }],
+      preflight: {
+        blocking: [{
+          code: 'node_workload_active',
+          detail: 'repository.policy.apply',
+          source_id: 'agent:25',
+          source_name: 'Source Host',
+          reference_task_type: 'repository.policy.apply',
+          transient: true,
+        }],
+        risks: [],
+        strict_may_fail: true,
+        delete_disabled: true,
+      },
+    })
+    expect(wrapper.text()).toContain('Source Host is synchronizing backup configuration.')
+    expect(wrapper.text()).not.toContain('repository.policy.apply')
+    wrapper.unmount()
+  })
+
+  it('hides transient blockers while the dialog is rechecking them', () => {
+    const wrapper = mountBody({
+      backgroundCheck: 'checking',
+      preflight: {
+        blocking: [{
+          code: 'node_workload_active',
+          detail: 'Source Host is synchronizing backup configuration.',
+          source_id: 'agent:25',
+          source_name: 'Source Host',
+          reference_task_type: 'repository.policy.apply',
+          transient: true,
+        }],
+        risks: [],
+        strict_may_fail: true,
+        delete_disabled: true,
+      },
+    })
+    expect(wrapper.text()).toContain(en.protection.backupsPage.deleteBackgroundCheckPending)
+    expect(wrapper.text()).not.toContain('Deregistration Is Blocked')
+    expect(wrapper.text()).not.toContain('Source Host is synchronizing backup configuration.')
+    wrapper.unmount()
+  })
+
+  it('keeps timed-out transient blockers out of the blocked list', () => {
+    const wrapper = mountBody({
+      backgroundCheck: 'timed-out',
+      preflight: {
+        blocking: [{
+          code: 'node_workload_active',
+          detail: 'Source Host is synchronizing backup configuration.',
+          source_id: 'agent:25',
+          source_name: 'Source Host',
+          reference_task_type: 'repository.policy.apply',
+          transient: true,
+        }],
+        risks: [],
+        strict_may_fail: true,
+        delete_disabled: true,
+      },
+    })
+    expect(wrapper.text()).toContain(en.protection.backupsPage.deleteBackgroundCheckTimedOut)
+    expect(wrapper.text()).not.toContain('Deregistration Is Blocked')
+    expect(wrapper.text()).not.toContain('Source Host is synchronizing backup configuration.')
+    wrapper.unmount()
+  })
+
   it('shows historical detail loading independently of preflight', () => {
     const wrapper = mountBody({ previousFailureLoading: true })
     expect(wrapper.text()).toContain('Loading previous deregistration details')

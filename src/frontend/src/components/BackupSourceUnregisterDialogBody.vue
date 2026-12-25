@@ -9,6 +9,8 @@ import ExactKeywordConfirmInput from './ExactKeywordConfirmInput.vue'
 import {
   AGENT_CAPABILITIES_NOT_READY,
   AGENT_OFFLINE,
+  isTransientUnregisterBlocker,
+  type UnregisterBackgroundCheck,
   type UnregisterCapabilityCheck,
 } from '../composables/useBackupSourceUnregisterPreflight'
 import {
@@ -37,6 +39,7 @@ const props = withDefaults(defineProps<{
   preflightLoading?: boolean
   preflightError?: boolean
   capabilityCheck?: UnregisterCapabilityCheck | null
+  backgroundCheck?: UnregisterBackgroundCheck | null
   loading?: boolean
   previousFailureTitle?: string
   previousFailureSummary?: string
@@ -51,6 +54,7 @@ const props = withDefaults(defineProps<{
   preflightLoading: false,
   preflightError: false,
   capabilityCheck: null,
+  backgroundCheck: null,
   loading: false,
   previousFailureTitle: '',
   previousFailureSummary: '',
@@ -123,11 +127,15 @@ const displayRisks = computed(() => {
   return props.preflight?.risks || []
 })
 
-const blockingReasons = computed(() => (props.preflight?.blocking || []).filter(
-  reason => !props.capabilityCheck || reason.code !== AGENT_CAPABILITIES_NOT_READY,
-))
+const blockingReasons = computed(() => (props.preflight?.blocking || []).filter((reason) => {
+  if (props.capabilityCheck && reason.code === AGENT_CAPABILITIES_NOT_READY) return false
+  if (props.backgroundCheck && isTransientUnregisterBlocker(reason)) return false
+  return true
+}))
 const showBlockingHint = computed(() => force.value || blockingReasons.value.some(
-  reason => reason.code !== AGENT_OFFLINE && reason.code !== AGENT_CAPABILITIES_NOT_READY,
+  reason => reason.code !== AGENT_OFFLINE
+    && reason.code !== AGENT_CAPABILITIES_NOT_READY
+    && !isTransientUnregisterBlocker(reason),
 ))
 
 function reasonLabel(reason: Parameters<typeof unregisterReasonLabel>[0]) {
@@ -329,6 +337,27 @@ function blockingReasonLabel(reason: BackupSourceDeleteReason) {
             : 'protection.backupsPage.deleteAgentCheckTimedOut') }}</span>
           <ElButton
             v-if="capabilityCheck === 'timed-out'"
+            type="primary"
+            link
+            :disabled="loading || preflightLoading"
+            @click="emit('retry-preflight')"
+          >
+            {{ t('protection.backupsPage.deleteAgentCheckAgain') }}
+          </ElButton>
+        </div>
+      </ElAlert>
+      <ElAlert
+        v-if="backgroundCheck"
+        :type="backgroundCheck === 'checking' ? 'info' : 'warning'"
+        :closable="false"
+        show-icon
+      >
+        <div class="hfl-flow-action-dialog__preflight-error-content">
+          <span>{{ t(backgroundCheck === 'checking'
+            ? 'protection.backupsPage.deleteBackgroundCheckPending'
+            : 'protection.backupsPage.deleteBackgroundCheckTimedOut') }}</span>
+          <ElButton
+            v-if="backgroundCheck === 'timed-out'"
             type="primary"
             link
             :disabled="loading || preflightLoading"
