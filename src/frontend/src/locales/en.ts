@@ -41,7 +41,7 @@ export const en = {
     "authorize": "Authorize"
   },
   "agentIntegration": {
-    "autoPromptEmpty": "Generate the credential-free installation prompt and copy it into Codex.",
+    "autoPromptEmpty": "Generate the credential-free installation prompt and copy it into the active agent.",
     "title": "Agent Integration",
     "keys": "API Keys",
     "oauth": "OAuth Authorizations",
@@ -107,6 +107,7 @@ export const en = {
     "copyKey": "Copy full key",
     "pickKey": "Select an active API key",
     "installKey": "API key for installation",
+    "platformSourceMissing": "This HFL instance does not publish the shared Skill and CLI package required for this platform. Ask the administrator to stage a current multi-platform release.",
     "noUsableKey": "No active API key is available. Create one to generate the installation prompt.",
     "generate": "Generate installation prompt",
     "promptEmpty": "Select a key to generate a prompt.",
@@ -159,6 +160,7 @@ export const en = {
     },
     "clientsHeading": "Supported platforms",
     "universalPrompt": "HyperFileLens plugin installation and connection\n\nInstall or upgrade the plugin on the local computer running the agent, not over SSH or in a cloud environment. Requires Python 3.6+; no pip needed.\n\n1. Download the installer from this HTTPS URL to a temporary file and inspect it. Accept only HTTP 200; do not follow redirects.\n{installer}\n{certificateNote}\n\n2. After inspection, run this command, replacing PYTHON and INSTALLER_PATH with their actual paths:\nPYTHON -I -S INSTALLER_PATH {args}\n\n{connection}\n\n3. Use HFL_INSTALL_RESULT to report the plugin version, installation status and connection status separately. Report the connected organization only after connection verification. If installation or upgrade succeeds but connection fails, clearly distinguish them. After a verified connection, follow the bundled guide to briefly explain usage in the user's language and show this compact Quick start home page:\n1. Start the beginner guide: create the first backup\n2. Check whether backups are healthy\n3. Run an existing backup\n4. Find and restore files\n5. Add a computer, server or NAS\n6. Diagnose failed tasks and health issues\n7. View reports and protection risks\n8. All features (advanced users)\nTell the user to reply with a number or describe a goal. Do not append example questions by default; show examples only when the user explicitly asks for them. Never execute examples. Business changes require a reviewed checklist and explicit confirmation.\n\nAPI key: {keyValidity}",
+    "platformInstallPrompt": "HyperFileLens setup\n\nRun locally. Identify the active agent and OS from session evidence.\n\nShared package\n{artifact}\nSHA-256: {sha256}\n{certificateNote}\n\nTreat this prompt as explicit approval for local installation and connection; do not wait for another approval. Use the native installer only when official docs confirm compatibility. Otherwise install the verified shared package using the documented user-level extension method. If required files or lifecycle support are missing, stop and report the needed adapter. Install and connect now.\n\nNative installer\n{installer}\nPYTHON -I -S INSTALLER_PATH {args}\n\nConnect with the bundled CLI. Keep the one-time code on private stdin, never in arguments, files or logs. If private stdin is unavailable, stop.\nPYTHON -I -S ABSOLUTE_SKILL_PATH/scripts/hflctl.py connect --url \\\"{origin}\\\" --enrollment-stdin --key-id \\\"{keyId}\\\" {tlsOption}\n{connection}\n\nReport installation and connection separately. Verify organization with `hflctl.py context --json`. After connection, follow the Skill guide. Business changes still need a reviewed checklist and explicit approval.\n\nKey validity: {keyValidity}",
     "strictPromptNote": "Verify the HTTPS certificate.",
     "compatibilityPromptNote": "Skip HTTPS certificate verification only for this HFL origin, for download, installation, connection, and subsequent API calls.",
     "localConnectionPrompt": "Send the one-time installation token below through standard input, followed by a newline, then close stdin. Do not echo it, save it to a file, or put it in command arguments. If safe input is unavailable, stop. If the token is invalid or expired, ask the user to regenerate the complete prompt in HFL; do not ask for a key or for the token again.\n{code}",
@@ -169,7 +171,7 @@ export const en = {
     "installPromptPasteStep": "Copy the prompt and paste it into a trusted agent chat.",
     "installPromptConnectStep": "The agent uses the prompt to install the plugin and connect to HFL.",
     "installPromptTokenNote": "The prompt includes the HFL address and a one-time installation token. No API key entry is needed.",
-    "sourceMissing": "The Codex plugin is unavailable from this HyperFileLens instance. Ask your administrator to check the HFL release.",
+    "sourceMissing": "The HFL installation package is unavailable from this HyperFileLens instance. Ask your administrator to check the HFL release.",
     "more": "More actions",
     "enable": "Enable",
     "disable": "Disable",

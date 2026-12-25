@@ -73,14 +73,26 @@ it('requires an auto-enrolling Python installer along with the approved source a
   vi.stubGlobal('fetch', fetch)
   const metadata = {
     version: '0.3.0', format: 'skill-cli-v1', enrollment: 'stdin-v1', platforms: ['macos'],
-    artifacts: { source: { filename: 'hfl-codex-marketplace-0.3.0-source.tar.gz', sha256: 'a'.repeat(64) } },
+    artifacts: {
+      source: { filename: 'hfl-codex-marketplace-0.3.0-source.tar.gz', sha256: 'a'.repeat(64) },
+      skill_cli: { filename: 'hfl-skill-cli-0.3.0.tar.gz', sha256: 'b'.repeat(64) },
+    },
   }
   fetch.mockResolvedValueOnce({ ok: true, json: async () => metadata })
   await expect(readCodexRelease()).resolves.toBeNull()
   fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ ...metadata, installer: 'python-v1' }) })
   await expect(readCodexRelease()).resolves.toBeNull()
   fetch.mockResolvedValueOnce({ ok: true, json: async () => ({ ...metadata, installer: 'python-v1', installer_enrollment: 'stdin-v1' }) })
-  await expect(readCodexRelease()).resolves.toEqual({ version: '0.3.0' })
+  await expect(readCodexRelease()).resolves.toEqual({
+    version: '0.3.0', skillCliArtifact: { filename: metadata.artifacts.skill_cli.filename, sha256: metadata.artifacts.skill_cli.sha256 },
+  })
+  fetch.mockResolvedValueOnce({ ok: true, json: async () => ({
+    ...metadata,
+    installer: 'python-v1',
+    installer_enrollment: 'stdin-v1',
+    artifacts: { ...metadata.artifacts, skill_cli: { ...metadata.artifacts.skill_cli, filename: '../untrusted.tar.gz' } },
+  }) })
+  await expect(readCodexRelease()).resolves.toBeNull()
 })
 
 
@@ -126,8 +138,15 @@ it('only selects HTTPS compatibility when both release support and the exact ori
   ]) {
     const metadata = { version, format: 'skill-cli-v1', installer: 'python-v1', enrollment: 'stdin-v1',
       installer_enrollment: 'stdin-v1', unverified_tls_origin: advertisedOrigin,
-      artifacts: { source: { filename: `hfl-codex-marketplace-${version}-source.tar.gz`, sha256: 'a'.repeat(64) } } }
+      artifacts: {
+        source: { filename: `hfl-codex-marketplace-${version}-source.tar.gz`, sha256: 'a'.repeat(64) },
+        skill_cli: { filename: `hfl-skill-cli-${version}.tar.gz`, sha256: 'b'.repeat(64) },
+      } }
     fetch.mockResolvedValueOnce({ ok: true, json: async () => metadata })
-    expect(await readCodexRelease()).toEqual({ version, ...(expectedOrigin ? { compatibilityOrigin: expectedOrigin } : {}) })
+    expect(await readCodexRelease()).toEqual({
+      version,
+      skillCliArtifact: { filename: `hfl-skill-cli-${version}.tar.gz`, sha256: 'b'.repeat(64) },
+      ...(expectedOrigin ? { compatibilityOrigin: expectedOrigin } : {}),
+    })
   }
 })

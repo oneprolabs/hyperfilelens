@@ -53,21 +53,24 @@ def _approved_release():
             or not VERSION.fullmatch(version)
             or tuple(map(int, version.split("."))) < (0, 2, 0)
             or not isinstance(items, dict)
-            or set(items) != {"source"}
+            or set(items) not in ({"source"}, {"source", "skill_cli"})
         ):
             raise ValueError
-        entry = items["source"]
-        filename = f"hfl-codex-marketplace-{version}-source.tar.gz"
-        digest = entry["sha256"]
-        if entry["filename"] != filename or not SHA256.fullmatch(digest):
-            raise ValueError
-        _release_file(root, filename)
+        artifacts = {}
+        for name, entry in items.items():
+            filename = (f"hfl-codex-marketplace-{version}-source.tar.gz" if name == "source"
+                        else f"hfl-skill-cli-{version}.tar.gz")
+            digest = entry["sha256"]
+            if entry["filename"] != filename or not SHA256.fullmatch(digest):
+                raise ValueError
+            _release_file(root, filename)
+            artifacts[name] = {"filename": filename, "sha256": digest}
         approved = {
             "version": version,
             "format": FORMAT,
             "enrollment": "stdin-v1",
             "platforms": list(SUPPORTED_PLATFORMS),
-            "artifacts": {"source": {"filename": filename, "sha256": digest}},
+            "artifacts": artifacts,
         }
         if tuple(map(int, version.split("."))) >= (0, 3, 0):
             approved["installer"] = "python-v1"

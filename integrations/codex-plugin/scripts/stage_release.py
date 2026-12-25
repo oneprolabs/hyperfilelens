@@ -16,7 +16,9 @@ SKILL = "skills/hfl-backup-ops"
 LAUNCHER = SKILL + "/scripts/hflctl"
 LOGO = "assets/hyperfilelens-mark-512.png"
 FILES = {"plugin.json", LOGO, SKILL + "/SKILL.md", SKILL + "/USAGE.md", LAUNCHER, LAUNCHER + ".py"}
+SKILL_FILES = {SKILL + "/SKILL.md", SKILL + "/USAGE.md", LAUNCHER, LAUNCHER + ".py"}
 PACKAGE = "source"
+SKILL_PACKAGE = "skill_cli"
 FORMAT = "skill-cli-v1"
 MAX_PAYLOAD = 1024 * 1024
 
@@ -70,10 +72,12 @@ def stage(plugin_archive, output):
             if logo != "./" + LOGO or LOGO not in members:
                 raise ValueError("OpenAI plugin logo is missing from the source package")
         filename = f"hfl-codex-marketplace-{version}-{PACKAGE}.tar.gz"
+        skill_filename = f"hfl-skill-cli-{version}.tar.gz"
         output.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=output) as temp_dir:
             temp = Path(temp_dir)
             artifact = temp / filename
+            skill_artifact = temp / skill_filename
             # Do not let the temp filename, wall clock or source file metadata
             # affect a package that Codex caches by plugin version.
             with (artifact.open("wb") as stream,
@@ -90,24 +94,38 @@ def stage(plugin_archive, output):
                     member.size = file.size
                     member.mode = 0o755 if name == LAUNCHER else 0o644
                     bundle.addfile(member, source.extractfile(file))
+            with (skill_artifact.open("wb") as stream,
+                  gzip.GzipFile(filename="", fileobj=stream, mode="wb", mtime=0) as compressed,
+                  tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as bundle):
+                for name in sorted(SKILL_FILES):
+                    file = members[name]
+                    member = tarfile.TarInfo(name)
+                    member.size = file.size
+                    member.mode = 0o755 if name == LAUNCHER else 0o644
+                    bundle.addfile(member, source.extractfile(file))
             with artifact.open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            with skill_artifact.open("rb") as stream:
+                skill_digest = hashlib.file_digest(stream, "sha256").hexdigest()
             manifest = {
                 "version": version,
                 "format": FORMAT,
                 "enrollment": "stdin-v1",
-                "artifacts": {PACKAGE: {"filename": filename, "sha256": digest}},
+                "artifacts": {
+                    PACKAGE: {"filename": filename, "sha256": digest},
+                    SKILL_PACKAGE: {"filename": skill_filename, "sha256": skill_digest},
+                },
             }
             (temp / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-            destination = output / filename
-            try:
-                # Link atomically; never overwrite an existing version.
-                os.link(artifact, destination)
-            except FileExistsError:
-                if (destination.is_symlink() or not destination.is_file()
-                        or destination.stat().st_size != artifact.stat().st_size
-                        or destination.read_bytes() != artifact.read_bytes()):
-                    raise ValueError("This version is already staged with different bytes; bump the version") from None
+            for staged, destination in ((artifact, output / filename), (skill_artifact, output / skill_filename)):
+                try:
+                    # Link atomically; never overwrite an existing version.
+                    os.link(staged, destination)
+                except FileExistsError:
+                    if (destination.is_symlink() or not destination.is_file()
+                            or destination.stat().st_size != staged.stat().st_size
+                            or destination.read_bytes() != staged.read_bytes()):
+                        raise ValueError("This version is already staged with different bytes; bump the version") from None
             (temp / "manifest.json").replace(output / "manifest.json")
     return output / filename
 

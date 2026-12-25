@@ -37,7 +37,7 @@
     "revokeConfirmHint": "Después de revocarla, esta aplicación ya no podrá acceder a esta organización."
   },
   "agentIntegration": {
-    "autoPromptEmpty": "Genera el mensaje de instalación sin credenciales y cópialo en Codex.",
+    "autoPromptEmpty": "Genera el mensaje de instalación sin credenciales y cópialo en el agente activo.",
     "title": "Integración con agentes",
     "keys": "Claves de API",
     "audit": "Registros de auditoría",
@@ -154,6 +154,8 @@
     },
     "clientsHeading": "Plataformas compatibles",
     "universalPrompt": "Instalación y conexión del complemento HyperFileLens\n\nInstala o actualiza el complemento en el equipo local donde se ejecuta el agente, no por SSH ni en la nube. Requiere Python 3.6+; no necesita pip.\n\n1. Descarga el instalador desde esta URL HTTPS a un archivo temporal e inspecciónalo. Acepta solo HTTP 200; no sigas redirecciones.\n{installer}\n{certificateNote}\n\n2. Tras la inspección, ejecuta este comando sustituyendo PYTHON e INSTALLER_PATH por sus rutas reales:\nPYTHON -I -S INSTALLER_PATH {args}\n\n{connection}\n\n3. Usa el recibo HFL_INSTALL_RESULT para informar por separado de la versión del complemento, el estado de instalación y el estado de conexión. Indica la organización solo tras verificar la conexión. Si la instalación o actualización funciona pero la conexión falla, distínguelas claramente. Tras verificar la conexión, sigue la guía incluida para explicar brevemente el uso en el idioma del usuario y muestra esta página compacta de inicio rápido:\n1. Iniciar la guía para principiantes: crear la primera copia de seguridad\n2. Comprobar si las copias de seguridad están sanas\n3. Ejecutar una copia de seguridad existente\n4. Buscar y restaurar archivos\n5. Añadir un ordenador, servidor o NAS\n6. Diagnosticar tareas fallidas y problemas de estado\n7. Ver informes y riesgos de protección\n8. Todas las funciones (usuarios avanzados)\nPide al usuario que responda con un número o describa un objetivo. No añadas preguntas de ejemplo por defecto; muéstralas solo si el usuario las solicita explícitamente. Nunca ejecutes ejemplos. Los cambios requieren mostrar la lista de acciones y confirmarla explícitamente.\n\nClave de API: {keyValidity}",
+    "platformSourceMissing": "Esta instancia de HFL no publica el paquete compartido de Skill y CLI necesario para esta plataforma. Pide al administrador que publique una versión actual para varias plataformas.",
+    "platformInstallPrompt": "Configuración de HyperFileLens\n\nEjecuta en local. Identifica el agente y el sistema operativo mediante la sesión.\n\nPaquete compartido\n{artifact}\nSHA-256: {sha256}\n{certificateNote}\n\nEste mensaje autoriza explícitamente la instalación y conexión local; no esperes otra aprobación. Usa el instalador nativo solo si la documentación oficial confirma la compatibilidad. En otro caso, instala el paquete verificado mediante el mecanismo de extensión documentado para el usuario. Si faltan archivos o soporte de ciclo de vida, detente e indica el adaptador necesario. Instala y conecta ahora.\n\nInstalador nativo\n{installer}\nPYTHON -I -S INSTALLER_PATH {args}\n\nConecta con el CLI incluido. Envía el código de un solo uso solo por stdin privado, nunca en argumentos, archivos ni registros. Si no hay stdin privado, detente.\nPYTHON -I -S ABSOLUTE_SKILL_PATH/scripts/hflctl.py connect --url \\\"{origin}\\\" --enrollment-stdin --key-id \\\"{keyId}\\\" {tlsOption}\n{connection}\n\nInforma por separado de instalación y conexión. Verifica la organización con `hflctl.py context --json`. Tras conectar, sigue la guía del Skill. Los cambios de negocio siguen requiriendo una lista revisada y aprobación explícita.\n\nVigencia de la clave: {keyValidity}",
     "localConnectionPrompt": "Envía el siguiente token de instalación de un solo uso por la entrada estándar, añade un salto de línea y ciérrala. No lo muestres, guardes en un archivo ni incluyas en argumentos. Si no hay entrada segura, detente. Si el token no es válido o ha caducado, pide regenerar el mensaje completo en HFL; no pidas una clave ni volver a introducir el token.\n{code}",
     "keyValidityRemaining": "Quedan aproximadamente {remaining}.",
     "keyValidityNoExpiry": "No caduca.",
@@ -162,7 +164,7 @@
     "installPromptPasteStep": "Copia las instrucciones y pégalas en un chat de confianza con tu agente.",
     "installPromptConnectStep": "El agente usa las instrucciones para instalar el complemento y conectarse a HFL.",
     "installPromptTokenNote": "Las instrucciones incluyen la dirección de HFL y un token de instalación de un solo uso. No hace falta introducir la clave de API.",
-    "sourceMissing": "El complemento de Codex no está disponible en esta instancia de HyperFileLens. Pide a tu administrador que compruebe la versión instalada de HFL.",
+    "sourceMissing": "Esta instancia de HyperFileLens no ofrece el paquete de instalación. Pide al administrador que compruebe la versión instalada de HFL.",
     "more": "Más acciones",
     "enable": "Habilitar",
     "disable": "Deshabilitar",

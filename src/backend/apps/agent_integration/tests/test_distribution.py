@@ -9,6 +9,7 @@ from django.urls import reverse
 
 class CodexDistributionTests(SimpleTestCase):
     filename = "hfl-codex-marketplace-0.3.0-source.tar.gz"
+    skill_filename = "hfl-skill-cli-0.3.0.tar.gz"
 
     def setUp(self):
         temp = TemporaryDirectory()
@@ -27,6 +28,10 @@ class CodexDistributionTests(SimpleTestCase):
 
     def test_release_only_exposes_approved_public_package_and_installer(self):
         (self.root / self.filename).write_bytes(self.archive)
+        skill_archive = b"shared Skill and CLI fixture"
+        skill_digest = hashlib.sha256(skill_archive).hexdigest()
+        (self.root / self.skill_filename).write_bytes(skill_archive)
+        self.release["artifacts"]["skill_cli"] = {"filename": self.skill_filename, "sha256": skill_digest}
         self.release["not_public"] = "administrative metadata"
         self.write_manifest()
         response = self.client.get(reverse("integration-plugin-release"))
@@ -37,10 +42,14 @@ class CodexDistributionTests(SimpleTestCase):
         self.assertEqual(response.json()["installer"], "python-v1")
         self.assertEqual(response.json()["installer_enrollment"], "stdin-v1")
         self.assertEqual(response.json()["artifacts"]["source"]["sha256"], self.digest)
+        self.assertEqual(response.json()["artifacts"]["skill_cli"]["sha256"], skill_digest)
         artifact = self.client.get(reverse("integration-plugin-artifact", args=[self.filename]))
         self.assertEqual(artifact.status_code, 200)
         self.assertEqual(b"".join(artifact.streaming_content), self.archive)
         self.assertIn("attachment", artifact.headers["Content-Disposition"])
+        skill_artifact = self.client.get(reverse("integration-plugin-artifact", args=[self.skill_filename]))
+        self.assertEqual(skill_artifact.status_code, 200)
+        self.assertEqual(b"".join(skill_artifact.streaming_content), skill_archive)
         setup = self.client.get(reverse("integration-plugin-installer"))
         self.assertEqual(setup.status_code, 200)
         self.assertTrue(b"".join(setup.streaming_content).startswith(b"#!/usr/bin/env bash\n"))
@@ -51,6 +60,13 @@ class CodexDistributionTests(SimpleTestCase):
         (self.root / "other.tar.gz").write_bytes(b"not in release")
         self.assertEqual(self.client.get(reverse("integration-plugin-artifact", args=["other.tar.gz"])).status_code, 404)
         self.assertEqual(self.client.post(reverse("integration-plugin-release")).status_code, 405)
+
+    def test_skill_cli_artifact_name_must_match_the_release_version(self):
+        (self.root / self.filename).write_bytes(self.archive)
+        (self.root / self.skill_filename).write_bytes(self.archive)
+        self.release["artifacts"]["skill_cli"] = {"filename": "../hfl-skill-cli.tar.gz", "sha256": self.digest}
+        self.write_manifest()
+        self.assertEqual(self.client.get(reverse("integration-plugin-release")).status_code, 404)
 
     def test_legacy_mcp_manifest_is_not_advertised(self):
         filename = "hfl-codex-marketplace-0.1.1-darwin-arm64.tar.gz"

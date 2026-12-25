@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from stage_release import FILES, stage
+from stage_release import FILES, SKILL_FILES, stage
 from verify_hosted_release import verify
 
 MODULE = Path(__file__).resolve().parents[1]
@@ -53,6 +53,10 @@ class SourceArchiveTests(unittest.TestCase):
                 logo = plugin["extensions"]["com.openai"]["interface"]["logo"]
                 self.assertEqual(logo, "./assets/hyperfilelens-mark-512.png")
                 self.assertIsNotNone(bundle.extractfile("plugins/hyperfilelens/" + logo.removeprefix("./")))
+            skill_dest = dest.parent / "hfl-skill-cli-{}.tar.gz".format(VERSION)
+            with tarfile.open(skill_dest, "r:gz") as bundle:
+                self.assertEqual({member.name for member in bundle}, SKILL_FILES)
+                self.assertNotIn("plugin.json", bundle.getnames())
             for value in ("Add a backup source", "Add a proxy host", "--return-draft-id", "--proxy-draft-id", "--nas-credentials-file",
                           "Add a backup target repository", "wizard repository-options", "--repository-credentials-file"):
                 self.assertIn(value, guide)
@@ -102,9 +106,14 @@ class SourceArchiveTests(unittest.TestCase):
             release = json.loads((root / "manifest.json").read_bytes())
             release.update(installer="python-v1", installer_enrollment="stdin-v1", platforms=["macos", "windows"])
             manifest = json.dumps(release).encode()
-            with patch("verify_hosted_release.download", side_effect=[manifest, INSTALLER.read_bytes(), INSTALLER.with_suffix(".py").read_bytes(), result.read_bytes()]):
+            skill_name = result.parent / "hfl-skill-cli-{}.tar.gz".format(VERSION)
+            with patch("verify_hosted_release.download", side_effect=[
+                manifest, INSTALLER.read_bytes(), INSTALLER.with_suffix(".py").read_bytes(), result.read_bytes(), skill_name.read_bytes(),
+            ]):
                 verify(11443)
-            with patch("verify_hosted_release.download", side_effect=[manifest, INSTALLER.read_bytes(), INSTALLER.with_suffix(".py").read_bytes(), b"corrupt"]):
+            with patch("verify_hosted_release.download", side_effect=[
+                manifest, INSTALLER.read_bytes(), INSTALLER.with_suffix(".py").read_bytes(), result.read_bytes(), b"corrupt",
+            ]):
                 with self.assertRaisesRegex(ValueError, "checksum"):
                     verify(11443)
 
