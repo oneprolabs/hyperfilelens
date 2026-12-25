@@ -1715,6 +1715,242 @@ class NodeLifecycleTests(TestCase):
         self.assertEqual(task.result["observed_agent_commit"], "a" * 40)
         self.assertIn("verify_started_at", task.result)
 
+    def test_same_session_heartbeat_capabilities_do_not_reset_verify_clock(self):
+        started = timezone.now().isoformat()
+        task = NodeTask.objects.create(
+            organization=self.org,
+            node=self.node,
+            kind="agent.upgrade",
+            status=NodeTask.Status.RUNNING,
+            payload={"target_version": "1.2.0", "target_commit": "a" * 40},
+            result={
+                "mode": "local_detached",
+                "host_upgrade_status": "success",
+                "detached_session_id": "old",
+                "reconnect_session_id": "new",
+                "inventory_session_id": "new",
+                "observed_agent_version": "1.2.0",
+                "observed_agent_commit": "a" * 40,
+                "observed_capabilities": [
+                    "cache_management_v1",
+                    "insight_safe_restore_v1",
+                ],
+                "verify_started_at": started,
+            },
+            watchdog_deadline_at=timezone.now() + timezone.timedelta(hours=1),
+            correlation_type=node_conf.LIFECYCLE_CORRELATION_TYPE,
+            correlation_id=f"upgrade:{self.node.id}",
+        )
+
+        changed = record_upgrade_session_observation(
+            node_id=self.node.id,
+            session_id="new",
+            inventory={"capabilities": ["insight_safe_restore_v1"]},
+        )
+
+        task.refresh_from_db()
+        self.assertFalse(changed)
+        self.assertEqual(task.result["observed_agent_version"], "1.2.0")
+        self.assertEqual(
+            task.result["observed_capabilities"],
+            ["cache_management_v1", "insight_safe_restore_v1"],
+        )
+        self.assertEqual(task.result["verify_started_at"], started)
+
+    def test_same_session_inventory_capability_can_complete_without_clock_reset(self):
+        started = timezone.now().isoformat()
+        task = NodeTask.objects.create(
+            organization=self.org,
+            node=self.node,
+            kind="agent.upgrade",
+            status=NodeTask.Status.RUNNING,
+            payload={"target_version": "1.2.0", "target_commit": "a" * 40},
+            result={
+                "mode": "local_detached",
+                "host_upgrade_status": "success",
+                "detached_session_id": "old",
+                "reconnect_session_id": "new",
+                "inventory_session_id": "new",
+                "observed_agent_version": "1.2.0",
+                "observed_agent_commit": "a" * 40,
+                "observed_capabilities": ["insight_safe_restore_v1"],
+                "verify_started_at": started,
+            },
+            watchdog_deadline_at=timezone.now() + timezone.timedelta(hours=1),
+            correlation_type=node_conf.LIFECYCLE_CORRELATION_TYPE,
+            correlation_id=f"upgrade:{self.node.id}",
+        )
+
+        changed = record_upgrade_session_observation(
+            node_id=self.node.id,
+            session_id="new",
+            inventory={
+                "agent_version": "1.2.0",
+                "agent_commit": "a" * 40,
+                "capabilities": [
+                    "cache_management_v1",
+                    "insight_safe_restore_v1",
+                ],
+            },
+        )
+
+        task.refresh_from_db()
+        self.assertTrue(changed)
+        self.assertEqual(
+            task.result["observed_capabilities"],
+            ["cache_management_v1", "insight_safe_restore_v1"],
+        )
+        self.assertEqual(task.result["verify_started_at"], started)
+
+    def test_same_session_build_change_still_resets_verify_clock(self):
+        task = NodeTask.objects.create(
+            organization=self.org,
+            node=self.node,
+            kind="agent.upgrade",
+            status=NodeTask.Status.RUNNING,
+            payload={"target_version": "1.2.0", "target_commit": "b" * 40},
+            result={
+                "mode": "local_detached",
+                "host_upgrade_status": "success",
+                "detached_session_id": "old",
+                "reconnect_session_id": "new",
+                "inventory_session_id": "new",
+                "observed_agent_version": "1.2.0",
+                "observed_agent_commit": "a" * 40,
+                "observed_capabilities": ["insight_safe_restore_v1"],
+                "verify_started_at": timezone.now().isoformat(),
+            },
+            watchdog_deadline_at=timezone.now() + timezone.timedelta(hours=1),
+            correlation_type=node_conf.LIFECYCLE_CORRELATION_TYPE,
+            correlation_id=f"upgrade:{self.node.id}",
+        )
+
+        record_upgrade_session_observation(
+            node_id=self.node.id,
+            session_id="new",
+            inventory={
+                "agent_version": "1.2.0",
+                "agent_commit": "b" * 40,
+                "capabilities": ["insight_safe_restore_v1"],
+            },
+        )
+
+        task.refresh_from_db()
+        self.assertEqual(task.result["observed_agent_commit"], "b" * 40)
+        self.assertNotIn("verify_started_at", task.result)
+
+    def test_same_session_material_capability_change_resets_verify_clock(self):
+        task = NodeTask.objects.create(
+            organization=self.org,
+            node=self.node,
+            kind="agent.upgrade",
+            status=NodeTask.Status.RUNNING,
+            payload={"target_version": "1.2.0", "target_commit": "a" * 40},
+            result={
+                "mode": "local_detached",
+                "host_upgrade_status": "success",
+                "detached_session_id": "old",
+                "reconnect_session_id": "new",
+                "inventory_session_id": "new",
+                "observed_agent_version": "1.2.0",
+                "observed_agent_commit": "a" * 40,
+                "observed_capabilities": [
+                    "cache_management_v1",
+                    "insight_safe_restore_v1",
+                ],
+                "verify_started_at": timezone.now().isoformat(),
+            },
+            watchdog_deadline_at=timezone.now() + timezone.timedelta(hours=1),
+            correlation_type=node_conf.LIFECYCLE_CORRELATION_TYPE,
+            correlation_id=f"upgrade:{self.node.id}",
+        )
+
+        record_upgrade_session_observation(
+            node_id=self.node.id,
+            session_id="new",
+            inventory={
+                "agent_version": "1.2.0",
+                "agent_commit": "a" * 40,
+                "capabilities": ["cache_management_v1"],
+            },
+        )
+
+        task.refresh_from_db()
+        self.assertEqual(task.result["observed_capabilities"], ["cache_management_v1"])
+        self.assertNotIn("verify_started_at", task.result)
+
+    def test_new_session_does_not_inherit_previous_inventory_capabilities(self):
+        task = NodeTask.objects.create(
+            organization=self.org,
+            node=self.node,
+            kind="agent.upgrade",
+            status=NodeTask.Status.RUNNING,
+            payload={"target_version": "1.2.0", "target_commit": "a" * 40},
+            result={
+                "mode": "local_detached",
+                "host_upgrade_status": "success",
+                "detached_session_id": "old",
+                "reconnect_session_id": "new",
+                "inventory_session_id": "new",
+                "observed_agent_version": "1.2.0",
+                "observed_agent_commit": "a" * 40,
+                "observed_capabilities": [
+                    "cache_management_v1",
+                    "insight_safe_restore_v1",
+                ],
+                "verify_started_at": timezone.now().isoformat(),
+            },
+            watchdog_deadline_at=timezone.now() + timezone.timedelta(hours=1),
+            correlation_type=node_conf.LIFECYCLE_CORRELATION_TYPE,
+            correlation_id=f"upgrade:{self.node.id}",
+        )
+
+        record_upgrade_session_observation(
+            node_id=self.node.id,
+            session_id="newer",
+            inventory={
+                "agent_version": "1.2.0",
+                "agent_commit": "a" * 40,
+                "capabilities": ["insight_safe_restore_v1"],
+            },
+        )
+
+        task.refresh_from_db()
+        self.assertEqual(task.result["inventory_session_id"], "newer")
+        self.assertEqual(
+            task.result["observed_capabilities"],
+            ["insight_safe_restore_v1"],
+        )
+        self.assertNotIn("verify_started_at", task.result)
+
+    @patch("apps.node.services.internal.node_lifecycle.agent_ws_routable", return_value=True)
+    @patch("apps.node.services.internal.node_lifecycle._current_agent_session", return_value="new")
+    def test_grace_survives_same_session_heartbeat_capability_drop(self, _session, _route):
+        now = timezone.now()
+        task = self._ready_expired_upgrade(now)
+        task.result["observed_capabilities"] = [
+            "cache_management_v1",
+            "insight_safe_restore_v1",
+        ]
+        task.save(update_fields=["result", "updated_at"])
+        with patch("apps.node.services.internal.node_lifecycle.timezone", wraps=timezone) as clock:
+            clock.now.return_value = now
+            advance_node_lifecycle(org=self.org, node=self.node)
+            task.refresh_from_db()
+            self.assertEqual(task.result["verify_grace_started_at"], now.isoformat())
+            record_upgrade_session_observation(
+                node_id=self.node.id,
+                session_id="new",
+                inventory={"capabilities": ["insight_safe_restore_v1"]},
+            )
+            clock.now.return_value += timezone.timedelta(
+                seconds=node_conf.UPGRADE_STABLE_SECONDS
+            )
+            advance_node_lifecycle(org=self.org, node=self.node)
+        task.refresh_from_db()
+        self.assertEqual(task.status, NodeTask.Status.SUCCESS)
+        self.assertTrue(task.result["verified"])
+
     def test_upgrade_disconnect_projects_restarting(self):
         task = NodeTask.objects.create(
             organization=self.org,

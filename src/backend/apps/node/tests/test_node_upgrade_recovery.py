@@ -519,6 +519,158 @@ class NodeUpgradeRecoveryTests(RecoveryFixture, TestCase):
         self.node.refresh_from_db()
         self.assertEqual(self.node.status, Node.Status.ACTIVE)
 
+    def test_recovery_heartbeat_without_version_reuses_failed_task_build(self):
+        self.task.result.update(
+            failure_code="UPGRADE_VERIFICATION_TIMEOUT",
+            host_upgrade_status="success",
+            detached_session_id="old",
+            reconnect_session_id="new",
+            inventory_session_id="new",
+            observed_agent_version="1.2.0",
+            observed_agent_commit="abc123",
+            observed_capabilities=[
+                "cache_management_v1",
+                "insight_safe_restore_v1",
+            ],
+        )
+        self.task.save(update_fields=["result"])
+        self.observe(inventory={"capabilities": ["insight_safe_restore_v1"]})
+        self.task.refresh_from_db()
+        recovery = self.task.result["upgrade_recovery"]
+        self.assertEqual(recovery["observed_agent_version"], "1.2.0")
+        self.assertEqual(recovery["observed_agent_commit"], "abc123")
+        self.assertEqual(
+            recovery["observed_capabilities"],
+            ["cache_management_v1", "insight_safe_restore_v1"],
+        )
+        self.assertFalse(self.advance())
+        self.expire_stable_clock()
+        self.assertTrue(self.advance())
+        self.task.refresh_from_db()
+        self.assertTrue(upgrade_recovery_verified(self.task))
+
+    def test_incomplete_recovery_record_is_repaired_from_failed_task(self):
+        self.task.result.update(
+            failure_code="UPGRADE_VERIFICATION_TIMEOUT",
+            host_upgrade_status="success",
+            detached_session_id="old",
+            reconnect_session_id="new",
+            inventory_session_id="new",
+            observed_agent_version="1.2.0",
+            observed_agent_commit="abc123",
+            observed_capabilities=["insight_safe_restore_v1"],
+            upgrade_recovery={
+                "task_id": str(self.task.pk),
+                "detached_session_id": "old",
+                "reconnect_session_id": "new",
+                "inventory_session_id": "new",
+                "observed_agent_version": "",
+                "observed_agent_commit": "",
+                "observed_capabilities": ["insight_safe_restore_v1"],
+            },
+        )
+        self.task.save(update_fields=["result"])
+        self.assertFalse(self.advance())
+        self.task.refresh_from_db()
+        recovery = self.task.result["upgrade_recovery"]
+        self.assertEqual(recovery["observed_agent_version"], "1.2.0")
+        self.assertEqual(recovery["observed_agent_commit"], "abc123")
+        self.expire_stable_clock()
+        self.assertTrue(self.advance())
+        self.task.refresh_from_db()
+        self.assertTrue(upgrade_recovery_verified(self.task))
+
+    def test_incomplete_recovery_repair_is_persisted_before_verification_ready(self):
+        self.task.result.update(
+            failure_code="UPGRADE_VERIFICATION_TIMEOUT",
+            host_upgrade_status="success",
+            detached_session_id="old",
+            reconnect_session_id="new",
+            inventory_session_id="new",
+            observed_agent_version="1.2.0",
+            observed_agent_commit="abc123",
+            observed_capabilities=["insight_safe_restore_v1"],
+            upgrade_recovery={
+                "task_id": str(self.task.pk),
+                "detached_session_id": "old",
+                "reconnect_session_id": "new",
+                "inventory_session_id": "new",
+                "observed_agent_version": "",
+                "observed_agent_commit": "",
+                "observed_capabilities": ["insight_safe_restore_v1"],
+            },
+        )
+        self.task.save(update_fields=["result"])
+        self.node.availability = Node.Availability.OFFLINE
+        self.node.save(update_fields=["availability"])
+
+        self.assertFalse(self.advance())
+        self.task.refresh_from_db()
+        recovery = self.task.result["upgrade_recovery"]
+        self.assertEqual(recovery["observed_agent_version"], "1.2.0")
+        self.assertEqual(recovery["observed_agent_commit"], "abc123")
+        self.assertNotIn("verify_started_at", recovery)
+
+        self.node.availability = Node.Availability.ONLINE
+        self.node.save(update_fields=["availability"])
+        self.assertFalse(self.advance())
+        self.expire_stable_clock()
+        self.assertTrue(self.advance())
+        self.task.refresh_from_db()
+        self.assertTrue(upgrade_recovery_verified(self.task))
+
+    def test_recovery_inventory_without_commit_reuses_failed_task_commit(self):
+        self.task.result.update(
+            failure_code="UPGRADE_VERIFICATION_TIMEOUT",
+            host_upgrade_status="success",
+            detached_session_id="old",
+            reconnect_session_id="new",
+            inventory_session_id="new",
+            observed_agent_version="1.2.0",
+            observed_agent_commit="abc123",
+            observed_capabilities=["insight_safe_restore_v1"],
+        )
+        self.task.save(update_fields=["result"])
+        self.observe(
+            inventory={
+                "agent_version": "1.2.0",
+                "capabilities": ["insight_safe_restore_v1"],
+            }
+        )
+        self.task.refresh_from_db()
+        recovery = self.task.result["upgrade_recovery"]
+        self.assertEqual(recovery["observed_agent_version"], "1.2.0")
+        self.assertEqual(recovery["observed_agent_commit"], "abc123")
+        self.assertFalse(self.advance())
+        self.expire_stable_clock()
+        self.assertTrue(self.advance())
+        self.task.refresh_from_db()
+        self.assertTrue(upgrade_recovery_verified(self.task))
+
+    def test_recovery_does_not_inherit_build_from_another_session(self):
+        self.task.result.update(
+            failure_code="UPGRADE_VERIFICATION_TIMEOUT",
+            host_upgrade_status="success",
+            detached_session_id="old",
+            reconnect_session_id="new",
+            inventory_session_id="new",
+            observed_agent_version="1.2.0",
+            observed_agent_commit="abc123",
+            observed_capabilities=["insight_safe_restore_v1"],
+        )
+        self.task.save(update_fields=["result"])
+        self.session.return_value = "newer"
+        self.observe(
+            session="newer",
+            inventory={"capabilities": ["insight_safe_restore_v1"]},
+        )
+        self.task.refresh_from_db()
+        recovery = self.task.result["upgrade_recovery"]
+        self.assertEqual(recovery["reconnect_session_id"], "newer")
+        self.assertEqual(recovery.get("observed_agent_version"), "")
+        self.assertFalse(self.advance())
+        self.assertFalse(upgrade_recovery_verified(self.task))
+
     def test_gateway_verification_timeout_requires_fresh_capability_and_online_ai_engine(self):
         from apps.lens_bridge.models import LensGatewayLink
 
