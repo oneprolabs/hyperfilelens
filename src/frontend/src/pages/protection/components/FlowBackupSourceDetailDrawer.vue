@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { LazyDrawerFrame } from '../../../components/feedback/LazyDrawerFrame'
-import { backupFailureMetadata } from '../../../lib/backupFailureDisplay'
+import { backupQuotaEventMetadata } from '../../../lib/backupFailureDisplay'
 import { nasRepositoryFailureMessage } from '../../../lib/nasMountTroubleshooting'
 import { computed, nextTick, onUnmounted, reactive, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -1458,7 +1458,7 @@ function stepDisplayName(stepName?: string | null, taskType?: string | null) {
 }
 
 function taskEventMetadata(event: TaskEventRow): Record<string, unknown> {
-  return backupFailureMetadata(event.metadata)
+  return backupQuotaEventMetadata(event.metadata, activeTask.value, event)
 }
 
 function taskEventMetadataText(event: TaskEventRow, keys: string[]) {
@@ -1477,6 +1477,7 @@ function hasEventDetailPanel(event: TaskEventRow) {
     const details = metadata[key]
     return Boolean(details && typeof details === 'object' && !Array.isArray(details))
   }) || taskEventMetadataText(event, ['error_code']) === 'RESTORE_TARGET_PERMISSION_DENIED'
+    || Boolean(metadata.error_code && metadata.error_message)
     || ['skipped_item_count', 'skipped_file_count', 'skipped_directory_count', 'skipped_special_count']
     .some(key => Number(metadata[key]) > 0)
 }

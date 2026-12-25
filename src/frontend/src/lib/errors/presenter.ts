@@ -66,7 +66,10 @@ export function resolveQuotaGuidance(err: unknown, operation: QuotaOperation, t?
   const user = currentUser.value
   const personal = __HFL_EXTENSIONS_FRONTEND__ && !isImpersonating()
     && user?.access_profile?.organization_mode === 'personal' && user.access_profile.is_organization_member === true
-  const ownsQuota = Boolean(user?.id && user.id === quota.owner)
+  const ownsQuota = Boolean(user?.id && (
+    user.id === quota.owner
+    || (personal && quota.owner == null && quota.scope === 'organization_user')
+  ))
   const billing = resolvePersonalBillingAction(err, t)
   const upgrade = billing?.location === '/account/subscription/plans' ? billing : undefined
   const usage = { location: '/account/usage', label: t ? t('errors.codes.personalQuotaViewUsage') : 'View usage' }

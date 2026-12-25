@@ -130,6 +130,146 @@ class TaskApiTests(TestCase):
             "Documents and Settings",
         )
 
+    def test_backup_quota_failure_suggests_reviewing_resource_usage(self):
+        task = Task.objects.create(
+            organization_id=self.org.id,
+            task_type=Task.Type.BACKUP,
+            display_name="Quota backup failure",
+            status=Task.Status.FAILED,
+            error_code="SUBSCRIPTION.QUOTA_EXCEEDED",
+            error_message="Personal backup storage quota exhausted.",
+            result_payload={
+                "error_meta": {
+                    "scope": "personal_subscription",
+                    "quota_type": "max_storage_bytes",
+                    "used": 1_151_951_612,
+                    "limit": 50 * 10**9,
+                },
+            },
+        )
+        contract = TaskSerializer(task).data["error_details"]
+        self.assertEqual(
+            contract["suggestions"][0]["code"],
+            "review_personal_backup_storage",
+        )
+        self.assertNotIn("administrator", contract["suggestions"][0]["detail"].lower())
+
+    def test_backup_quota_failure_omits_precheck_reason_and_keeps_assignment_guidance(self):
+        personal = Task.objects.create(
+            organization_id=self.org.id,
+            task_type=Task.Type.BACKUP,
+            display_name="Personal quota backup failure",
+            status=Task.Status.FAILED,
+            error_code="SUBSCRIPTION.QUOTA_EXCEEDED",
+            error_message="Personal backup storage quota exhausted.",
+            result_payload={
+                "error_meta": {
+                    "scope": "personal_subscription",
+                    "quota_type": "max_storage_bytes",
+                    "used": 1_151_951_612,
+                    "limit": 50 * 10**9,
+                },
+                "failure_details": {"category": "backup_precheck_failed"},
+            },
+        )
+        personal_contract = TaskSerializer(personal).data["error_details"]
+        self.assertEqual(
+            [reason["code"] for reason in personal_contract["reasons"]],
+            ["SUBSCRIPTION.QUOTA_EXCEEDED"],
+        )
+        assigned = Task.objects.create(
+            organization_id=self.org.id,
+            task_type=Task.Type.BACKUP,
+            display_name="Assigned quota backup failure",
+            status=Task.Status.FAILED,
+            error_code="SUBSCRIPTION.QUOTA_EXCEEDED",
+            error_message="Personal Edition user quota would be exceeded.",
+            result_payload={
+                "error_meta": {
+                    "scope": "organization_user",
+                    "quota_type": "max_storage_bytes",
+                },
+            },
+        )
+        assigned_contract = TaskSerializer(assigned).data["error_details"]
+        self.assertEqual(
+            assigned_contract["suggestions"][0]["code"],
+            "review_user_resource_usage",
+        )
+        organization = Task.objects.create(
+            organization_id=self.org.id,
+            task_type=Task.Type.BACKUP,
+            display_name="Organization usage unavailable",
+            status=Task.Status.FAILED,
+            error_code="SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE",
+            error_message="Quota usage cannot be measured completely.",
+            result_payload={
+                "error_meta": {
+                    "scope": "organization",
+                    "quota_type": "max_storage_bytes",
+                },
+                "failure_details": {"category": "backup_precheck_failed"},
+            },
+        )
+        organization_contract = TaskSerializer(organization).data["error_details"]
+        self.assertEqual(
+            [reason["code"] for reason in organization_contract["reasons"]],
+            ["SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE"],
+        )
+        self.assertEqual(
+            organization_contract["suggestions"][0]["code"],
+            "review_backup_diagnostics",
+        )
+        organization_quota = Task.objects.create(
+            organization_id=self.org.id,
+            task_type=Task.Type.BACKUP,
+            display_name="Organization quota backup failure",
+            status=Task.Status.FAILED,
+            error_code="SUBSCRIPTION.QUOTA_EXCEEDED",
+            error_message="Organization quota is full.",
+            result_payload={
+                "error_meta": {
+                    "scope": "organization",
+                    "quota_type": "max_storage_bytes",
+                },
+            },
+        )
+        self.assertEqual(
+            TaskSerializer(organization_quota).data["error_details"]["suggestions"][0]["code"],
+            "review_backup_diagnostics",
+        )
+        recovery = Task.objects.create(
+            organization_id=self.org.id,
+            task_type=Task.Type.BACKUP,
+            display_name="Personal recovery backup failure",
+            status=Task.Status.FAILED,
+            error_code="SUBSCRIPTION.RECOVERY_ONLY",
+            error_message="New personal backups are paused while the subscription is expired.",
+            result_payload={
+                "error_meta": {
+                    "scope": "personal_subscription",
+                    "quota_type": "max_storage_bytes",
+                },
+            },
+        )
+        self.assertEqual(
+            TaskSerializer(recovery).data["error_details"]["suggestions"][0]["code"],
+            "review_personal_subscription",
+        )
+        unavailable = Task.objects.create(
+            organization_id=self.org.id,
+            task_type=Task.Type.BACKUP,
+            display_name="Personal usage unavailable",
+            status=Task.Status.FAILED,
+            error_code="SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE",
+            error_message="Personal backup storage usage is not yet available.",
+            result_payload={"error_meta": {"quota_type": "max_storage_bytes"}},
+        )
+        self.assertEqual(
+            TaskSerializer(unavailable).data["error_details"]["suggestions"][0]["code"],
+            "retry_backup_storage_usage",
+        )
+
     def test_backup_unknown_failure_uses_backup_specific_fallback_suggestion(self):
         task = Task.objects.create(
             organization_id=self.org.id,

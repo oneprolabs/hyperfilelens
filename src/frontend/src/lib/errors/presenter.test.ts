@@ -106,4 +106,14 @@ describe('personal storage quota guidance', () => {
     presentError(full, { kind: 'mutation' }, translate)
     expect(notifyError).toHaveBeenCalledWith(expect.objectContaining({ message: 'errors.codes.personalBackupStorageFull' }))
   })
+
+  it.runIf(__HFL_EXTENSIONS_FRONTEND__)('treats a personal organization-user storage failure without an owner as the current user', () => {
+    const guidance = resolveQuotaGuidance({
+      status: 403,
+      errorCode: 'SUBSCRIPTION.QUOTA_EXCEEDED',
+      meta: { scope: 'organization_user', quota_type: 'max_storage_bytes', used: 1151951612, limit: 1000000000 },
+    }, 'backup-task', translate)
+    expect(guidance?.message).toBe('errors.quotaGuidance.backupNotCompleted errors.quotaGuidance.storage')
+    expect(guidance?.actions.map(action => action.location)).toEqual(['/account/usage'])
+  })
 })

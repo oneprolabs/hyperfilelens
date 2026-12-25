@@ -380,6 +380,7 @@ export const en = {
       contactOwner: 'The repository owner’s backup storage is full. Ask the owner to free up space before retrying.',
       storage: 'Your backup storage is full. Free up space and retry once usage drops below the limit.',
       storageWithUpgrade: 'Your backup storage is full. Free up space and retry once usage drops below the limit, or upgrade to a plan with more storage.',
+      storageUsage: 'Backup Storage usage: {used} of {limit}.',
       tokens: 'Your monthly AI Token allowance is exhausted. Check usage for the reset date and retry after it resets.',
       tokensWithUpgrade: 'Your monthly AI Token allowance is exhausted. Check usage for the reset date, or upgrade to a plan with more tokens.',
       assignedTokens: 'Your AI Token limit has been reached. Check your usage or ask your administrator about your limit.',
@@ -5636,6 +5637,10 @@ export const en = {
           check_agent: 'Check the Agent connection and retry the cleanup operation.',
           retry: 'Resolve the cleanup problem, then retry the operation.',
           backup_remediation: 'Correct the reported source problem, then retry the operation.',
+          review_personal_backup_storage: 'Review Backup Storage usage and free up space, then retry once usage drops below the limit. Upgrade if a plan with more storage is available.',
+          review_personal_subscription: 'Review the personal subscription and restore an active plan before retrying the backup.',
+          retry_backup_storage_usage: 'Wait until backup storage usage can be measured, then retry the backup.',
+          review_user_resource_usage: 'Review the repository owner\'s Resource Usage or contact your administrator. Restore and cleanup remain available. Retry after measured usage falls below the limit or the administrator raises it.',
         },
         reason_message: {
           'Task timed out': 'Task timed out',

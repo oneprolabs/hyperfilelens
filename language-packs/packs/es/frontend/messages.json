@@ -280,6 +280,7 @@
       "contactOwner": "El almacenamiento del propietario está lleno. Pídele que libere espacio antes de reintentar.",
       "storage": "Tu almacenamiento de copias está lleno. Libera espacio y vuelve a intentarlo cuando el uso baje del límite.",
       "storageWithUpgrade": "Tu almacenamiento de copias está lleno. Libera espacio y espera a que baje el uso, o cambia a un plan con más almacenamiento.",
+      "storageUsage": "Uso del almacenamiento de copias: {used} de {limit}.",
       "tokens": "Agotaste tu cuota mensual de tokens de IA. Consulta el uso y vuelve a intentarlo tras el restablecimiento.",
       "tokensWithUpgrade": "Agotaste tu cuota mensual de tokens de IA. Consulta el uso para ver el restablecimiento o cambia a un plan con más tokens.",
       "assignedTokens": "Alcanzaste el límite de tokens de IA. Consulta el uso o pregunta al administrador.",
@@ -7836,6 +7837,10 @@
           "check_agent": "Compruebe la conexión del Agent y vuelva a intentar la limpieza.",
           "retry": "Resuelva el problema de limpieza y vuelva a intentar la operación.",
           "backup_remediation": "Corrija el problema de origen indicado y vuelva a intentar la operación.",
+          "review_personal_backup_storage": "Revise el uso de Backup Storage y libere espacio; vuelva a intentarlo cuando el uso baje del límite. Si hay un plan con más almacenamiento, puede cambiarse a él.",
+          "review_personal_subscription": "Revise la suscripción personal y restaure un plan activo antes de reintentar la copia.",
+          "retry_backup_storage_usage": "Espere a que se pueda medir el uso del almacenamiento de copias y vuelva a intentar la copia.",
+          "review_user_resource_usage": "Revise el uso de recursos del propietario del repositorio o contacte a su administrador. La restauración y la limpieza siguen disponibles. Vuelva a intentarlo cuando el uso medido baje del límite o el administrador lo aumente.",
           "review_source_unregister": "Resuelva los problemas que bloquean la operación y envíe una nueva solicitud de baja del origen.",
           "reconnect_unregister_agent": "Conecte el Agent y confirme su conexión antes de enviar una nueva solicitud de limpieza estricta."
         },

@@ -2,11 +2,17 @@
 
 import { mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { en } from '../../../locales/en'
 import zh from '../../../../../../language-packs/packs/zh-hans/frontend/messages.json'
 import es from '../../../../../../language-packs/packs/es/frontend/messages.json'
+import { currentUser } from '../../../composables/useAuth'
+import { formatQuotaBytes } from '../../../lib/licenseQuotaDisplay'
 import TaskEventFailureDetails from './TaskEventFailureDetails.vue'
+
+afterEach(() => {
+  currentUser.value = null
+})
 
 describe('TaskEventFailureDetails', () => {
   it('shows upgrade instructions without storage-capacity or connectivity advice', () => {
@@ -595,5 +601,94 @@ describe('TaskEventFailureDetails', () => {
     expect(wrapper.findAll('.task-event-failure__files li')).toHaveLength(10)
     expect(wrapper.text()).toContain('cache/item-9.tmp')
     expect(wrapper.text()).not.toContain('cache/item-10.tmp')
+  })
+
+  it('shows storage-full guidance and usage instead of backup precheck advice', () => {
+    currentUser.value = {
+      id: 17,
+      access_profile: { organization_mode: 'personal', is_organization_member: true },
+    } as typeof currentUser.value
+    const used = 1_151_951_612
+    const limit = 50 * 10 ** 9
+    const wrapper = mount(TaskEventFailureDetails, {
+      props: { metadata: {
+        error_code: 'SUBSCRIPTION.QUOTA_EXCEEDED',
+        error_message: 'Personal Edition user quota would be exceeded.',
+        error_meta: {
+          scope: 'personal_subscription',
+          quota_type: 'max_storage_bytes',
+          user_id: 17,
+          used,
+          limit,
+        },
+        failure_details: { category: 'backup_precheck_failed' },
+      } },
+      global: {
+        plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })],
+        stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } },
+      },
+    })
+    expect(wrapper.text()).toContain(en.errors.quotaGuidance.backupNotCompleted)
+    expect(wrapper.text()).toContain(en.errors.quotaGuidance.storage)
+    expect(wrapper.text()).toContain(en.errors.quotaGuidance.storageUsage
+      .replace('{used}', formatQuotaBytes(used))
+      .replace('{limit}', formatQuotaBytes(limit)))
+    expect(wrapper.text()).not.toContain('prerequisite checks')
+    expect(wrapper.text()).not.toContain('backup configuration, and target repository')
+    expect(wrapper.get('details code').text()).toBe('Personal Edition user quota would be exceeded.')
+    expect(wrapper.get('a.task-event-failure__action-link').attributes('href')).toBe('/account/usage')
+    expect(currentUser.value?.id).toBe(17)
+    wrapper.unmount()
+  })
+
+  it.runIf(__HFL_EXTENSIONS_FRONTEND__)('shows owner storage guidance for historical personal quota failures without user_id', () => {
+    currentUser.value = {
+      id: 17,
+      access_profile: { organization_mode: 'personal', is_organization_member: true },
+    } as typeof currentUser.value
+    const wrapper = mount(TaskEventFailureDetails, {
+      props: { metadata: {
+        error_code: 'SUBSCRIPTION.QUOTA_EXCEEDED',
+        error_message: 'Personal Edition user quota would be exceeded.',
+        error_meta: {
+          scope: 'organization_user',
+          quota_type: 'max_storage_bytes',
+          used: 1_151_951_612,
+          limit: 1_000_000_000,
+        },
+        failure_details: { category: 'backup_precheck_failed' },
+      } },
+      global: {
+        plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })],
+        stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } },
+      },
+    })
+    expect(wrapper.text()).toContain(en.errors.quotaGuidance.storage)
+    expect(wrapper.text()).not.toContain(en.errors.quotaGuidance.contactOwner)
+    expect(wrapper.get('a.task-event-failure__action-link').attributes('href')).toBe('/account/usage')
+    wrapper.unmount()
+  })
+
+  it('does not show backup storage usage for a non-storage quota meter', () => {
+    currentUser.value = {
+      id: 17,
+      access_profile: { organization_mode: 'personal', is_organization_member: true },
+    } as typeof currentUser.value
+    const wrapper = mount(TaskEventFailureDetails, {
+      props: { metadata: {
+        error_code: 'SUBSCRIPTION.QUOTA_EXCEEDED',
+        error_message: 'Monthly AI Token quota exhausted.',
+        error_meta: {
+          scope: 'personal_subscription',
+          quota_type: 'ai_tokens',
+          user_id: 17,
+          used: 100,
+          limit: 100,
+        },
+      } },
+      global: { plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })] },
+    })
+    expect(wrapper.text()).not.toContain('Backup Storage usage')
+    wrapper.unmount()
   })
 })

@@ -138,11 +138,62 @@ def _repository_connection_role(task) -> str:
     return "host"
 
 
+_BACKUP_QUOTA_ERROR_CODES = {
+    "SUBSCRIPTION.QUOTA_EXCEEDED",
+    "SUBSCRIPTION.RECOVERY_ONLY",
+    "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE",
+}
+_BACKUP_QUOTA_SUGGESTIONS = {
+    "review_personal_backup_storage": (
+        "Review Backup Storage usage and free up space, then retry once usage "
+        "drops below the limit. Upgrade if a plan with more storage is available."
+    ),
+    "review_personal_subscription": (
+        "Review the personal subscription and restore an active plan before "
+        "retrying the backup."
+    ),
+    "retry_backup_storage_usage": (
+        "Wait until backup storage usage can be measured, then retry the backup."
+    ),
+    "review_user_resource_usage": (
+        "Review the repository owner's Resource Usage or contact your administrator. "
+        "Restore and cleanup remain available. Retry after measured usage falls "
+        "below the limit or the administrator raises it."
+    ),
+}
+
+
+def _backup_quota_error(task) -> bool:
+    return (
+        str(getattr(task, "task_type", "") or "") == "backup"
+        and str(getattr(task, "error_code", "") or "") in _BACKUP_QUOTA_ERROR_CODES
+    )
+
+
+def _backup_quota_suggestion_code(task) -> str | None:
+    error_code = str(getattr(task, "error_code", "") or "")
+    meta = _record(_record(getattr(task, "result_payload", None)).get("error_meta"))
+    scope = str(meta.get("scope") or "")
+    if error_code == "SUBSCRIPTION.RECOVERY_ONLY":
+        return "review_personal_subscription" if scope in {"", "personal_subscription"} else None
+    if error_code == "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE":
+        return "retry_backup_storage_usage" if scope in {"", "personal_subscription"} else None
+    if error_code == "SUBSCRIPTION.QUOTA_EXCEEDED" and scope == "personal_subscription":
+        return "review_personal_backup_storage"
+    if error_code == "SUBSCRIPTION.QUOTA_EXCEEDED" and scope in {"", "organization_user"}:
+        return "review_user_resource_usage"
+    return None
+
+
 def _default_suggestion_code(task) -> str:
     task_type = str(getattr(task, "task_type", "") or "")
     error_code = str(getattr(task, "error_code", "") or "")
     if task_type == "backup" and error_code == "USER_BACKUP_STORAGE_LIMIT_REACHED":
         return "review_user_resource_usage"
+    if _backup_quota_error(task):
+        quota_suggestion = _backup_quota_suggestion_code(task)
+        if quota_suggestion:
+            return quota_suggestion
     if task_type == "source_unregister" and any(
         isinstance(reason, dict) and reason.get("code") == "snapshot_in_use"
         for reason in _list(_record(task.result_payload).get("reasons"))
@@ -220,7 +271,7 @@ def task_error_contract(task, resources=()):
                 "host": "The maintenance command could not be sent because the host connection is unavailable.",
             }[role]
         reasons.append({"code": reason_code, "detail": detail})
-    if failure:
+    if failure and not _backup_quota_error(task):
         reasons.append({"code": str(failure.get("category") or code), "detail": str(failure.get("category") or code), "count": failure.get("total_count", failure.get("count", 0))})
     default_suggestion_code = _default_suggestion_code(task)
     suggestions = _reasons(
@@ -251,14 +302,10 @@ def task_error_contract(task, resources=()):
         suggestions.append({"code": "review_cleanup", "detail": "Review retained resources and complete any remaining cleanup before retrying."})
     if not suggestions:
         suggestions.append({"code": default_suggestion_code, "detail": default_suggestion_code})
-    if default_suggestion_code == "review_user_resource_usage":
+    if default_suggestion_code in _BACKUP_QUOTA_SUGGESTIONS:
         suggestions = [{
-            "code": "review_user_resource_usage",
-            "detail": (
-                "Review the repository owner's Resource Usage or contact your administrator. "
-                "Restore and cleanup remain available. Retry after measured usage falls "
-                "below the limit or the administrator raises it."
-            ),
+            "code": default_suggestion_code,
+            "detail": _BACKUP_QUOTA_SUGGESTIONS[default_suggestion_code],
         }] + [item for item in suggestions if item["code"] != default_suggestion_code]
     if missing_source:
         suggestions = [

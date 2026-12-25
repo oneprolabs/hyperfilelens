@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import LazyDrawerFeedback from '../../../components/feedback/LazyDrawerFeedback.vue'
 import { LazyDrawerFrame } from '../../../components/feedback/LazyDrawerFrame'
-import { backupFailureCategory, backupFailureMetadata } from '../../../lib/backupFailureDisplay'
+import { backupFailureCategory, backupQuotaEventMetadata } from '../../../lib/backupFailureDisplay'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { i18n } from '../../../i18n'
@@ -575,7 +575,7 @@ const taskDurationExactTitle = computed(() => {
 })
 
 function taskEventMetadata(event: TaskEventRow): Record<string, unknown> {
-  return backupFailureMetadata(event.metadata)
+  return backupQuotaEventMetadata(event.metadata, activeTask.value, event)
 }
 
 function hasEventDetailPanel(event: TaskEventRow) {

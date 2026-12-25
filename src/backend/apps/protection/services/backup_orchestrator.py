@@ -229,7 +229,12 @@ def _node_task_error_code(node_task: NodeTask) -> tuple[str, str]:
             "STORAGE.WRITE_BUDGET_UNSETTLED",
         }:
             return bt.classify_kopia_execution_failure(result, last_error=last_error)
-        if structured_error == "USER_BACKUP_STORAGE_LIMIT_REACHED":
+        if structured_error in {
+            "USER_BACKUP_STORAGE_LIMIT_REACHED",
+            "SUBSCRIPTION.QUOTA_EXCEEDED",
+            "SUBSCRIPTION.RECOVERY_ONLY",
+            "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE",
+        }:
             return bt.classify_kopia_execution_failure(result, last_error=last_error)
         if structured_error in {"CACHE_SPACE_INSUFFICIENT", "CACHE_SPACE_CHECK_FAILED", "CACHE_UNAVAILABLE"}:
             return structured_error, last_error or "Cache filesystem check failed. Free space or check the mount and account permissions, then start a new backup."
@@ -838,12 +843,11 @@ def _mark_policy_prepare_failed(
     from apps.protection.services import backup_task as bt
 
     error_code, error_message = _node_task_error_code(node_task)
-    if error_code == "SUBSCRIPTION.RECOVERY_ONLY":
+    quota_meta = bt.node_quota_error_meta(node_task.result if isinstance(node_task.result, dict) else {})
+    if quota_meta:
         payload = _task_result_payload(task)
-        meta = (node_task.result or {}).get("error_meta")
-        if isinstance(meta, dict):
-            payload["error_meta"] = meta
-            _save_task_result_payload(task, payload)
+        payload.update(quota_meta)
+        _save_task_result_payload(task, payload)
     if (
         error_code
         not in {
@@ -855,6 +859,10 @@ def _mark_policy_prepare_failed(
             "POLICY_APPLY_FAILED",
             "BACKUP_PROTECTION_POLICY_MISSING",
             "BACKUP_PROTECTION_POLICY_VERIFY_FAILED",
+            "USER_BACKUP_STORAGE_LIMIT_REACHED",
+            "SUBSCRIPTION.QUOTA_EXCEEDED",
+            "SUBSCRIPTION.RECOVERY_ONLY",
+            "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE",
         }
         and error_code not in _DELIVERY_DIAGNOSTIC_MESSAGES
     ):
@@ -891,6 +899,7 @@ def _mark_policy_prepare_failed(
             "error_message": error_message,
             "source_path": directory_row.source_path,
             "object_name": directory_row.source_path,
+            **quota_meta,
         },
     )
 
@@ -1999,6 +2008,7 @@ def _observe_running_directory(
                     "node_task_status": node_task.status,
                     "error_code": error_code,
                     "error_message": error_message,
+                    **bt.node_quota_error_meta(node_result),
                     "terminal_failure": {
                         "error_code": error_code,
                         "message": error_message,
@@ -2280,8 +2290,12 @@ def _finalize_backup_task(
                     if isinstance(primary_node_task.result, dict)
                     else {}
                 )
-                if error_code == "SUBSCRIPTION.RECOVERY_ONLY" and isinstance(primary_result.get("error_meta"), dict):
-                    task_result["error_meta"] = primary_result["error_meta"]
+                if error_code in {
+                    "SUBSCRIPTION.QUOTA_EXCEEDED",
+                    "SUBSCRIPTION.RECOVERY_ONLY",
+                    "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE",
+                }:
+                    task_result.update(bt.node_quota_error_meta(primary_result))
                 if error_code == "CACHE_UNAVAILABLE":
                     task_result["terminal_failure"].update({
                         key: primary_result[key]
@@ -2319,7 +2333,11 @@ def _finalize_backup_task(
                     )
                 )
             task_result["failed_step"] = "kopia_snapshot"
-        if error_code == "SUBSCRIPTION.RECOVERY_ONLY" and "error_meta" not in task_result:
+        if error_code in {
+            "SUBSCRIPTION.QUOTA_EXCEEDED",
+            "SUBSCRIPTION.RECOVERY_ONLY",
+            "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE",
+        } and "error_meta" not in task_result:
             deferred_meta = _task_result_payload(task).get("error_meta")
             if isinstance(deferred_meta, dict):
                 task_result["error_meta"] = deferred_meta
@@ -2608,6 +2626,11 @@ def advance_backup(
         )
         bt._finalize_remaining_steps(task, failed_step=task.current_step or "kopia_snapshot")
         diagnostic = error_message.lower()
+        quota_failure = error_code in {
+            "SUBSCRIPTION.QUOTA_EXCEEDED",
+            "SUBSCRIPTION.RECOVERY_ONLY",
+            "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE",
+        }
         category = "backup_precheck_failed"
         if "agent source is offline" in diagnostic or "agent websocket is reconnecting" in diagnostic:
             category = "backup_source_offline"
@@ -2615,11 +2638,11 @@ def advance_backup(
             category = "backup_source_busy"
         failure_metadata = {
             "error_code": error_code,
+            "error_message": error_message,
             **bt._backup_admission_error_meta(exc),
-            "failure_details": {
-                "category": category,
-            },
         }
+        if not quota_failure:
+            failure_metadata["failure_details"] = {"category": category}
         _stop_repository_server_for_task(task=task)
         complete_task(
             task_uuid=task.task_uuid,
@@ -2629,7 +2652,7 @@ def advance_backup(
             result_payload={"source_snapshot_id": source_snapshot.id, **failure_metadata},
             error_code=error_code,
             error_message=error_message,
-            event_metadata={"failure_details": failure_metadata["failure_details"]},
+            event_metadata=failure_metadata,
         )
         return {
             "task_uuid": str(task.task_uuid),

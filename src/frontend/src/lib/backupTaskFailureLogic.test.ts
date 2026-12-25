@@ -42,6 +42,27 @@ describe('backup task error details', () => {
     expect(snapshot?.resolutions).toEqual([translate('personalUserLimits.backupResolution')])
   })
 
+  it('explains personal backup storage quota without administrator advice', () => {
+    const details = buildTaskFailureErrorDetails({
+      task: {
+        task_uuid: 'personal-quota', task_type: 'backup', status: 'failed',
+        error_code: 'SUBSCRIPTION.QUOTA_EXCEEDED',
+        error_details: {
+          version: 1, severity: 'error', outcome: 'failed', summary: 'Task failed.',
+          error_code: 'SUBSCRIPTION.QUOTA_EXCEEDED',
+          reasons: [{ code: 'SUBSCRIPTION.QUOTA_EXCEEDED', detail: 'Personal backup storage quota exhausted.' }],
+          suggestions: [{
+            code: 'review_personal_backup_storage',
+            detail: 'untranslated suggestion',
+          }],
+        },
+      } as TaskRow,
+      t: t as unknown as (key: string) => string,
+    })
+    expect(details.resolutions?.[0]).toBe(en.ops.task.failureDetails.suggestion.review_personal_backup_storage)
+    expect(details.resolutions?.join()).not.toContain('administrator')
+  })
+
   it.each(['en', 'zh-hans', 'es'])('localizes repository host connectivity contracts in %s', (locale) => {
     const messages = locale === 'en' ? en : JSON.parse(
       readFileSync(resolve(process.cwd(), `../../language-packs/packs/${locale}/frontend/messages.json`), 'utf8'),

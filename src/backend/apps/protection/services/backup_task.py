@@ -188,13 +188,47 @@ def _backup_admission_error_meta(exc: Exception) -> dict:
     }:
         return {}
     allowed = ("scope", "quota_type")
+    if exc.code == _QUOTA_EXCEEDED_ERROR_CODE:
+        allowed += ("used", "limit", "user_id")
     if exc.code == _QUOTA_EXCEEDED_ERROR_CODE and (exc.meta or {}).get("scope") == "personal_subscription":
-        allowed += ("user_id", "upgrade_available")
+        allowed += ("upgrade_available",)
     if exc.code == "SUBSCRIPTION.RECOVERY_ONLY" and (exc.meta or {}).get("scope") == "personal_subscription":
         allowed += ("user_id",)
     if exc.code == "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE" and (exc.meta or {}).get("scope") == "organization":
         allowed += ("blocking_repository_ids", "blocking_repositories_truncated")
     return {"error_meta": {key: exc.meta[key] for key in allowed if key in (exc.meta or {})}}
+
+
+_BACKUP_QUOTA_RESULT_CODES = {
+    _QUOTA_EXCEEDED_ERROR_CODE,
+    "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE",
+    "SUBSCRIPTION.RECOVERY_ONLY",
+}
+_BACKUP_QUOTA_RESULT_MESSAGES = {
+    _QUOTA_EXCEEDED_ERROR_CODE: "Personal backup storage quota exhausted.",
+    "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE": "Personal backup storage usage is not yet available.",
+    "SUBSCRIPTION.RECOVERY_ONLY": "New personal backups are paused while the subscription is expired.",
+}
+
+
+def node_quota_error_meta(result: dict[str, Any] | None) -> dict[str, Any]:
+    """Keep allowlisted quota fields from a node-task result."""
+    payload = result if isinstance(result, dict) else {}
+    code = str(payload.get("error_code") or "")
+    meta = payload.get("error_meta")
+    if code not in _BACKUP_QUOTA_RESULT_CODES or not isinstance(meta, dict):
+        return {}
+    allowed = ("scope", "quota_type")
+    if code == _QUOTA_EXCEEDED_ERROR_CODE:
+        allowed += ("used", "limit", "user_id")
+    if code == _QUOTA_EXCEEDED_ERROR_CODE and meta.get("scope") == "personal_subscription":
+        allowed += ("upgrade_available",)
+    if code == "SUBSCRIPTION.RECOVERY_ONLY" and meta.get("scope") == "personal_subscription":
+        allowed += ("user_id",)
+    if code == "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE" and meta.get("scope") == "organization":
+        allowed += ("blocking_repository_ids", "blocking_repositories_truncated")
+    selected = {key: meta[key] for key in allowed if key in meta}
+    return {"error_meta": selected} if selected else {}
 
 
 logger = logging.getLogger(__name__)
@@ -2371,6 +2405,9 @@ def classify_kopia_execution_failure(
             "Review Resource Usage or contact your administrator before retrying. "
             "Restore and cleanup remain available.",
         )
+    if result.get("error_code") in _BACKUP_QUOTA_RESULT_CODES:
+        code = str(result["error_code"])
+        return code, _BACKUP_QUOTA_RESULT_MESSAGES[code]
     if result.get("error_code") in {"CACHE_SPACE_INSUFFICIENT", "CACHE_SPACE_CHECK_FAILED", "CACHE_UNAVAILABLE"}:
         return result["error_code"], str(last_error or "Cache space check failed; free space or check the cache mount, then start a new backup.")[:2000]
     message = extract_kopia_failure_message(result, last_error=last_error)
