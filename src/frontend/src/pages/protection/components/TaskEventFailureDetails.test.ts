@@ -636,7 +636,11 @@ describe('TaskEventFailureDetails', () => {
     expect(wrapper.text()).not.toContain('prerequisite checks')
     expect(wrapper.text()).not.toContain('backup configuration, and target repository')
     expect(wrapper.get('details code').text()).toBe('Personal Edition user quota would be exceeded.')
-    expect(wrapper.get('a.task-event-failure__action-link').attributes('href')).toBe('/account/usage')
+    if (__HFL_EXTENSIONS_FRONTEND__) {
+      expect(wrapper.get('a.task-event-failure__action-link').attributes('href')).toBe('/account/usage')
+    } else {
+      expect(wrapper.find('a.task-event-failure__action-link').exists()).toBe(false)
+    }
     expect(currentUser.value?.id).toBe(17)
     wrapper.unmount()
   })
