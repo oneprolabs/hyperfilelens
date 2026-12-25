@@ -47,7 +47,7 @@ export function backupQuotaUsageDetails(
 ): ErrorDetailsPayload {
   const escalation = t(usesPlatformSupport
     ? 'platformSupport.storageEscalation' : 'repositoriesPage.quotaUsageContactAdmin')
-  if (result.error_meta?.scope === 'organization_user') {
+  if (result.error_meta?.scope === 'organization_user' || result.error_meta?.scope === 'personal_subscription') {
     const summary = t('repositoriesPage.quotaUsageOrganizationUser')
     return {
       title: summary, summary, severity: 'warning',

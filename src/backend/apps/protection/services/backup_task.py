@@ -196,6 +196,8 @@ def _backup_admission_error_meta(exc: Exception) -> dict:
         allowed += ("user_id",)
     if exc.code == "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE" and (exc.meta or {}).get("scope") == "organization":
         allowed += ("blocking_repository_ids", "blocking_repositories_truncated")
+    if exc.code == "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE" and (exc.meta or {}).get("scope") == "personal_subscription":
+        allowed += ("user_id",)
     return {"error_meta": {key: exc.meta[key] for key in allowed if key in (exc.meta or {})}}
 
 
@@ -227,6 +229,8 @@ def node_quota_error_meta(result: dict[str, Any] | None) -> dict[str, Any]:
         allowed += ("user_id",)
     if code == "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE" and meta.get("scope") == "organization":
         allowed += ("blocking_repository_ids", "blocking_repositories_truncated")
+    if code == "SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE" and meta.get("scope") == "personal_subscription":
+        allowed += ("user_id",)
     selected = {key: meta[key] for key in allowed if key in meta}
     return {"error_meta": selected} if selected else {}
 

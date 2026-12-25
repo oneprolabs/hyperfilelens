@@ -269,6 +269,23 @@ class TaskApiTests(TestCase):
             TaskSerializer(unavailable).data["error_details"]["suggestions"][0]["code"],
             "retry_backup_storage_usage",
         )
+        unavailable_scoped = Task.objects.create(
+            organization_id=self.org.id,
+            task_type=Task.Type.BACKUP,
+            display_name="Personal usage unavailable with scope",
+            status=Task.Status.FAILED,
+            error_code="SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE",
+            error_message="Personal backup storage usage is not yet available.",
+            result_payload={"error_meta": {
+                "scope": "personal_subscription",
+                "quota_type": "max_storage_bytes",
+                "user_id": 11,
+            }},
+        )
+        self.assertEqual(
+            TaskSerializer(unavailable_scoped).data["error_details"]["suggestions"][0]["code"],
+            "retry_backup_storage_usage",
+        )
 
     def test_backup_unknown_failure_uses_backup_specific_fallback_suggestion(self):
         task = Task.objects.create(
