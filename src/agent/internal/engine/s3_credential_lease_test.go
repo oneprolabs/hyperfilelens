@@ -165,6 +165,8 @@ func TestRepositoryCredentialLeaseRevocationCancelsRunningExecution(t *testing.T
 
 const userStorageLimitResponse = `{"code":403,"message":"failed","data":{"code":"SUBSCRIPTION.QUOTA_EXCEEDED","meta":{"scope":"organization_user","quota_type":"max_storage_bytes","diagnostic":"must-not-log-secret"},"title":"must-not-log-secret"}}`
 
+const personalStorageLimitResponse = `{"code":403,"message":"failed","data":{"code":"SUBSCRIPTION.QUOTA_EXCEEDED","meta":{"scope":"personal_subscription","quota_type":"max_storage_bytes","used":1151951612,"limit":1000000000,"user_id":59,"upgrade_available":true,"diagnostic":"must-not-log-secret"},"title":"must-not-log-secret"}}`
+
 func TestRepositoryCredentialDenialRecognizesOnlyUserStorageLimit(t *testing.T) {
 	for _, test := range []struct {
 		name, body string
@@ -172,7 +174,7 @@ func TestRepositoryCredentialDenialRecognizesOnlyUserStorageLimit(t *testing.T) 
 	}{
 		{"user storage", userStorageLimitResponse, true},
 		{"organization", strings.ReplaceAll(userStorageLimitResponse, "organization_user", "organization"), false},
-		{"personal subscription", strings.ReplaceAll(userStorageLimitResponse, "organization_user", "personal_subscription"), true},
+		{"personal subscription", personalStorageLimitResponse, false},
 		{"other meter", strings.ReplaceAll(userStorageLimitResponse, "max_storage_bytes", "ai_tokens"), false},
 		{"unknown usage", strings.ReplaceAll(userStorageLimitResponse, "QUOTA_EXCEEDED", "QUOTA_USAGE_UNAVAILABLE"), false},
 		{"missing scope", `{"data":{"code":"SUBSCRIPTION.QUOTA_EXCEEDED"}}`, false},
@@ -189,6 +191,28 @@ func TestRepositoryCredentialDenialRecognizesOnlyUserStorageLimit(t *testing.T) 
 				t.Fatal("remote response leaked into execution error")
 			}
 		})
+	}
+}
+
+func TestRepositoryCredentialDenialKeepsPersonalStorageQuota(t *testing.T) {
+	err := repositoryCredentialDenial(strings.NewReader(personalStorageLimitResponse))
+	if !errors.Is(err, errRepositoryPersonalStorageLimit) {
+		t.Fatalf("personal quota denial was lost: %v", err)
+	}
+	if errors.Is(err, errRepositoryUserStorageLimit) || strings.Contains(err.Error(), "administrator") {
+		t.Fatal("personal quota denial used assigned-limit administrator copy")
+	}
+	if strings.Contains(err.Error(), "must-not-log") {
+		t.Fatal("remote response leaked into execution error")
+	}
+	result := repositoryCredentialFailure(err, nil)
+	meta, _ := result.Result["error_meta"].(map[string]any)
+	if result.Result["error_code"] != repositoryPersonalStorageLimitCode ||
+		meta["scope"] != "personal_subscription" || meta["quota_type"] != "max_storage_bytes" ||
+		meta["used"] != int64(1151951612) || meta["limit"] != int64(1000000000) ||
+		meta["user_id"] != int64(59) || meta["upgrade_available"] != true ||
+		strings.Contains(result.Error, "must-not-log") {
+		t.Fatalf("personal quota result lost allowlisted fields: %#v", result)
 	}
 }
 
@@ -263,6 +287,35 @@ func TestEngineReportsQuotaDeniedBeforeStartingWork(t *testing.T) {
 	if result.Status != "failed" || result.Result["error_code"] != repositoryUserStorageLimitCode ||
 		!strings.Contains(result.Error, "storage limit") || strings.Contains(result.Error, "must-not-log") {
 		t.Fatalf("quota denial was lost: %#v", result)
+	}
+}
+
+func TestEngineReportsPersonalQuotaDeniedBeforeStartingWork(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(personalStorageLimitResponse))
+	}))
+	defer server.Close()
+	engine := New(staticConfigProvider{cfg: &model.AgentConfig{
+		DataDir: t.TempDir(), APIBaseURL: server.URL, NodeID: "42", NodeToken: "node-secret", OrgKey: "tenant-a",
+	}})
+	result := engine.Run(context.Background(), Command{
+		Kind: "agent.ping", Payload: map[string]any{
+			"repository": map[string]any{
+				"type": "s3", "bucket": "test-bucket",
+				"credential_mode": "repository_temporary_identity_v1",
+				"credential_lease": map[string]any{
+					"path":  "/api/v1/subscription/managed-storage/leases/550e8400-e29b-41d4-a716-446655440000/",
+					"token": "test-lease", "expires_at": time.Now().Add(30 * time.Minute).Format(time.RFC3339Nano),
+				},
+			},
+		},
+	}, nil)
+	meta, _ := result.Result["error_meta"].(map[string]any)
+	if result.Status != "failed" || result.Result["error_code"] != repositoryPersonalStorageLimitCode ||
+		meta["scope"] != "personal_subscription" || meta["used"] != int64(1151951612) ||
+		strings.Contains(result.Error, "administrator") || strings.Contains(result.Error, "must-not-log") {
+		t.Fatalf("personal quota denial was lost: %#v", result)
 	}
 }
 

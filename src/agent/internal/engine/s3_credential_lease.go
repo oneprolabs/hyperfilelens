@@ -65,31 +65,96 @@ var (
 	errRepositoryLifetimeOutOfRange      = errors.New("storage credential or execution lease lifetime is outside the expected range using the execution Agent clock")
 	errRepositoryCredentialRefresh       = errors.New("temporary storage credential refresh failed before the safety deadline")
 	errRepositoryUserStorageLimit        = errors.New("the repository owner's backup storage limit has been reached; review Resource Usage or contact your administrator")
+	errRepositoryPersonalStorageLimit    = errors.New("the personal backup storage limit has been reached")
 )
 
-const repositoryUserStorageLimitCode = "USER_BACKUP_STORAGE_LIMIT_REACHED"
+const (
+	repositoryUserStorageLimitCode     = "USER_BACKUP_STORAGE_LIMIT_REACHED"
+	repositoryPersonalStorageLimitCode = "SUBSCRIPTION.QUOTA_EXCEEDED"
+)
+
+type repositoryPersonalStorageLimit struct {
+	meta map[string]any
+}
+
+func (e repositoryPersonalStorageLimit) Error() string {
+	return errRepositoryPersonalStorageLimit.Error()
+}
+
+func (e repositoryPersonalStorageLimit) Unwrap() error {
+	return errRepositoryPersonalStorageLimit
+}
+
+func quotaMetaInt64(value any) (int64, bool) {
+	switch typed := value.(type) {
+	case float64:
+		asInt := int64(typed)
+		if typed < 0 || float64(asInt) != typed {
+			return 0, false
+		}
+		return asInt, true
+	case json.Number:
+		parsed, err := typed.Int64()
+		if err != nil || parsed < 0 {
+			return 0, false
+		}
+		return parsed, true
+	default:
+		return 0, false
+	}
+}
+
+func personalStorageQuotaMeta(raw json.RawMessage) map[string]any {
+	meta := map[string]any{
+		"scope":      "personal_subscription",
+		"quota_type": "max_storage_bytes",
+	}
+	var values map[string]any
+	if len(raw) == 0 || json.Unmarshal(raw, &values) != nil {
+		return meta
+	}
+	for _, key := range []string{"used", "limit", "user_id"} {
+		if number, ok := quotaMetaInt64(values[key]); ok {
+			meta[key] = number
+		}
+	}
+	if upgrade, ok := values["upgrade_available"].(bool); ok {
+		meta["upgrade_available"] = upgrade
+	}
+	return meta
+}
 
 // Only recognize the exact control-plane quota contract. Never return remote
-// titles, diagnostics, metadata or response bodies in task results or logs.
+// titles, diagnostics, or response bodies in task results or logs.
 func repositoryCredentialDenial(body io.Reader) error {
 	type problem struct {
-		Code string `json:"code"`
-		Meta struct {
-			Scope     string `json:"scope"`
-			QuotaType string `json:"quota_type"`
-		} `json:"meta"`
+		Code string          `json:"code"`
+		Meta json.RawMessage `json:"meta"`
 	}
 	var envelope struct {
 		Data problem `json:"data"`
 	}
 	decoder := json.NewDecoder(io.LimitReader(body, 65537))
-	if decoder.Decode(&envelope) == nil && decoder.Decode(new(any)) == io.EOF &&
-		envelope.Data.Code == "SUBSCRIPTION.QUOTA_EXCEEDED" &&
-		(envelope.Data.Meta.Scope == "organization_user" || envelope.Data.Meta.Scope == "personal_subscription") &&
-		envelope.Data.Meta.QuotaType == "max_storage_bytes" {
-		return errRepositoryUserStorageLimit
+	if decoder.Decode(&envelope) != nil || decoder.Decode(new(any)) != io.EOF ||
+		envelope.Data.Code != "SUBSCRIPTION.QUOTA_EXCEEDED" {
+		return credentialRefreshError{}
 	}
-	return credentialRefreshError{}
+	var meta struct {
+		Scope     string `json:"scope"`
+		QuotaType string `json:"quota_type"`
+	}
+	if len(envelope.Data.Meta) == 0 || json.Unmarshal(envelope.Data.Meta, &meta) != nil ||
+		meta.QuotaType != "max_storage_bytes" {
+		return credentialRefreshError{}
+	}
+	switch meta.Scope {
+	case "organization_user":
+		return errRepositoryUserStorageLimit
+	case "personal_subscription":
+		return repositoryPersonalStorageLimit{meta: personalStorageQuotaMeta(envelope.Data.Meta)}
+	default:
+		return credentialRefreshError{}
+	}
 }
 
 func repositoryCredentialErrorCode(err error) string {
@@ -111,6 +176,8 @@ func repositoryCredentialErrorCode(err error) string {
 		return "REPOSITORY_CREDENTIAL_INVALID"
 	case errors.Is(err, errRepositoryUserStorageLimit):
 		return repositoryUserStorageLimitCode
+	case errors.Is(err, errRepositoryPersonalStorageLimit):
+		return repositoryPersonalStorageLimitCode
 	default:
 		return ""
 	}
@@ -142,6 +209,10 @@ func repositoryCredentialFailureWithCode(err error, result map[string]any, code 
 		var diagnostic repositoryLifetimeDiagnostic
 		if errors.As(err, &diagnostic) {
 			result[clockEstimateField] = diagnostic.estimate.seconds
+		}
+		var personalLimit repositoryPersonalStorageLimit
+		if errors.As(err, &personalLimit) && len(personalLimit.meta) > 0 {
+			result["error_meta"] = personalLimit.meta
 		}
 	}
 	return Result{Status: "failed", Result: result, Error: err.Error()}
@@ -527,6 +598,8 @@ func (e *Engine) startRepositoryCredentialLeaseWithTiming(
 				cause = errRepositoryCredentialRefresh
 			} else if errors.Is(err, errRepositoryUserStorageLimit) {
 				cause = errRepositoryUserStorageLimit
+			} else if errors.Is(err, errRepositoryPersonalStorageLimit) {
+				cause = err
 			}
 			if lease.managedTargetValidation && managedTargetCredentialErrorCode(err) != "" {
 				cause = err

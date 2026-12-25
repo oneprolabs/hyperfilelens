@@ -278,7 +278,9 @@ export function buildTaskFailureErrorDetails(params: {
       if (item.code === 'USER_BACKUP_STORAGE_LIMIT_REACHED' || item.code === 'review_user_resource_usage') {
         return userStorageLimitText(kind, t)
       }
-      const knownCode = item.code === 'resolve_snapshot_usage' || ['proxy', 'backup_host', 'host'].some(role =>
+      const knownCode = item.code === 'resolve_snapshot_usage'
+        || ['review_personal_backup_storage', 'review_personal_subscription', 'retry_backup_storage_usage'].includes(item.code)
+        || ['proxy', 'backup_host', 'host'].some(role =>
         item.code === (kind === 'reason' ? `repository_${role}_unreachable` : `reconnect_repository_${role}`),
       )
       if (!t || !knownCode) return item.detail

@@ -469,7 +469,10 @@ class ProtectionBackupTaskApiTests(TestCase):
         check_quota.side_effect = AppError(
             code="SUBSCRIPTION.QUOTA_EXCEEDED", status=403,
             title="Personal backup storage quota exhausted.",
-            meta={"scope": "personal_subscription", "quota_type": "max_storage_bytes", "upgrade_available": True},
+            meta={
+                "scope": "personal_subscription", "quota_type": "max_storage_bytes",
+                "used": 1_151_951_612, "limit": 50 * 10**9, "upgrade_available": True,
+            },
         )
         response = self.client.post(
             "/api/v1/protection/backup-tasks/",
@@ -480,6 +483,8 @@ class ProtectionBackupTaskApiTests(TestCase):
         result = response.data["results"][0]
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["error_meta"]["scope"], "personal_subscription")
+        self.assertEqual(result["error_meta"]["used"], 1_151_951_612)
+        self.assertEqual(result["error_meta"]["limit"], 50 * 10**9)
         self.assertTrue(result["error_meta"]["upgrade_available"])
         self.assertFalse(Task.objects.filter(task_type=Task.Type.BACKUP).exists())
         queue.assert_not_called()
@@ -610,6 +615,38 @@ class ProtectionBackupTaskApiTests(TestCase):
         self.assertEqual(result["status"], Task.Status.FAILED)
         self.assertEqual(task.error_code, recovery.code)
         self.assertEqual(task.result_payload["error_meta"], recovery.meta)
+
+    def test_queued_backup_keeps_personal_storage_quota_details(self):
+        task, snapshot = self._create_backup_task_and_snapshot(idempotency_key="queued-personal-storage-quota")
+        quota = AppError(
+            code="SUBSCRIPTION.QUOTA_EXCEEDED", status=403,
+            title="Personal backup storage quota exhausted.",
+            diagnostic="Personal Edition user quota would be exceeded.",
+            meta={
+                "scope": "personal_subscription",
+                "quota_type": "max_storage_bytes",
+                "used": 1_151_951_612,
+                "limit": 50 * 10**9,
+                "user_id": 11,
+                "upgrade_available": True,
+            },
+        )
+        with patch("apps.subscription.services.interface.enforce_repository_user_quota", side_effect=quota) as check:
+            result = run_backup_task(
+                organization_id=self.org.id, task_uuid=str(task.task_uuid), source_snapshot_id=snapshot.id,
+            )
+        check.assert_called_once_with(self.repository)
+        task.refresh_from_db()
+        self.assertEqual(result["status"], Task.Status.FAILED)
+        self.assertEqual(task.error_code, quota.code)
+        self.assertEqual(task.result_payload["error_meta"]["used"], 1_151_951_612)
+        self.assertEqual(task.result_payload["error_meta"]["limit"], 50 * 10**9)
+        self.assertEqual(task.result_payload["error_meta"]["user_id"], 11)
+        self.assertNotIn("failure_details", task.result_payload)
+        event = TaskEvent.objects.filter(task=task, metadata__error_code=quota.code).first()
+        self.assertIsNotNone(event)
+        self.assertEqual(event.metadata["error_meta"]["used"], 1_151_951_612)
+        self.assertNotIn("failure_details", event.metadata)
 
     @patch("apps.protection.services.backup_task._queue_backup_execution")
     @patch(

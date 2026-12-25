@@ -280,6 +280,7 @@
       "contactOwner": "仓库所有者的备份存储额度已满。请联系所有者释放空间后再试。",
       "storage": "你的备份存储额度已满。请释放空间，待用量低于上限后再试。",
       "storageWithUpgrade": "你的备份存储额度已满。释放空间并等用量低于上限后再试，或升级到存储额度更高的套餐。",
+      "storageUsage": "备份存储用量：{used} / {limit}。",
       "tokens": "本月 AI Token 已用完。请查看用量确认重置日期，重置后再试。",
       "tokensWithUpgrade": "本月 AI Token 已用完。请查看用量并在额度重置后再试，或升级到 AI Token 额度更高的套餐。",
       "assignedTokens": "你的 AI Token 已达到限额。请查看用量，或联系管理员确认额度。",
@@ -7843,6 +7844,10 @@
           "check_agent": "检查 Agent 连接后重试清理操作。",
           "retry": "解决清理问题后重试此操作。",
           "backup_remediation": "修正报告的源问题后重试此操作。",
+          "review_personal_backup_storage": "请查看备份存储用量并释放空间，待用量低于上限后再重试。如有存储额度更高的套餐，可以升级。",
+          "review_personal_subscription": "请查看个人订阅，恢复有效套餐后再重试备份。",
+          "retry_backup_storage_usage": "请等待备份存储用量可以计量后，再重试备份。",
+          "review_user_resource_usage": "请查看仓库所有者的资源用量或联系管理员。恢复和清理仍可使用。计量用量降至上限以下或管理员提高额度后，可重试备份。",
           "review_source_unregister": "解决报告的阻塞问题后，重新提交备份源注销请求。",
           "reconnect_unregister_agent": "请使 Agent 恢复在线并确认连接正常，然后重新提交严格清理请求。"
         },

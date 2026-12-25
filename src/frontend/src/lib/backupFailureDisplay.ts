@@ -28,6 +28,16 @@ export const backupFailureCopy: Record<string, { reason: string; resolutions: st
 
 }
 
+export const quotaFailureCodes = [
+  'SUBSCRIPTION.QUOTA_EXCEEDED',
+  'SUBSCRIPTION.RECOVERY_ONLY',
+  'SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE',
+] as const
+
+export function isQuotaFailureCode(code: unknown): boolean {
+  return quotaFailureCodes.includes(String(code || '') as typeof quotaFailureCodes[number])
+}
+
 /** Normalize event metadata and legacy task errors without changing stored data. */
 export function backupFailureMetadata(value: unknown): RecordValue {
   const input = record(value)
@@ -36,8 +46,13 @@ export function backupFailureMetadata(value: unknown): RecordValue {
   const events = Array.isArray(source.recent_events) ? source.recent_events : []
   const eventDetails = events.map(event => record(record(event).metadata).failure_details).find(detail => Object.keys(record(detail)).length)
   const details = record(source.failure_details || payload.failure_details || eventDetails)
+  const code = String(source.error_code || payload.error_code || '')
+  if (isQuotaFailureCode(code)) {
+    const rest = { ...source }
+    delete rest.failure_details
+    return rest
+  }
   if (Object.keys(details).length && details.category) return { ...source, failure_details: details }
-  const code = String(source.error_code || '')
   const message = String(source.error_message || '')
   let category = ''
   if (code === 'AGENT_UPGRADE_REQUIRED') category = 'agent_upgrade_required'
@@ -53,6 +68,41 @@ export function backupFailureMetadata(value: unknown): RecordValue {
   else if (code === 'PERMISSION_DENIED') category = 'permission_denied'
   else if (code === 'SOURCE_ITEMS_SKIPPED') category = 'source_items_skipped'
   return category ? { ...source, failure_details: { ...details, category } } : source
+}
+
+function isQuotaFailureEvent(
+  metadata: RecordValue,
+  event?: { level?: unknown; message?: unknown } | null,
+): boolean {
+  if (isQuotaFailureCode(metadata.error_code)) return true
+  if (String(metadata.error_code || '').trim()) return false
+  const message = String(event?.message || '').trim()
+  const failedFinish = message === 'Task finished with status failed'
+    || message === 'Task finished with status timeout'
+  const directoryFailed = message === 'Directory backup failed'
+  if (!(failedFinish || directoryFailed)) return false
+  if (message.startsWith('Task finished with status ') && !failedFinish) return false
+  const details = record(metadata.failure_details)
+  return !Object.keys(details).length || String(details.category || '') === 'backup_precheck_failed'
+}
+
+/** Fill quota event metadata from the parent task so older failures still render storage guidance. */
+export function backupQuotaEventMetadata(
+  eventMetadata: unknown,
+  task?: { error_code?: unknown; error_message?: unknown; result_payload?: unknown } | null,
+  event?: { level?: unknown; message?: unknown } | null,
+): RecordValue {
+  const metadata = backupFailureMetadata(eventMetadata)
+  if (!isQuotaFailureEvent(metadata, event)) return metadata
+  const payload = record(task?.result_payload)
+  const code = String(metadata.error_code || task?.error_code || payload.error_code || '')
+  if (!isQuotaFailureCode(code)) return metadata
+  return backupFailureMetadata({
+    ...metadata,
+    error_code: code,
+    error_message: metadata.error_message || task?.error_message || payload.error_message,
+    error_meta: metadata.error_meta || payload.error_meta,
+  })
 }
 
 export function backupFailurePresentation(value: unknown) {

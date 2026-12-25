@@ -421,7 +421,8 @@ func (e *Engine) Run(ctx context.Context, cmd Command, sink ExecutionSink) (out 
 		return writeBudgetFailure(budgetBroker.Failure(), result)
 	}
 	if cause := context.Cause(ctx); errors.Is(cause, errRepositoryCredentialAuthorization) ||
-		errors.Is(cause, errRepositoryCredentialRefresh) || errors.Is(cause, errRepositoryUserStorageLimit) {
+		errors.Is(cause, errRepositoryCredentialRefresh) || errors.Is(cause, errRepositoryUserStorageLimit) ||
+		errors.Is(cause, errRepositoryPersonalStorageLimit) {
 		return repositoryCredentialFailure(cause, result)
 	}
 	if ctx.Err() != nil && status != "success" {

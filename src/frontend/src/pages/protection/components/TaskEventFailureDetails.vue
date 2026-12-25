@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { cacheFailurePresentation } from '../../../lib/cacheFailureDisplay'
-import { backupFailureCategory, backupFailureMetadata, backupFailurePresentation } from '../../../lib/backupFailureDisplay'
+import { backupFailureCategory, backupFailureMetadata, backupFailurePresentation, isQuotaFailureCode } from '../../../lib/backupFailureDisplay'
+import { resolveErrorMessage, resolveQuotaGuidance } from '../../../lib/errors'
+import { formatQuotaBytes } from '../../../lib/licenseQuotaDisplay'
 import {
   extractFailureDetails,
   extractSkippedDetails,
@@ -9,6 +11,7 @@ import {
   type SkippedItem,
 } from '../../../lib/backupTaskFailureLogic'
 import { computed, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { AlertTriangle, ChevronRight, Copy, Lightbulb, LockKeyhole } from 'lucide-vue-next'
@@ -58,7 +61,32 @@ const structuredSkipped = computed(() => extractSkippedDetails(metadataRecord.va
 const structuredSummary = computed(() => extractBackupSummary(metadataRecord.value))
 
 const category = computed(() => structuredFailure.value?.category || 'source_read_failed')
-const backupSourceOffline = computed(() => !cacheFailure.value && ['agent_upgrade_required', 'backup_communication_timeout', 'backup_source_offline', 'backup_source_busy', 'backup_precheck_failed'].includes(category.value))
+const quotaFailure = computed(() => isQuotaFailureCode(errorCode.value))
+const quotaError = computed(() => ({
+  status: errorCode.value === 'SUBSCRIPTION.QUOTA_USAGE_UNAVAILABLE' ? 503 : 403,
+  errorCode: errorCode.value,
+  meta: metadataRecord.value.error_meta,
+}))
+const quotaGuidance = computed(() => {
+  if (!quotaFailure.value) return null
+  return resolveQuotaGuidance(quotaError.value, 'backup-task', t)
+})
+const quotaFailureMessage = computed(() => {
+  if (!quotaFailure.value) return ''
+  return quotaGuidance.value?.message || resolveErrorMessage(quotaError.value, t, originalError.value)
+})
+const quotaUsageText = computed(() => {
+  const meta = metadataRecord.value.error_meta
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return ''
+  const record = meta as Record<string, unknown>
+  const meter = String(record.quota_type || '').trim()
+  if (meter && meter !== 'max_storage_bytes') return ''
+  const used = Number(record.used)
+  const limit = Number(record.limit)
+  if (!Number.isFinite(used) || !Number.isFinite(limit) || used < 0 || limit < 0) return ''
+  return t('errors.quotaGuidance.storageUsage', { used: formatQuotaBytes(used), limit: formatQuotaBytes(limit) })
+})
+const backupSourceOffline = computed(() => !cacheFailure.value && !quotaFailure.value && ['agent_upgrade_required', 'backup_communication_timeout', 'backup_source_offline', 'backup_source_busy', 'backup_precheck_failed'].includes(category.value))
 const sourcePath = computed(() => String(metadataRecord.value.source_path || '').trim())
 const errorCode = computed(() => String(metadataRecord.value.error_code || '').trim())
 const restorePermissionDenied = computed(() => errorCode.value === 'RESTORE_TARGET_PERMISSION_DENIED')
@@ -121,7 +149,7 @@ const terminalFailure = computed(() => {
   return errorCode.value ? originalError.value : ''
 })
 const showTerminalBox = computed(() =>
-  Boolean(terminalFailure.value) && !failureCount.value && !backupSourceOffline.value && !restorePermissionDenied.value,
+  Boolean(terminalFailure.value) && !failureCount.value && !backupSourceOffline.value && !restorePermissionDenied.value && !quotaFailure.value,
 )
 const terminalFailurePath = computed(() => {
   if (cacheFailure.value) return cacheFailure.value.path
@@ -201,6 +229,7 @@ const hasDetails = computed(() => (
   || Boolean(summarySnapshotId.value && failedDirectories.value.length)
   || Boolean(summaryRestoreRecordId.value && failedDirectories.value.length)
   || backupSourceOffline.value
+  || quotaFailure.value
   || category.value === 'BACKUP_TARGET_STORAGE_FULL'
 ))
 
@@ -237,7 +266,51 @@ function remediationText(code: string) {
       'task-event-failure--mixed': showTerminalBox && hasSkippedDetails,
     }"
   >
-    <template v-if="backupSourceOffline">
+    <template v-if="quotaFailure">
+      <div class="task-event-failure__summary">
+        <AlertTriangle :size="15" />
+        <span>{{ quotaFailureMessage }}</span>
+      </div>
+      <p
+        v-if="quotaUsageText"
+        class="task-event-failure__summary task-event-failure__summary--neutral"
+      >
+        {{ quotaUsageText }}
+      </p>
+      <div
+        v-if="quotaGuidance?.actions.length"
+        class="task-event-failure__remediation"
+      >
+        <div class="task-event-failure__label">
+          <Lightbulb :size="14" />
+          {{ t('ops.task.failureDetails.howToResolve') }}
+        </div>
+        <ol class="task-event-failure__remediation-list">
+          <li
+            v-for="action in quotaGuidance.actions"
+            :key="action.location"
+          >
+            <RouterLink
+              :to="action.location"
+              class="task-event-failure__action-link"
+            >
+              {{ action.label }}
+            </RouterLink>
+          </li>
+        </ol>
+      </div>
+      <details
+        v-if="originalError"
+        class="task-event-failure__files"
+      >
+        <summary>
+          <ChevronRight :size="14" />
+          {{ t('ops.task.failureDetails.technicalDetails') }}
+        </summary>
+        <code>{{ originalError }}</code>
+      </details>
+    </template>
+    <template v-else-if="backupSourceOffline">
       <div class="task-event-failure__summary">
         <AlertTriangle :size="15" />
         <span>{{ backupFailureReason }}</span>
@@ -847,6 +920,11 @@ function remediationText(code: string) {
 
 .task-event-failure__remediation li + li {
   margin-top: 3px;
+}
+
+.task-event-failure__action-link {
+  color: inherit;
+  text-decoration: underline;
 }
 
 .task-event-failure__files summary {
