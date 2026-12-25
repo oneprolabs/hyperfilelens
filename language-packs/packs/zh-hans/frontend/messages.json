@@ -37,7 +37,7 @@
     "revokeConfirmHint": "撤销后，此应用将无法继续访问该组织。"
   },
   "agentIntegration": {
-    "autoPromptEmpty": "生成不含密钥的安装提示词，再复制到 Codex。",
+    "autoPromptEmpty": "生成不含密钥的安装提示词，再复制到当前智能体。",
     "title": "智能体集成",
     "keys": "接口密钥",
     "audit": "审计日志",
@@ -154,6 +154,8 @@
     },
     "clientsHeading": "支持的平台",
     "universalPrompt": "HyperFileLens 插件安装与连接\n\n请在智能体实际运行的本机安装或升级插件，不要使用 SSH 或云端环境。需要 Python 3.6+，无需 pip。\n\n1. 从以下地址下载安装器到临时文件并检查。仅接受 HTTP 200，不跟随重定向。\n{installer}\n{certificateNote}\n\n2. 检查通过后执行以下命令，将 PYTHON 和 INSTALLER_PATH 替换为实际路径：\nPYTHON -I -S INSTALLER_PATH {args}\n\n{connection}\n\n3. 根据安装器回执 HFL_INSTALL_RESULT 分别报告插件版本、安装状态和连接状态。只有连接已核验，才报告已连接的组织；安装或升级成功但连接失败时，明确区分。连接核验成功后，按包内指南用用户的语言简短说明怎么用，并展示以下简短的“快速开始”首页：\n1. 新手引导：从零开始创建第一个备份\n2. 查看备份是否正常\n3. 运行已有备份\n4. 查找并恢复文件\n5. 添加电脑、服务器或 NAS\n6. 排查失败任务和健康问题\n7. 查看报告和保护风险\n8. 全部功能（高级用户）\n请用户回复编号或直接描述目标。默认不要追加示例问题；只有用户明确索要示例时才展示。示例只展示，不执行。涉及业务变更时，须先展示执行清单并明确确认。\n\n接口密钥：{keyValidity}",
+    "platformSourceMissing": "此 HFL 实例尚未发布该平台所需的通用 Skill 和 CLI 包。请联系管理员部署包含多平台包的版本。",
+    "platformInstallPrompt": "HyperFileLens 安装\n\n请在本机执行，根据会话信息识别当前智能体和系统。\n\n通用安装包\n{artifact}\nSHA-256：{sha256}\n{certificateNote}\n\n本提示词已明确授权在本机安装并连接；不要再等待额外批准。仅当官方文档确认兼容时才使用原生安装器。否则按官方用户级扩展方式安装已验证的通用包。若缺少必需文件或生命周期支持，请停止并说明所需适配器。现在直接完成安装和连接。\n\n原生安装器\n{installer}\nPYTHON -I -S INSTALLER_PATH {args}\n\n使用包内 CLI 连接。一次性代码只通过私有 stdin 传入，不要放入参数、文件或日志。无法安全提供私有 stdin 时停止。\nPYTHON -I -S ABSOLUTE_SKILL_PATH/scripts/hflctl.py connect --url \\\"{origin}\\\" --enrollment-stdin --key-id \\\"{keyId}\\\" {tlsOption}\n{connection}\n\n分别报告安装和连接状态。使用 `hflctl.py context --json` 核验组织。连接后按 Skill 指南使用。业务变更仍须先展示清单并明确确认。\n\n密钥有效期：{keyValidity}",
     "localConnectionPrompt": "将下方一次性安装令牌通过标准输入传入，加一个换行后关闭输入。不要回显、写入文件或放进命令参数。无法安全传入时停止；令牌失效时，请用户回 HFL 重新生成整份提示词，不要索要密钥或要求再次输入令牌。\n{code}",
     "keyValidityRemaining": "剩余约 {remaining}。",
     "keyValidityNoExpiry": "永不过期。",
@@ -162,7 +164,7 @@
     "installPromptPasteStep": "复制提示词，粘贴到受信任的智能体对话。",
     "installPromptConnectStep": "智能体将按提示词安装插件并连接 HFL。",
     "installPromptTokenNote": "提示词已包含 HFL 地址和一次性安装令牌，无需另输接口密钥。",
-    "sourceMissing": "此 HyperFileLens 实例暂未提供 Codex 插件，请联系管理员检查已安装的 HFL 版本。",
+    "sourceMissing": "此 HyperFileLens 实例暂未提供安装包，请联系管理员检查已安装的 HFL 版本。",
     "more": "更多操作",
     "enable": "启用",
     "disable": "禁用",

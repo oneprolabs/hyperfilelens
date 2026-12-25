@@ -132,23 +132,32 @@ export async function readLocalCodexCatalog() {
 
 const releasePath = '/api/v1/agent-integration/plugin-release/'
 
-export type AgentPluginRelease = { version: string; compatibilityOrigin?: string; desktopOAuthEnabled?: boolean }
+export type AgentPluginRelease = {
+  version: string
+  skillCliArtifact?: { filename: string; sha256: string }
+  compatibilityOrigin?: string
+  desktopOAuthEnabled?: boolean
+}
 
 export async function readCodexRelease(): Promise<AgentPluginRelease | null> {
   try {
     const response = await fetch(releasePath, { credentials: 'omit', redirect: 'error', cache: 'no-store' })
     if (!response.ok) return null
     const value = await response.json()
+    const skillCliArtifact = value?.artifacts?.skill_cli
     if (typeof value?.version !== 'string' || !/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(value.version)
       || value.format !== 'skill-cli-v1' || value.installer !== 'python-v1'
       || value.enrollment !== 'stdin-v1' || value.installer_enrollment !== 'stdin-v1'
       || value.artifacts?.source?.filename !== `hfl-codex-marketplace-${value.version}-source.tar.gz`
-      || typeof value.artifacts.source.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.artifacts.source.sha256)) return null
+      || typeof value.artifacts.source.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.artifacts.source.sha256)
+      || (skillCliArtifact !== undefined && (skillCliArtifact.filename !== `hfl-skill-cli-${value.version}.tar.gz`
+        || typeof skillCliArtifact.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(skillCliArtifact.sha256)))) return null
     const origin = globalThis.location?.origin
     const [major, minor, patch] = value.version.split('.').map(Number)
     const supportsCompatibility = major > 0 || minor > 7 || (minor === 7 && patch >= 9)
     return {
       version: value.version,
+      ...(skillCliArtifact ? { skillCliArtifact: { filename: skillCliArtifact.filename, sha256: skillCliArtifact.sha256 } } : {}),
       ...(value.desktop_oauth_enabled === true ? { desktopOAuthEnabled: true } : {}),
       ...(supportsCompatibility && origin?.startsWith('https://') && value.unverified_tls_origin === origin ? { compatibilityOrigin: origin } : {}),
     }

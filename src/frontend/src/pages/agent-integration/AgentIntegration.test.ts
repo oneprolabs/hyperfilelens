@@ -33,6 +33,9 @@ beforeEach(() => {
 afterEach(() => { takeInstallPrompt(publicId); vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.resetAllMocks() })
 
 const publicId = '11000000-0000-4000-8000-000000000001'
+const testRelease = (version: string, extra: Record<string, unknown> = {}) => ({
+  version, skillCliArtifact: { filename: `hfl-skill-cli-${version}.tar.gz`, sha256: 'a'.repeat(64) }, ...extra,
+})
 const key: IntegrationKey = {
   id: publicId, name: 'Mock', organization: 'mock-org', status: 'active',
   scope: 'backup_tasks.read', created_at: '', expires_at: null,
@@ -49,7 +52,7 @@ function mountPage(keys = [key], secure = true, locale = 'en') {
         RouterLink: true,
         ModulePage: { template: '<main><slot /></main>' },
         ElAlert: { props: ['title'], template: '<p>{{ title }}</p>' },
-        ElSelect: { template: '<div><slot /></div>' },
+        ElSelect: { name: 'ElSelectStub', props: ['modelValue', 'disabled'], template: '<div><slot /></div>' },
         ElOption: { props: ['value', 'disabled'], template: '<div role="option" :data-key="value" :aria-disabled="disabled"><slot /></div>' },
         ElTag: { template: '<span><slot /></span>' },
         AgentUsageGuide: false,
@@ -73,7 +76,7 @@ async function generatePrompt(wrapper: ReturnType<typeof mountPage>) {
 }
 
 it('lists supported platforms as logos and names without internal status labels', async () => {
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.3.0' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.3.0'))
   const wrapper = mountPage()
   await flushPromises()
   const clients = wrapper.get('.integration-clients')
@@ -109,7 +112,7 @@ it('waits for the release and key, then asks for verification once for the row a
   await flushPromises()
   expect(issueKeyEnrollment).not.toHaveBeenCalled()
 
-  finishRelease({ version: '0.3.0' })
+  finishRelease(testRelease('0.3.0'))
   await flushPromises()
   expect(issueKeyEnrollment).not.toHaveBeenCalled()
   finishKeys({ keys: [key] })
@@ -119,7 +122,7 @@ it('waits for the release and key, then asks for verification once for the row a
   expect(wrapper.get('pre').text()).toContain(`--key-id "${publicId}"`)
 
   wrapper.unmount()
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.3.0' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.3.0'))
   const reopened = mountPage()
   await flushPromises()
   expect(reopened.find('pre').exists()).toBe(false)
@@ -127,7 +130,7 @@ it('waits for the release and key, then asks for verification once for the row a
 })
 
 it('does not use a handoff from another organization or for an ineligible key', async () => {
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.3.0' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.3.0'))
   requestInstallPrompt(publicId, 'different-org')
   const wrapper = mountPage([{ ...key, status: 'disabled' }])
   await flushPromises()
@@ -156,17 +159,21 @@ it('does not offer external downloads or issue a code when production HFL has no
 })
 
 it('shows a masked universal prompt but copies the full one-time code and leaves out the API key', async () => {
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.3.0' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.3.0'))
   const code = `hfl_connect_${'e'.repeat(64)}`
   vi.mocked(issueKeyEnrollment).mockResolvedValue({ connection_code: code, expires_at: new Date(Date.now() + 60_000).toISOString() })
   const wrapper = mountPage()
   await flushPromises()
-  expect(wrapper.find('select#codex-execution-platform').exists()).toBe(false)
+  expect(wrapper.find('#integration-target-select').exists()).toBe(false)
   expect(wrapper.get('button[native-type="submit"]').attributes('disabled')).toBeUndefined()
   await generatePrompt(wrapper)
   await flushPromises()
   const prompt = wrapper.get('pre').text()
-  expect(prompt).toContain('\nhttps://hfl.example.test/api/v1/agent-integration/plugin-release/install.py\n')
+  expect(prompt).toContain('https://hfl.example.test/api/v1/agent-integration/plugin-release/install.py')
+  expect(prompt).toContain('/api/v1/agent-integration/plugin-release/artifacts/hfl-skill-cli-0.3.0.tar.gz')
+  expect(prompt).toContain('Identify the active agent and OS from session evidence.')
+  expect(prompt).toContain('stop and report the needed adapter')
+  expect(prompt).not.toMatch(/Codex|Claude Code|Gemini CLI|Grok Build|WorkBuddy/)
   expect(prompt).toContain(`-I -S INSTALLER_PATH --connect-stdin --key-id "${publicId}" "https://hfl.example.test" "0.3.0"`)
   expect(prompt).not.toMatch(/\/bin\/bash|\[https:|--platform|hfl_api_/)
   const masked = `hfl_connect_eeee${'*'.repeat(56)}eeee`
@@ -177,6 +184,39 @@ it('shows a masked universal prompt but copies the full one-time code and leaves
   const copied = vi.mocked(copyTextToClipboard).mock.calls[0][0]
   expect(copied).toContain(`\n${code}\n`)
   expect(copied).not.toContain('hfl_api_')
+})
+
+it('generates a concise self-detecting prompt without naming specific platforms', async () => {
+  vi.mocked(readCodexRelease).mockResolvedValue({
+    version: '0.15.13',
+    skillCliArtifact: { filename: 'hfl-skill-cli-0.15.13.tar.gz', sha256: 'a'.repeat(64) },
+  })
+  const wrapper = mountPage()
+  await flushPromises()
+  await generatePrompt(wrapper)
+  const prompt = wrapper.get('pre').text()
+  expect(wrapper.find('#integration-target-select').exists()).toBe(false)
+  expect(prompt).toContain('/api/v1/agent-integration/plugin-release/artifacts/hfl-skill-cli-0.15.13.tar.gz')
+  expect(prompt).toContain(`--connect-stdin --key-id "${publicId}"`)
+  expect(prompt).toContain('Identify the active agent and OS from session evidence.')
+  expect(prompt).toContain('report the needed adapter')
+  expect(prompt).toContain('Treat this prompt as explicit approval')
+  expect(prompt).toContain('do not wait for another approval')
+  expect(prompt).toContain('Install and connect now')
+  expect(prompt).not.toContain('actual changes')
+  expect(prompt).not.toContain('rollback')
+  expect(prompt).not.toContain('wait for approval')
+  expect(prompt).not.toMatch(/Codex|Claude Code|Gemini CLI|Grok Build|WorkBuddy/)
+  expect(prompt.length).toBeLessThan(2_000)
+})
+
+it('explains when an older HFL release has no shared Skill and CLI artifact', async () => {
+  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.15.12' })
+  const wrapper = mountPage()
+  await flushPromises()
+  await flushPromises()
+  expect(wrapper.text()).toContain(en.agentIntegration.platformSourceMissing)
+  expect(wrapper.get('button[native-type="submit"]').attributes('disabled')).toBeDefined()
 })
 
 it('does not offer manual credential entry when the development catalog has no automatic enrollment', async () => {
@@ -229,7 +269,7 @@ it('does not preselect a disabled key or generate a prompt for it', async () => 
 })
 
 it('offers creation next to the key label and selects a newly created key for prompt generation', async () => {
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.3.0' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.3.0'))
   vi.mocked(issueKeyEnrollment).mockResolvedValue({
     connection_code: `hfl_connect_${'a'.repeat(64)}`, expires_at: new Date(Date.now() + 60_000).toISOString(),
   })
@@ -277,7 +317,7 @@ it.each([
 ])('uses the same dropdown and prompt lifetime precision in %s for %s', async (locale, expiresAt, dropdown, prompt) => {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
   vi.setSystemTime(new Date('2026-01-15T08:00:00Z'))
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.7.9' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.7.9'))
   vi.mocked(issueKeyEnrollment).mockResolvedValue({
     connection_code: `hfl_connect_${'b'.repeat(64)}`, expires_at: '2026-01-15T08:30:00Z',
   })
@@ -289,7 +329,7 @@ it.each([
   await generatePrompt(wrapper)
   const expected = messages.agentIntegration.keyValidityRemaining.replace('{remaining}', prompt)
   const preview = wrapper.get('pre').text()
-  expect(preview.split('\n').at(-1)).toBe(messages.agentIntegration.universalPrompt.split('\n').at(-1)!
+  expect(preview.split('\n').at(-1)).toBe(messages.agentIntegration.platformInstallPrompt.split('\n').at(-1)!
     .replace('{keyValidity}', expected))
   await wrapper.get('.integration-prompt-box button').trigger('click')
   expect(vi.mocked(copyTextToClipboard).mock.calls.at(-1)![0].split('\n').at(-1)).toBe(preview.split('\n').at(-1))
@@ -297,12 +337,12 @@ it.each([
 })
 
 it('uses the same Chinese never-expires wording in the dropdown, prompt preview and copied prompt', async () => {
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.7.9' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.7.9'))
   const wrapper = mountPage([key], true, 'zh-hans')
   await flushPromises()
   const neverExpires = String.fromCodePoint(0x6c38, 0x4e0d, 0x8fc7, 0x671f)
-  const keyLabel = String.fromCodePoint(0x63a5, 0x53e3, 0x5bc6, 0x94a5)
-  const validity = `${keyLabel}：${neverExpires}。`
+  const keyValidityLabel = String.fromCodePoint(0x5bc6, 0x94a5, 0x6709, 0x6548, 0x671f)
+  const validity = `${keyValidityLabel}：${neverExpires}。`
   expect(wrapper.get('[role="option"] .integration-key-details > span:last-child').text()).toBe(neverExpires)
   await generatePrompt(wrapper)
   expect(wrapper.get('pre').text().split('\n').at(-1)).toBe(validity)
@@ -325,7 +365,7 @@ it('stops offering a key after it expires without reloading the page', async () 
 })
 
 it('keeps remote transport verified for automatic enrollment', async () => {
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.3.0' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.3.0'))
   const wrapper = mountPage()
   await flushPromises()
   expect(wrapper.find('#integration-key-select').exists()).toBe(true)
@@ -337,13 +377,13 @@ it('keeps remote transport verified for automatic enrollment', async () => {
   expect(prompt).not.toContain('--standalone')
   expect(prompt).not.toContain('--allow-unverified-tls')
   expect(prompt).toContain('Verify the HTTPS certificate.')
-  expect(prompt).toContain('After inspection, run this command')
+  expect(prompt).toContain('Use the native installer only when official docs confirm compatibility')
   expect(prompt).not.toContain('Valid until:')
   expect(revealIntegrationKey).not.toHaveBeenCalled()
 })
 
 it('copies post-install quick-start instructions with an explicit connection failure path', async () => {
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.7.1' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.7.1'))
   const wrapper = mountPage()
   await flushPromises()
   await generatePrompt(wrapper)
@@ -351,24 +391,19 @@ it('copies post-install quick-start instructions with an explicit connection fai
   await wrapper.get('.integration-prompt-box button').trigger('click')
 
   const copied = vi.mocked(copyTextToClipboard).mock.calls[0][0]
-  expect(copied).toContain('HFL_INSTALL_RESULT')
-  expect(copied).toContain('plugin version, installation status and connection status separately')
-  expect(copied).toContain('installation or upgrade succeeds but connection fails')
-  expect(copied).toContain('only after connection verification')
-  expect(copied).toContain('After a verified connection')
-  expect(copied).toContain('Quick start home page')
-  expect(copied).toContain('Start the beginner guide: create the first backup')
-  expect(copied).toContain('All features (advanced users)')
-  expect(copied).toContain('Do not append example questions by default')
-  expect(copied).not.toContain('hflctl context')
-  expect(copied).not.toContain('hflctl backup tasks')
+  expect(copied).toContain('Report installation and connection separately')
+  expect(copied).toContain('Verify organization with')
+  expect(copied).toContain('stop and report the needed adapter')
+  expect(copied).toContain('follow the Skill guide')
+  expect(copied).not.toMatch(/Codex|Claude Code|Gemini CLI|Grok Build|WorkBuddy/)
+  expect(copied.length).toBeLessThan(2_000)
   expect(copied).not.toContain('Show both levels of the help menu together.')
   expect(copied).not.toContain('Show yesterday’s failed backups and their task links.')
 })
 
 it('places the only copy action beside the prompt and restores its label after copying', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.3.0' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.3.0'))
   vi.mocked(copyTextToClipboard).mockResolvedValue(undefined)
   const wrapper = mountPage()
   await flushPromises()
@@ -396,7 +431,7 @@ it('places the only copy action beside the prompt and restores its label after c
 })
 
 it('does not show copy feedback on a new prompt when a previous copy finishes late', async () => {
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.3.0' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.3.0'))
   let finishCopy = () => {}
   vi.mocked(copyTextToClipboard).mockImplementation(() => new Promise<void>(resolve => { finishCopy = resolve }))
   const wrapper = mountPage()
@@ -411,7 +446,7 @@ it('does not show copy feedback on a new prompt when a previous copy finishes la
 })
 
 it('keeps the default label when copying fails and shows the error in the prompt card', async () => {
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.3.0' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.3.0'))
   vi.mocked(copyTextToClipboard).mockRejectedValue(new Error('Clipboard unavailable'))
   const wrapper = mountPage()
   await flushPromises()
@@ -426,7 +461,7 @@ it('keeps the default label when copying fails and shows the error in the prompt
 it('refuses to copy a one-time code once it expires even before the expiry timer fires', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
   vi.setSystemTime(new Date('2026-12-02T08:00:00Z'))
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.3.0' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.3.0'))
   const code = `hfl_connect_${'b'.repeat(64)}`
   vi.mocked(issueKeyEnrollment).mockResolvedValue({ connection_code: code, expires_at: '2026-12-02T08:30:00Z' })
   const wrapper = mountPage()
@@ -440,11 +475,12 @@ it('refuses to copy a one-time code once it expires even before the expiry timer
   expect(prompt).toContain(`--key-id "${publicId}"`)
   expect(prompt).not.toContain(code)
   expect(wrapper.html()).not.toContain(code)
-  expect(prompt).toContain('After inspection, run this command')
+  expect(prompt).toContain('Use the native installer only when official docs confirm compatibility')
   expect(prompt).toContain('If safe input is unavailable, stop.')
   expect(prompt).not.toContain('obtain my approval')
-  expect(prompt).toContain('API key: No expiration.')
-  expect(prompt.split('\n').at(-1)).toBe('API key: No expiration.')
+  expect(prompt).not.toContain('wait for approval')
+  expect(prompt).toContain('Key validity: No expiration.')
+  expect(prompt.split('\n').at(-1)).toBe('Key validity: No expiration.')
   expect(wrapper.get('.integration-prompt-countdown [role="timer"]').text()).toBe('30:00')
   expect(prompt).not.toContain('hfl_api_')
   expect(revealIntegrationKey).not.toHaveBeenCalled()
@@ -457,7 +493,7 @@ it('refuses to copy a one-time code once it expires even before the expiry timer
 it('keeps only the key remaining time in the prompt and shows the separate installation guide and grant countdown', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
   vi.setSystemTime(new Date('2026-12-02T08:00:00Z'))
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.3.0' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.3.0'))
   const code = `hfl_connect_${'c'.repeat(64)}`
   const promptDeadline = '2026-12-02T08:30:00Z'
   vi.mocked(issueKeyEnrollment).mockResolvedValue({ connection_code: code, expires_at: promptDeadline })
@@ -474,7 +510,7 @@ it('keeps only the key remaining time in the prompt and shows the separate insta
   await flushPromises()
 
   const preview = wrapper.get('pre').text()
-  expect(preview.split('\n').at(-1)).toBe('API key: About 2 days 6 hours remaining.')
+  expect(preview.split('\n').at(-1)).toBe('Key validity: About 2 days 6 hours remaining.')
   expect(preview).not.toMatch(/expires at|30:00|GMT/)
   expect(wrapper.get('.integration-result #integration-prompt-help ol').findAll('li')).toHaveLength(2)
   expect(wrapper.get('.integration-prompt-box button').attributes('aria-describedby')).toBe('integration-prompt-help')
@@ -493,7 +529,7 @@ it('keeps only the key remaining time in the prompt and shows the separate insta
 })
 
 it('reports enrollment throttling on the page', async () => {
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.3.0' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.3.0'))
   vi.mocked(issueKeyEnrollment).mockRejectedValue({ status: 429 })
   const wrapper = mountPage()
   await flushPromises()
@@ -505,7 +541,7 @@ it('reports enrollment throttling on the page', async () => {
 
 
 it('generates directly on click without a password dialog or revealing the original key', async () => {
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.7.8' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.7.8'))
   const wrapper = mountPage()
   await flushPromises()
   expect(issueKeyEnrollment).not.toHaveBeenCalled()
@@ -518,7 +554,7 @@ it('generates directly on click without a password dialog or revealing the origi
 })
 
 it('shows a generation error and permits retry without a password dialog', async () => {
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.7.8' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.7.8'))
   vi.mocked(issueKeyEnrollment).mockRejectedValueOnce({ status: 403 })
   const wrapper = mountPage()
   await flushPromises()
@@ -532,7 +568,7 @@ it('shows a generation error and permits retry without a password dialog', async
 })
 
 it('prevents duplicate issuance and ignores an old result after switching keys', async () => {
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.7.8' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.7.8'))
   let finishFirst!: (value: Awaited<ReturnType<typeof issueKeyEnrollment>>) => void
   let finishSecond!: (value: Awaited<ReturnType<typeof issueKeyEnrollment>>) => void
   vi.mocked(issueKeyEnrollment)
@@ -563,7 +599,7 @@ it('prevents duplicate issuance and ignores an old result after switching keys',
 })
 
 it('cancels generation when leaving the page and ignores a late failure', async () => {
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.7.8' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.7.8'))
   let fail!: (reason: unknown) => void
   vi.mocked(issueKeyEnrollment).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
   const wrapper = mountPage()
@@ -580,7 +616,7 @@ it('cancels generation when leaving the page and ignores a late failure', async 
 it('automatically applies the enabled HTTPS exception to a LAN origin without a platform or token prompt', async () => {
   const origin = 'https://192.168.31.90:11443'
   vi.stubGlobal('location', new URL(origin))
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.7.9', compatibilityOrigin: origin })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.7.9', { compatibilityOrigin: origin }))
   const wrapper = mountPage([key], false)
   await flushPromises()
   await generatePrompt(wrapper)
@@ -597,7 +633,7 @@ it('automatically applies the enabled HTTPS exception to a LAN origin without a 
 
 it('does not silently enable a certificate exception for loopback', async () => {
   vi.stubGlobal('location', new URL('https://localhost:11443'))
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.7.9' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.7.9'))
   const wrapper = mountPage()
   await flushPromises()
   await generatePrompt(wrapper)
@@ -607,7 +643,7 @@ it('does not silently enable a certificate exception for loopback', async () => 
 
 it('fails closed in an insecure context when no matching deployment exception is enabled', async () => {
   vi.stubGlobal('location', new URL('https://192.168.31.90:11443'))
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.7.9', compatibilityOrigin: 'https://other.example.test' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.7.9', { compatibilityOrigin: 'https://other.example.test' }))
   const wrapper = mountPage([key], false)
   await flushPromises()
   expect(wrapper.get('button[native-type="submit"]').attributes('disabled')).toBeDefined()
@@ -619,22 +655,29 @@ it('fails closed in an insecure context when no matching deployment exception is
 it('renders the concise Chinese prompt with key lifetime separate from the masked grant and countdown', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
   vi.setSystemTime(new Date('2026-12-07T08:00:00Z'))
-  vi.mocked(readCodexRelease).mockResolvedValue({ version: '0.7.9' })
+  vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.7.9'))
   const code = `hfl_connect_${'d'.repeat(64)}`
   vi.mocked(issueKeyEnrollment).mockResolvedValue({ connection_code: code, expires_at: '2026-12-07T08:30:00Z' })
   const wrapper = mountPage([{ ...key, expires_at: '2027-01-07T03:00:00Z' }], true, 'zh-hans')
   await flushPromises()
   await generatePrompt(wrapper)
   const preview = wrapper.get('pre').text()
-  expect(preview).toContain(zh.agentIntegration.universalPrompt.split('\n')[0])
+  expect(preview).toContain(zh.agentIntegration.platformInstallPrompt.split('\n')[0])
   expect(preview).toContain(zh.agentIntegration.strictPromptNote)
-  const quickStartLines = zh.agentIntegration.universalPrompt.split('\n').filter(line => /^\d+\. /.test(line)).slice(-8)
-  expect(quickStartLines).toHaveLength(8)
-  for (const line of quickStartLines) expect(preview).toContain(line)
+  const explicitApproval = String.fromCodePoint(0x672c, 0x63d0, 0x793a, 0x8bcd, 0x5df2, 0x660e, 0x786e, 0x6388, 0x6743)
+  const waitForUserApproval = String.fromCodePoint(0x7b49, 0x5f85, 0x7528, 0x6237, 0x6279, 0x51c6)
+  expect(preview).toContain(explicitApproval)
+  expect(preview).not.toContain(waitForUserApproval)
+  const actualChanges = String.fromCodePoint(0x5b9e, 0x9645, 0x53d8, 0x66f4)
+  const rollbackSteps = String.fromCodePoint(0x56de, 0x6eda, 0x6b65, 0x9aa4)
+  expect(preview).not.toContain(actualChanges)
+  expect(preview).not.toContain(rollbackSteps)
+  expect(zh.agentIntegration.platformInstallPrompt.split('\n').filter(line => /^\d+\. /.test(line))).toHaveLength(0)
+  expect(preview).toContain(zh.agentIntegration.platformInstallPrompt.split('\n')[0])
   expect(preview).not.toContain('Show both levels of the help menu together.')
   const remaining = ([['day', 30], ['hour', 19]] as const).map(([unit, value]) =>
     new Intl.NumberFormat('zh-hans', { style: 'unit', unit, unitDisplay: 'long' }).format(value)).join(' ')
-  expect(preview.split('\n').at(-1)).toBe(zh.agentIntegration.universalPrompt.split('\n').at(-1)!
+  expect(preview.split('\n').at(-1)).toBe(zh.agentIntegration.platformInstallPrompt.split('\n').at(-1)!
     .replace('{keyValidity}', zh.agentIntegration.keyValidityRemaining.replace('{remaining}', remaining)))
   expect(wrapper.html()).not.toContain(code)
   expect(preview).not.toContain('30:00')

@@ -8,8 +8,10 @@ import json
 from pathlib import Path
 import ssl
 import tempfile
+import tarfile
 
 from smoke import smoke
+from stage_release import SKILL_FILES
 
 BASE = "/api/v1/agent-integration/plugin-release/"
 MODULE = Path(__file__).resolve().parents[1]
@@ -39,10 +41,12 @@ def download(port, path, limit):
 def verify(port):
     version = json.loads((MODULE / "package/plugin.json").read_text(encoding="utf-8"))["version"]
     name = "hfl-codex-marketplace-{}-source.tar.gz".format(version)
+    skill_name = "hfl-skill-cli-{}.tar.gz".format(version)
     manifest = json.loads(download(port, "", 16384))
     if (manifest.get("format") != "skill-cli-v1" or manifest.get("enrollment") != "stdin-v1"
-            or manifest.get("version") != version or set(manifest.get("artifacts", {})) != {"source"}
-            or manifest["artifacts"]["source"]["filename"] != name):
+            or manifest.get("version") != version or set(manifest.get("artifacts", {})) != {"source", "skill_cli"}
+            or manifest["artifacts"]["source"]["filename"] != name
+            or manifest["artifacts"]["skill_cli"]["filename"] != skill_name):
         raise ValueError("HFL is not serving the expected bundled Skill release")
     if download(port, "install.sh", 131072) != INSTALLER.read_bytes():
         raise ValueError("The HFL-hosted installer does not match the release source")
@@ -60,7 +64,26 @@ def verify(port):
         archive = Path(temp) / name
         archive.write_bytes(contents)
         smoke(archive, marketplace=True, expected_source=MODULE / "package")
-    print("HFL-hosted Codex Skill {} verified: {}".format(version, digest))
+    skill_contents = download(port, "artifacts/" + skill_name, 1024 * 1024)
+    skill_digest = hashlib.sha256(skill_contents).hexdigest()
+    if skill_digest != manifest["artifacts"]["skill_cli"]["sha256"]:
+        raise ValueError("The HFL-hosted shared Skill checksum does not match the manifest")
+    with tempfile.TemporaryDirectory() as temp:
+        archive = Path(temp) / skill_name
+        archive.write_bytes(skill_contents)
+        with tarfile.open(archive, "r:gz") as bundle:
+            names = set()
+            for member in bundle:
+                if not member.isfile() or member.name in names:
+                    raise ValueError("Unexpected shared Skill package content")
+                names.add(member.name)
+                source = MODULE / "package" / member.name
+                if (not source.is_file() or bundle.extractfile(member).read() != source.read_bytes()
+                        or member.mode != (0o755 if member.name == "skills/hfl-backup-ops/scripts/hflctl" else 0o644)):
+                    raise ValueError("Shared Skill package content differs from the approved source")
+            if names != SKILL_FILES:
+                raise ValueError("Shared Skill package contents do not match the approved layout")
+    print("HFL-hosted Codex and shared Skill {} verified: {}, {}".format(version, digest, skill_digest))
 
 
 def main():

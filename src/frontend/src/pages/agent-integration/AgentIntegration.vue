@@ -7,12 +7,13 @@ import { currentUser } from '../../composables/useAuth'
 import ModulePage from '../../components/ModulePage.vue'
 import { useAgentIntegrationMenus } from '../../composables/useAgentIntegrationMenus'
 import type { ApiError } from '../../lib/api'
-import { canUseIntegrationEnrollment, codexInstallerURL, issueKeyEnrollment, listIntegrationKeys, readCodexRelease, type IntegrationKey, type IntegrationKeyQuota, type KeyEnrollment } from '../../lib/agentIntegrationApi'
+import { canUseIntegrationEnrollment, codexInstallerURL, issueKeyEnrollment, listIntegrationKeys, readCodexRelease, type AgentPluginRelease, type IntegrationKey, type IntegrationKeyQuota, type KeyEnrollment } from '../../lib/agentIntegrationApi'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import AgentUsageGuide from './AgentUsageGuide.vue'
 import IntegrationKeyDialog from './IntegrationKeyDialog.vue'
 import { pendingInstallPrompt, takeInstallPrompt } from './installPromptIntent'
 import { formatKeyLifetime } from './keyLifetime'
+import { installInstructions } from './platformInstallProfiles'
 
 const { locale, t } = useI18n()
 const route = useRoute()
@@ -37,6 +38,7 @@ const promptGrant = ref<{
   keyExpiresAt: number | null
   expiresAt: number
   version: string
+  skillCliArtifact?: AgentPluginRelease['skillCliArtifact']
   tlsOption: '' | '--allow-unverified-tls'
 }>()
 const generated = computed(() => renderPrompt())
@@ -63,7 +65,7 @@ const compatibilityOrigin = computed(() => release.value?.compatibilityOrigin)
 const secure = computed(() => canUseIntegrationEnrollment(compatibilityOrigin.value))
 const installerURL = codexInstallerURL(instance)
 const tlsOption = computed(() => compatibilityOrigin.value === instance ? '--allow-unverified-tls' : '')
-const canGenerate = computed(() => Boolean(release.value && installerURL))
+const canGenerate = computed(() => Boolean(release.value && installerURL && release.value.skillCliArtifact))
 const releaseLoading = ref(true)
 function refreshClock() {
   now.value = Date.now()
@@ -212,10 +214,12 @@ function completeEnrollment(keyId: string, grant: KeyEnrollment) {
   refreshClock()
   const key = selected.value
   const version = release.value?.version
-  if (enrollmentKeyId.value !== keyId || !version || !installerURL || key?.id !== keyId || !/^hfl_connect_[a-f0-9]{64}$/.test(grant.connection_code)) return
+  const skillCliArtifact = release.value?.skillCliArtifact
+  if (enrollmentKeyId.value !== keyId || !version || !skillCliArtifact || !installerURL
+    || key?.id !== keyId || !/^hfl_connect_[a-f0-9]{64}$/.test(grant.connection_code)) return
   const expiresAt = Date.parse(grant.expires_at)
   if (!(expiresAt > now.value)) return
-  promptGrant.value = { code: grant.connection_code, keyId, keyExpiresAt: key.expiresAt, expiresAt, version, tlsOption: tlsOption.value }
+  promptGrant.value = { code: grant.connection_code, keyId, keyExpiresAt: key.expiresAt, expiresAt, version, skillCliArtifact, tlsOption: tlsOption.value }
 }
 
 function formatKeyValidity(expiresAt: number | null) {
@@ -231,9 +235,17 @@ function renderPrompt(maskCode = false) {
   const grant = promptGrant.value
   if (!grant || now.value >= grant.expiresAt) return ''
   const code = maskCode ? `${grant.code.slice(0, 16)}${'*'.repeat(grant.code.length - 20)}${grant.code.slice(-4)}` : grant.code
-  return t('agentIntegration.universalPrompt', {
+  if (!grant.skillCliArtifact) return ''
+  const artifactURL = `${instance}/api/v1/agent-integration/plugin-release/artifacts/${encodeURIComponent(grant.skillCliArtifact.filename)}`
+  return t('agentIntegration.platformInstallPrompt', {
+    instructions: installInstructions(),
+    artifact: artifactURL,
+    sha256: grant.skillCliArtifact.sha256,
     installer: installerURL,
     args: [grant.tlsOption, `--connect-stdin --key-id "${grant.keyId}"`, `"${instance}"`, `"${grant.version}"`].filter(Boolean).join(' '),
+    keyId: grant.keyId,
+    origin: instance,
+    tlsOption: grant.tlsOption,
     certificateNote: t(grant.tlsOption ? 'agentIntegration.compatibilityPromptNote' : 'agentIntegration.strictPromptNote'),
     connection: t('agentIntegration.localConnectionPrompt', { code }),
     keyValidity: formatKeyValidity(grant.keyExpiresAt),
@@ -320,6 +332,12 @@ async function copyPrompt() {
           <el-alert
             v-if="!release && !releaseLoading"
             :title="t('agentIntegration.sourceMissing')"
+            type="info"
+            :closable="false"
+          />
+          <el-alert
+            v-if="release && !release.skillCliArtifact && !releaseLoading"
+            :title="t('agentIntegration.platformSourceMissing')"
             type="info"
             :closable="false"
           />

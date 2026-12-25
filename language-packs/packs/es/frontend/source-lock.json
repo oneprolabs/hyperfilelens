@@ -10607,7 +10607,7 @@
   "nodeCache.readiness.help": "e12429e265187f640540d5d5196817c8f5a59ad445412909975e6cdcc18eb3d2",
   "ops.task.failureDetails.cache.unavailableTitle": "d4519a0bd0283493b94e1bab0d02df2bc0277cfbdcafbe4d6996e248d032d722",
   "ops.task.failureDetails.cache.unavailableDescription": "afe31da602f1aecf6b776fad2c0cecec7dfebf913973dba7eca88727d86183f7",
-  "agentIntegration.autoPromptEmpty": "85c2b956d8f66fd5e46c46e4ac78804e90b24081b49fd960b19b06cd03acb3c3",
+  "agentIntegration.autoPromptEmpty": "dcef81b655c2bc803d5fdf7d42bd2de9a303e5002fe46b21ce7569a15c0d048c",
   "agentIntegration.title": "24d063b596bed2725f083b47cfe8b2a662e1f045586523e30097d83a8b868f77",
   "agentIntegration.keys": "56c9443644ffc8cb8f275ea03fe22b55508462453d5c826c1f3136d29ea8e4dc",
   "agentIntegration.audit": "c8c084d30f194a9b6713aa700f259b280daa27fbec12826fb3a6826ab5397275",
@@ -10696,7 +10696,7 @@
   "agentIntegration.installPromptPasteStep": "6a9a97c1c70067fc84245639acf08dbe34bba1e5ee0290ccef1fc5be69601904",
   "agentIntegration.installPromptConnectStep": "7729a8d0d37e197ce6a52594dff95e0da589376ae6f43e40c171b8537431690f",
   "agentIntegration.installPromptTokenNote": "463930237c9d5361e23614a7d1d2afa0c99cdf42ab50a4a5db2fbd33dda300be",
-  "agentIntegration.sourceMissing": "9ce6f7b2fae45a73ae797a471e1af768c1f1a353175364930ce476129e6828a9",
+  "agentIntegration.sourceMissing": "dc68610894fee01293c43c13e75501e469ca04bc8d32572a35ddda2a802291f7",
   "agentIntegration.more": "149682255a9fc3dc7cb366f6a244422d7e0a9782d90a0c3bbcfb7dbbdf57f8a0",
   "agentIntegration.enable": "992e91e5c8cdb4be1ba11d9ba0ead16ecc43ba3231652481845b26d9e71fb5e8",
   "agentIntegration.disable": "25c7e3a25198ed22c203dd243d923195461996a50a8751a29031589c57bcc2c6",
@@ -10771,5 +10771,7 @@
   "protection.backupsPage.deleteReasonBackgroundOperation": "17a7345fe6a0e0b9e97222885b8522898725386b8b60a80659df48f7025daf67",
   "protection.backupsPage.deleteReasonSnapshotDelete": "81d7127f6ade7f54d86fecbd2a1a19cf2eb364b54f95d1c132d17a075ca995a3",
   "protection.backupsPage.deleteReasonBackupPrepare": "cd5f3d80c3d8989b7628f2046cff3ac276e51d187504e4a5275c0c93eeb9bd67",
-  "protection.backupsPage.deleteReasonHostOperation": "eb8de7c321889fcef475c3fba828eb800d6b165145f1d8076b16ead6508b3479"
+  "protection.backupsPage.deleteReasonHostOperation": "eb8de7c321889fcef475c3fba828eb800d6b165145f1d8076b16ead6508b3479",
+  "agentIntegration.platformSourceMissing": "76bb93a62c7fd0ad317832c06f4d1a0039c865076b30a2a10f954c063b72ef59",
+  "agentIntegration.platformInstallPrompt": "902b1e3cc610c04c1729f27b31a55c6e2ad90fe41b15d4444148b7cb9eab630f"
 }
