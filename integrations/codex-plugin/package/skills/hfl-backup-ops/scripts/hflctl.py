@@ -35,6 +35,9 @@ OAUTH_ACCESS = re.compile(r"hfl_oauth_at_[0-9a-f]{64}")
 OAUTH_REFRESH = re.compile(r"hfl_oauth_rt_[0-9a-f]{64}")
 OAUTH_CODE = re.compile(r"hfl_oauth_code_[0-9a-f]{64}")
 SECRET = re.compile(r"hfl_(?:api|connect|oauth_(?:at|rt|code))_[0-9a-f]{64}", re.IGNORECASE)
+WINDOWS_DRIVE_RELATIVE = re.compile(r"^[A-Za-z]:(?:$|[^\\/])")
+WINDOWS_PATH_SEARCH_MAX_DIRECTORIES = 128
+WINDOWS_PATH_SEARCH_MAX_PAGES = 8
 SAAS_ORIGIN = "https://app.hyperfilelens.com"
 MARKET_BUILD = False
 PREVIEW_CA = None
@@ -66,6 +69,32 @@ class InvalidConfigurationConfirmation(Failure):
 
 class SaaSLoginRequired(Failure):
     """Missing or definitively rejected SaaS authorization, not a network failure."""
+
+
+SHELL_DAMAGED_WINDOWS_PATH = (
+    "Use a canonical absolute Windows path such as C:\\ or E:\\folder. When invoking hflctl "
+    "from a shell, quote Windows paths so backslashes survive: use single quotes on "
+    "macOS/Linux or double quotes in PowerShell. Values such as C: or E:folder have lost "
+    "their drive separator."
+)
+
+
+def validate_wizard_path_arguments(args):
+    values = []
+    for name in ("path", "source_path", "target_path", "repository_path"):
+        value = getattr(args, name, None)
+        if isinstance(value, str):
+            values.append(value)
+        elif isinstance(value, list):
+            values.extend(item for item in value if isinstance(item, str))
+    for name in ("add_paths", "remove_paths"):
+        values.extend(item for item in (getattr(args, name, None) or []) if isinstance(item, str))
+    for mapping in getattr(args, "mappings", None) or []:
+        if isinstance(mapping, dict):
+            values.extend(mapping.get(name) for name in ("source_path", "target_path")
+                          if isinstance(mapping.get(name), str))
+    if any(WINDOWS_DRIVE_RELATIVE.match(value) for value in values):
+        raise Failure(SHELL_DAMAGED_WINDOWS_PATH)
 
 
 RECONNECT = "Generate a complete installation and connection prompt in HFL and use it to reconnect in a local agent session."
@@ -480,6 +509,115 @@ class Client:
     def directory_inventory(self, key, queries):
         return self.request("wizard/path-inventory/", key, payload={"queries": queries}, timeout=60)
 
+    def _path_inventory_result(self, key, source_id, path, *, cursor=""):
+        data = self.directory_inventory(key, [
+            {"source_id": source_id, "path": path, "limit": 100, "cursor": cursor},
+        ])
+        results = data.get("results")
+        if not isinstance(results, list) or len(results) != 1:
+            raise Failure("HFL did not return the requested directory listing.")
+        result = results[0]
+        if (not isinstance(result, dict) or result.get("source_id") != source_id
+                or result.get("requested_path") != path
+                or result.get("state") not in ("listed", "unavailable")
+                or (result["state"] == "listed" and not isinstance(result.get("entries"), list))):
+            raise Failure("HFL did not return the requested directory listing.")
+        return result
+
+    def _complete_path_inventory(self, key, source_id, path):
+        entries = []
+        cursor = ""
+        for _ in range(WINDOWS_PATH_SEARCH_MAX_PAGES):
+            result = self._path_inventory_result(key, source_id, path, cursor=cursor)
+            if result["state"] != "listed":
+                return result, False
+            entries.extend(result["entries"])
+            if not result.get("has_more"):
+                return dict(result, entries=entries), True
+            next_cursor = result.get("next_cursor")
+            if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
+                return result, False
+            cursor = next_cursor
+        return result, False
+
+    def recover_windows_drive_path(self, key, source_id, damaged_path):
+        drive = damaged_path[0].upper() + ":\\"
+        suffix = damaged_path[2:].casefold()
+        if not suffix:
+            root, complete = self._complete_path_inventory(key, source_id, drive)
+            if complete and root["state"] == "listed":
+                return drive
+            return None
+
+        root, complete = self._complete_path_inventory(key, source_id, drive)
+        if not complete or root["state"] != "listed":
+            return None
+        pending = []
+        for entry in root["entries"]:
+            if (isinstance(entry, dict) and entry.get("path_type") == "directory"
+                    and entry.get("selectable") is True and entry.get("protected") is not True
+                    and isinstance(entry.get("path"), str) and isinstance(entry.get("name"), str)
+                    and entry["name"]):
+                flattened = entry["name"].casefold()
+                if suffix.startswith(flattened):
+                    pending.append((entry["path"], flattened, 1))
+
+        candidates = set()
+        inspected = 1
+        while pending:
+            path, flattened, depth = pending.pop()
+            if flattened == suffix:
+                candidates.add(path)
+                if len(candidates) > 1:
+                    return None
+                continue
+            if depth >= 16:
+                return None
+            inspected += 1
+            if inspected > WINDOWS_PATH_SEARCH_MAX_DIRECTORIES:
+                return None
+            listing, complete = self._complete_path_inventory(key, source_id, path)
+            if not complete or listing["state"] != "listed":
+                return None
+            for entry in listing["entries"]:
+                if (not isinstance(entry, dict) or entry.get("path_type") != "directory"
+                        or entry.get("selectable") is not True or entry.get("protected") is True
+                        or not isinstance(entry.get("path"), str) or not isinstance(entry.get("name"), str)
+                        or not entry["name"]):
+                    continue
+                child_flattened = flattened + entry["name"].casefold()
+                if suffix.startswith(child_flattened):
+                    pending.append((entry["path"], child_flattened, depth + 1))
+        if len(candidates) != 1:
+            return None
+        return candidates.pop()
+
+    def directory_inventory_with_path_recovery(self, key, queries):
+        damaged = [query for query in queries if WINDOWS_DRIVE_RELATIVE.match(query["path"])]
+        if not damaged:
+            return self.directory_inventory(key, queries)
+        if (len(queries) != 1 or len(damaged) != 1 or queries[0].get("cursor")
+                or not 0 < queries[0]["source_id"] < 2**63):
+            raise Failure(SHELL_DAMAGED_WINDOWS_PATH)
+        query = queries[0]
+        resolved = self.recover_windows_drive_path(key, query["source_id"], query["path"])
+        if resolved is None:
+            raise Failure(SHELL_DAMAGED_WINDOWS_PATH)
+        confirmed = self.directory_inventory(key, [{**query, "path": resolved}])
+        results = confirmed.get("results")
+        root = None
+        if isinstance(results, list) and len(results) == 1 and isinstance(results[0], dict):
+            root = results[0].get("root")
+        if (not isinstance(results, list) or len(results) != 1 or not isinstance(results[0], dict)
+                or results[0].get("state") != "listed" or results[0].get("requested_path") != resolved
+                or not isinstance(root, dict) or root.get("path") != resolved
+                or root.get("selectable") is not True or root.get("protected") is True):
+            raise Failure("The recovered Windows path could not be confirmed by the Agent. Re-enter the exact path with shell quoting.")
+        confirmed["path_recovery"] = {"status": "resolved", "submitted_path": query["path"],
+                                      "resolved_path": resolved,
+                                      "confirmation": "agent_directory_listing"}
+        return confirmed
+
     def configuration_directories(self, key, source_id):
         def listing(path):
             data = self.directory_inventory(key, [
@@ -523,6 +661,8 @@ class Client:
         if self.standalone:
             raise Failure("Wizard preparation requires a verified HTTPS connection; reconnect without standalone mode.")
         operation = args.wizard_action
+        if operation != "paths":
+            validate_wizard_path_arguments(args)
         if operation == "help":
             return self.request("wizard/help/", key)
         if operation == "repository-options":
@@ -592,7 +732,7 @@ class Client:
                        for identifier in identifiers for path in paths]
             if any(SECRET.search(query["path"]) or SECRET.search(query["cursor"]) for query in queries):
                 raise Failure("Do not put credentials in directory requests.")
-            return self.directory_inventory(key, queries)
+            return self.directory_inventory_with_path_recovery(key, queries)
         if operation == "candidates":
             if args.kind == "restore_snapshot" and (args.source_id is None or args.name is not None):
                 raise Failure("Select a configured restore source ID before listing one-time restore snapshots.")
