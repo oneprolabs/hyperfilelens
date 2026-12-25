@@ -545,6 +545,7 @@ export type BackupSourceDeleteReason = {
   reference_id?: string
   reference_task_type?: string
   blocking_task_uuid?: string
+  transient?: boolean
 }
 
 export type BackupSourceDeletePreflight = {

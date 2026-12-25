@@ -10759,5 +10759,12 @@
   "insight.copilot.snapshotUpdatePolicy": "6d6525afd57fb169f37e20379b09375947c58caab8239c679e14e2e07bc10ccf",
   "insight.copilot.snapshotUpdateFollowLatest": "bdeb29eeb7d94baeb6953199f746b056b0fc13575c30fe7c13e45772c5b91222",
   "insight.copilot.snapshotUpdateSelectedOnly": "25fe8ac5b831cefbeb02bb532b86f5d75c9fd868fdc9227e7a1d058adc93b8dd",
-  "insight.copilot.autoUpdateSelectSnapshotHint": "397879584e07ea07db4e76ad5852e575dffbcc743876f0143c9fe168936e536f"
+  "insight.copilot.autoUpdateSelectSnapshotHint": "397879584e07ea07db4e76ad5852e575dffbcc743876f0143c9fe168936e536f",
+  "protection.backupsPage.deleteBackgroundCheckPending": "10675284f92b0330dbf3be5f2d22db36860cc3646f372e34130df81eb54b4b49",
+  "protection.backupsPage.deleteBackgroundCheckTimedOut": "2bed26b354cdcdcf1b301db971b30ad1acdb7ff2dbddc2bc6848cdf6af972622",
+  "protection.backupsPage.deleteReasonPolicySync": "d1a5d0fbeea1748c700dc2000644d2e5ac992bc77db705283c6dc09dce65f0a4",
+  "protection.backupsPage.deleteReasonBackgroundOperation": "17a7345fe6a0e0b9e97222885b8522898725386b8b60a80659df48f7025daf67",
+  "protection.backupsPage.deleteReasonSnapshotDelete": "81d7127f6ade7f54d86fecbd2a1a19cf2eb364b54f95d1c132d17a075ca995a3",
+  "protection.backupsPage.deleteReasonBackupPrepare": "cd5f3d80c3d8989b7628f2046cff3ac276e51d187504e4a5275c0c93eeb9bd67",
+  "protection.backupsPage.deleteReasonHostOperation": "eb8de7c321889fcef475c3fba828eb800d6b165145f1d8076b16ead6508b3479"
 }

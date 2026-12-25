@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 _SOURCE_UNREGISTER_LEASE_SECONDS = 5 * 60
 _SOURCE_UNREGISTER_CONFLICT_RETRY_SECONDS = 3
 _SOURCE_UNREGISTER_LEASE_KEY = "_advance_lease"
+_TRANSIENT_UNREGISTER_WAIT_KEY = "_transient_wait_until"
+_TRANSIENT_UNREGISTER_RETRY_SECONDS = 2
 
 
 class SourceUnregisterCeleryTask(CeleryTask):
@@ -179,6 +181,42 @@ def queue_source_unregister_task(*, task_id: int, countdown_seconds: int = 0) ->
     )
 
 
+def _nudge_pending_source_unregister_dispatch(*, task_id: int) -> None:
+    """Make a pending unregister eligible for durable dispatch redelivery."""
+    try:
+        from apps.source.models import SourceUnregisterDispatch
+        from apps.task.models import Task
+
+        SourceUnregisterDispatch.objects.filter(
+            task_id=int(task_id),
+            task__status=Task.Status.PENDING,
+        ).update(next_attempt_at=timezone.now())
+    except Exception:
+        logger.exception(
+            "failed to nudge pending source unregister dispatch task id=%s",
+            task_id,
+        )
+
+
+def _requeue_waiting_source_unregister(
+    *,
+    task_id: int,
+    countdown_seconds: int,
+) -> None:
+    """Retry a waiting unregister without failing the still-pending domain task."""
+    try:
+        queue_source_unregister_task(
+            task_id=int(task_id),
+            countdown_seconds=int(countdown_seconds),
+        )
+    except Exception:
+        logger.exception(
+            "failed to requeue waiting source unregister task id=%s",
+            task_id,
+        )
+        _nudge_pending_source_unregister_dispatch(task_id=int(task_id))
+
+
 @shared_task(
     name="apps.source.tasks.source_unregister.execute_source_unregister_task",
     base=SourceUnregisterCeleryTask,
@@ -207,9 +245,24 @@ def execute_source_unregister_task(self, *, task_id: int) -> dict:
     if not lease.acquired:
         from apps.source.models import SourceUnregisterDispatch
 
-        if task.status in {"waiting", "blocked"} or (
-            task.status == "pending" and SourceUnregisterDispatch.objects.filter(task=task).exists()
-        ):
+        if task.status in {"waiting", "blocked"}:
+            return {
+                "status": str(task.status),
+                "task_id": int(task.id),
+                "idempotent": True,
+            }
+        if task.status == "pending" and SourceUnregisterDispatch.objects.filter(task=task).exists():
+            payload = task.request_payload if isinstance(task.request_payload, dict) else {}
+            if payload.get(_TRANSIENT_UNREGISTER_WAIT_KEY):
+                _requeue_waiting_source_unregister(
+                    task_id=int(task.id),
+                    countdown_seconds=_TRANSIENT_UNREGISTER_RETRY_SECONDS,
+                )
+                return {
+                    "status": "rescheduled",
+                    "task_id": int(task.id),
+                    "retry_in_seconds": _TRANSIENT_UNREGISTER_RETRY_SECONDS,
+                }
             return {
                 "status": str(task.status),
                 "task_id": int(task.id),
@@ -225,6 +278,7 @@ def execute_source_unregister_task(self, *, task_id: int) -> dict:
             "retry_in_seconds": _SOURCE_UNREGISTER_CONFLICT_RETRY_SECONDS,
         }
 
+    result: dict | None = None
     try:
         trace_id = str(task.task_uuid or getattr(self.request, "id", "") or "")
         with celery_trace(
@@ -239,11 +293,12 @@ def execute_source_unregister_task(self, *, task_id: int) -> dict:
                 task.task_uuid,
                 task.organization_id,
             )
-            return run_source_unregister_task(
+            result = run_source_unregister_task(
                 organization_id=int(task.organization_id),
                 task_uuid=str(task.task_uuid),
                 lease_owner_token=lease.owner_token,
             )
+            return result
     except SourceUnregisterLeaseLost:
         queue_source_unregister_task(
             task_id=int(task.id),
@@ -256,6 +311,13 @@ def execute_source_unregister_task(self, *, task_id: int) -> dict:
         }
     finally:
         _release_source_unregister_lease(lease=lease)
+        if isinstance(result, dict) and result.get("result") == "waiting_for_background":
+            _requeue_waiting_source_unregister(
+                task_id=int(task.id),
+                countdown_seconds=int(
+                    result.get("retry_in_seconds") or _TRANSIENT_UNREGISTER_RETRY_SECONDS
+                ),
+            )
 
 
 @shared_task(

@@ -85,8 +85,22 @@ export function unregisterReasonLabel(
       return t('protection.backupsPage.deleteReasonRunningTasks', { name })
     case 'lifecycle_in_progress':
       return t('protection.backupsPage.deleteReasonLifecycleInProgress', { name })
-    case 'node_workload_active':
-      return reason.detail || t('protection.backupsPage.deleteReasonNodeWorkload', { name })
+    case 'node_workload_active': {
+      const kind = reason.reference_task_type || ''
+      if (reason.transient && kind === 'repository.policy.apply') {
+        return t('protection.backupsPage.deleteReasonPolicySync', { name })
+      }
+      if (reason.transient) {
+        return t('protection.backupsPage.deleteReasonBackgroundOperation', { name })
+      }
+      if (kind === 'snapshot.delete') {
+        return t('protection.backupsPage.deleteReasonSnapshotDelete', { name })
+      }
+      if (kind === 'repository.policy.apply') {
+        return t('protection.backupsPage.deleteReasonBackupPrepare', { name })
+      }
+      return t('protection.backupsPage.deleteReasonHostOperation', { name })
+    }
     case 'unmount_failed':
     case 'SOURCE_UNREGISTER_CLEANUP_FAILED':
     case 'nas_umount_retained':

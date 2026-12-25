@@ -40,6 +40,34 @@ from apps.task.services.interface import append_task_step_event, complete_task, 
 
 logger = logging.getLogger(__name__)
 
+
+def _resume_policy_after_reset(
+    *,
+    organization_id: int,
+    source_type: str,
+    source_ref_id: int,
+) -> None:
+    """Resume deferred policy sync after reset no longer owns the source."""
+    try:
+        from apps.protection.services.repository_policy import (
+            queue_active_backup_config_policy_sync_for_source,
+        )
+
+        queue_active_backup_config_policy_sync_for_source(
+            organization_id=organization_id,
+            source_type=source_type,
+            source_ref_id=source_ref_id,
+        )
+    except Exception:
+        logger.exception(
+            "failed to resume repository policy sync after backup config reset "
+            "org_id=%s source=%s:%s",
+            organization_id,
+            source_type,
+            source_ref_id,
+        )
+
+
 _RESET_LOCK_TTL_SECONDS = 7200
 _RESET_TERMINAL = {
     Task.Status.SUCCESS,
@@ -598,6 +626,11 @@ def _run_backup_config_reset_task_locked(
             progress=100,
             result_payload=result,
         )
+        _resume_policy_after_reset(
+            organization_id=organization_id,
+            source_type=source_type,
+            source_ref_id=source_ref_id,
+        )
         return result
     except SnapshotUsageConflict as exc:
         _defer_backup_config_reset_for_remote_work(
@@ -656,6 +689,11 @@ def _run_backup_config_reset_task_locked(
             progress=task.progress,
             error_code="BACKUP_CONFIG_RESET_FAILED",
             error_message=message,
+        )
+        _resume_policy_after_reset(
+            organization_id=organization_id,
+            source_type=source_type,
+            source_ref_id=source_ref_id,
         )
         return {"source_type": source_type, "source_ref_id": source_ref_id, "status": "failed", "error_message": message}
 

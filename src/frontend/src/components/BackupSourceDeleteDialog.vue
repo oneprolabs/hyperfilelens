@@ -75,7 +75,7 @@ const visible = computed({
 })
 const dialogSourceIds = computed(() => frozenSourceIds.value)
 const dialogSources = computed(() => frozenSources.value)
-const { preflight, preflightLoading, offlineRetryPending, preflightError, capabilityCheck, loadPreflight, resetPreflight } =
+const { preflight, preflightLoading, offlineRetryPending, preflightError, capabilityCheck, backgroundCheck, loadPreflight, resetPreflight } =
   useBackupSourceUnregisterPreflight({
     sourceIds: () => dialogSourceIds.value,
     force: () => force.value,
@@ -268,6 +268,7 @@ async function confirmDelete() {
       :preflight-loading="preflightLoading"
       :preflight-error="preflightError"
       :capability-check="capabilityCheck"
+      :background-check="backgroundCheck"
       :loading="loading"
       :previous-failure-loading="failureHistoryLoading"
       :previous-failure-error="failureHistoryFailed"

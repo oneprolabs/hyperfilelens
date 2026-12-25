@@ -17,6 +17,42 @@ from apps.task.models import Task, TaskResource
 
 _ACTIVE_TASK_STATUSES = frozenset({Task.Status.PENDING, Task.Status.RUNNING})
 _LIFECYCLE_NODE_TASK_KINDS = frozenset({"agent.upgrade", "agent.uninstall"})
+_TRANSIENT_UNREGISTER_HELPER_KINDS = frozenset(
+    {"path.size", "path.info", "explorer.list", "repo.status"}
+)
+_CONFIG_REPOSITORY_POLICY_CORRELATION = "protection.repository_policy"
+_REPOSITORY_POLICY_APPLY_KIND = "repository.policy.apply"
+
+
+def is_transient_unregister_node_task(*, kind: str, correlation_type: str = "") -> bool:
+    """Return whether a source-side helper task should only delay deregistration."""
+    normalized_kind = str(kind or "").strip()
+    if normalized_kind in _TRANSIENT_UNREGISTER_HELPER_KINDS:
+        return True
+    return (
+        normalized_kind == _REPOSITORY_POLICY_APPLY_KIND
+        and str(correlation_type or "").strip() == _CONFIG_REPOSITORY_POLICY_CORRELATION
+    )
+
+
+def unregister_node_workload_detail(
+    *,
+    kind: str,
+    transient: bool,
+    source_name: str,
+) -> str:
+    """Return a user-facing unregister blocker without exposing internal kinds."""
+    name = str(source_name or "").strip() or "This host"
+    normalized_kind = str(kind or "").strip()
+    if transient and normalized_kind == _REPOSITORY_POLICY_APPLY_KIND:
+        return f"{name} is synchronizing backup configuration."
+    if transient:
+        return f"{name} is finishing a background operation."
+    if normalized_kind == "snapshot.delete":
+        return f"{name} is still deleting backup snapshots."
+    if normalized_kind == _REPOSITORY_POLICY_APPLY_KIND:
+        return f"{name} is preparing a backup."
+    return f"{name} has an active operation."
 
 
 @dataclass(frozen=True)

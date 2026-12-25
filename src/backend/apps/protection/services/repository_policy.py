@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
+
+from django.db import transaction
 
 from apps.node.services.interface import run_agent_task_sync
 from apps.protection.models import BackupConfig
@@ -10,12 +13,72 @@ from apps.protection.services.backup_source_snapshot import backup_config_direct
 from apps.protection.services.repository_compatibility import validate_backup_repository_compatible
 from apps.source.services.internal.nas_share_path import to_mount_path
 from apps.storage.services.internal.repository_access import repository_uses_bound_proxy
+from apps.task.models import Task
+
+logger = logging.getLogger(__name__)
+
+
+def queue_active_backup_config_policy_sync_for_source(
+    *,
+    organization_id: int,
+    source_type: str,
+    source_ref_id: int,
+) -> None:
+    """Requeue policy sync for configs that remain active after source control ends."""
+    config_ids = list(
+        BackupConfig.objects.filter(
+            organization_id=int(organization_id),
+            source_type=str(source_type),
+            source_ref_id=int(source_ref_id),
+            status=BackupConfig.Status.ACTIVE,
+        ).values_list("id", flat=True)
+    )
+    if not config_ids:
+        return
+
+    def _enqueue() -> None:
+        from apps.protection.tasks.repository_policy import (
+            sync_backup_config_repository_policy_task,
+        )
+
+        for config_id in config_ids:
+            try:
+                sync_backup_config_repository_policy_task.delay(config_id=int(config_id))
+            except Exception:
+                logger.exception(
+                    "failed to resume repository policy sync config_id=%s",
+                    config_id,
+                )
+
+    transaction.on_commit(_enqueue)
 
 
 def sync_backup_config_repository_policy(*, config_id: int) -> dict[str, Any]:
     config = BackupConfig.objects.filter(id=config_id, status=BackupConfig.Status.ACTIVE).first()
     if config is None:
         return {"config_id": config_id, "status": "skipped"}
+    from apps.source.services.internal.source_operation_fence import (
+        active_source_control_task,
+    )
+
+    control_task = active_source_control_task(
+        organization_id=config.organization_id,
+        source_type=config.source_type,
+        source_ref_id=config.source_ref_id,
+    )
+    if control_task is not None:
+        # Do not apply or self-requeue while unregister/reset still owns the
+        # source. Completion resumes remaining active configs.
+        reason = (
+            "source_unregister_in_progress"
+            if control_task.task_type == Task.Type.SOURCE_UNREGISTER
+            else "source_reset_in_progress"
+        )
+        return {
+            "config_id": config.id,
+            "status": "deferred",
+            "reason": reason,
+        }
     target = bt._resolve_execution_target(source_snapshot=config)
     repository = validate_backup_repository_compatible(
         organization_id=config.organization_id,

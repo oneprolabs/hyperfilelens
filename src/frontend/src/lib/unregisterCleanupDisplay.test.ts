@@ -40,6 +40,19 @@ describe('unregister cleanup display', () => {
         .toBe(messages.ops.task.failureDetails.reason.unmount_failed)
       expect(unregisterReasonLabel({ code: 'SOURCE_UNREGISTER_CLEANUP_FAILED', detail: 'Legacy fallback' }, t))
         .toBe(messages.ops.task.failureDetails.reason.SOURCE_UNREGISTER_CLEANUP_FAILED)
+      expect(unregisterReasonLabel({
+        code: 'node_workload_active',
+        detail: 'repository.policy.apply',
+        source_name: 'Source Host',
+        reference_task_type: 'repository.policy.apply',
+        transient: true,
+      }, t)).toBe(t('protection.backupsPage.deleteReasonPolicySync', { name: 'Source Host' }))
+      expect(unregisterReasonLabel({
+        code: 'node_workload_active',
+        detail: 'repository.policy.apply',
+        source_name: 'Source Host',
+        reference_task_type: 'backup.run',
+      }, t)).toBe(t('protection.backupsPage.deleteReasonHostOperation', { name: 'Source Host' }))
       expect(unregisterCleanupText('/srv/Unmount failed/log: unknown vendor error', t))
         .toBe('/srv/Unmount failed/log: unknown vendor error')
       expect(unregisterCleanupText('Unmount failed: device busy on /srv/custom', t))
