@@ -97,7 +97,7 @@ class ConfiguredSourceCliTests(unittest.TestCase):
             "resolved_path": "E:\\TestDirectory\\BackupFolder",
             "confirmation": "agent_directory_listing",
         })
-        self.assertEqual([call.kwargs["payload"]["queries"][0]["path"]
+        self.assertEqual([call[1]["payload"]["queries"][0]["path"]
                           for call in self.client.request.call_args_list], [
             "E:\\", "E:\\TestDirectory", "E:\\TestDirectory\\BackupFolder",
         ])
