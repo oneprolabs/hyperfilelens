@@ -8,6 +8,7 @@ import NotificationChannelEditorPage from './NotificationChannelEditorPage.vue'
 
 const mocks = vi.hoisted(() => ({
   getChannel: vi.fn(), updateChannel: vi.fn(), testChannelConfig: vi.fn(), push: vi.fn(),
+  access: { organization_mode: null as string | null },
 }))
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { id: '7' }, path: '/ops/channels/7/edit' }),
@@ -15,7 +16,7 @@ vi.mock('vue-router', () => ({
 }))
 vi.mock('../../composables/useAuth', async () => {
   const { ref } = await import('vue')
-  return { currentUser: ref(null), getEffectiveOrgKey: () => '' }
+  return { currentUser: ref({ access_profile: mocks.access }), getEffectiveOrgKey: () => '' }
 })
 vi.mock('../../composables/useTenantPermissions', () => ({
   useTenantPermissions: () => ({ has: () => true }),
@@ -53,6 +54,7 @@ function button(wrapper: ReturnType<typeof mount>, text: string) {
 describe('Webhook channel editor', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    mocks.access.organization_mode = null
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
     mocks.getChannel.mockResolvedValue({
@@ -127,6 +129,52 @@ describe('Webhook channel editor', () => {
   })
 
   const publicDestinationRejection = 'Self-service channels require public network destinations.'
+  it('blocks incompatible personal drafts without dropping settings, then sends only after explicit fixes', async () => {
+    vi.stubGlobal('__HFL_EXTENSIONS_FRONTEND__', true)
+    vi.stubGlobal('__HFL_APP_CONFIG__', { personalWebhookEnabled: true })
+    mocks.access.organization_mode = 'personal'
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm')
+    mocks.getChannel.mockResolvedValue({
+      id: 7, name: 'test-webhook', type: 'webhook', enabled: true,
+      config: { url: 'http://192.168.9.156:5000/webhook?test_id=example', method: 'PUT', headers: { 'X-Test-ID': 'example' }, secret: '********' },
+    })
+    const wrapper = await render()
+    const headers = wrapper.get<HTMLTextAreaElement>('[data-notification-channel-field="webhook.headers"] textarea')
+    const url = wrapper.get('[data-notification-channel-field="webhook.url"] input')
+    expect(headers.element.disabled).toBe(true)
+    expect(headers.element.value).toContain('X-Test-ID')
+    expect(wrapper.get('[data-notification-channel-field="webhook.method"] input').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-notification-channel-field="webhook.secret"] input').attributes('disabled')).toBeDefined()
+
+    await url.setValue('https://example.com/webhook')
+    expect(headers.element.disabled).toBe(false)
+    expect(headers.element.value).toContain('X-Test-ID')
+    expect(button(wrapper, en.ops.notification.rewriteSecret)).toBeDefined()
+    await url.setValue('http://192.168.9.156:5000/webhook?test_id=example')
+    await button(wrapper, en.ops.notification.testWebhookDraft).trigger('click')
+    await button(wrapper, en.common.save).trigger('click')
+    expect(mocks.testChannelConfig).not.toHaveBeenCalled()
+    expect(mocks.updateChannel).not.toHaveBeenCalled()
+
+    await button(wrapper, en.ops.notification.personalWebhookUsePost).trigger('click')
+    await button(wrapper, en.ops.notification.personalWebhookClearSecret).trigger('click')
+    await button(wrapper, en.ops.notification.testWebhookDraft).trigger('click')
+    expect(mocks.testChannelConfig).not.toHaveBeenCalled()
+    expect(confirm).not.toHaveBeenCalled()
+    await button(wrapper, en.ops.notification.personalWebhookClearHeaders).trigger('click')
+    await button(wrapper, en.ops.notification.testWebhookDraft).trigger('click')
+    await flushPromises()
+    const config = expect.objectContaining({
+      url: 'http://192.168.9.156:5000/webhook?test_id=example', method: 'POST', headers: {}, clear_secret: true,
+    })
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(mocks.testChannelConfig).toHaveBeenCalledWith(expect.objectContaining({ config }))
+    expect(mocks.updateChannel).not.toHaveBeenCalled()
+    await button(wrapper, en.common.save).trigger('click')
+    await flushPromises()
+    expect(mocks.updateChannel).toHaveBeenCalledWith(7, expect.objectContaining({ config }))
+  })
+
   it.each(['save', 'test'] as const)('shows a private destination rejection beside the URL on %s', async (action) => {
     const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
     const scrollIntoView = vi.fn()

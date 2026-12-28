@@ -1,5 +1,21 @@
 import type { ChannelType } from '../pages/ops/notificationTypes'
 
+export function isPersonalWebhookTarget(value: string): boolean {
+  const target = value.trim()
+  const authority = /^https?:\/\/(\[[0-9a-f:.]+\]|[\d.]+)(?::\d+)?(?:[/?]|$)/i.exec(target)
+  if (!authority || target.includes('#')) return false
+  try {
+    const url = new URL(target)
+    if (url.port === '0') return false
+    if (authority[1].startsWith('[')) return /^\[f[cd]/i.test(url.hostname)
+    if (authority[1] !== url.hostname) return false
+    const [first, second] = url.hostname.split('.').map(Number)
+    return first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168)
+  } catch {
+    return false
+  }
+}
+
 export type NotificationChannelFormState = {
   name: string
   type: ChannelType
