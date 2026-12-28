@@ -4,7 +4,7 @@ import { isAbortError } from '../lib/api'
 
 type Cleanup = () => void
 
-export function usePageRequestScope() {
+export function usePageRequestScope({ abortOnRouteLeave = true }: { abortOnRouteLeave?: boolean } = {}) {
   const controllers = new Map<string, AbortController>()
   const cleanups = new Set<Cleanup>()
 
@@ -73,9 +73,7 @@ export function usePageRequestScope() {
   }
 
   onBeforeUnmount(abortAll)
-  onBeforeRouteLeave(() => {
-    abortAll()
-  })
+  if (abortOnRouteLeave) onBeforeRouteLeave(() => { abortAll() })
 
   return {
     nextSignal,

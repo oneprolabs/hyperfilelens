@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { CheckCircle2, Copy, RefreshCw, Search, XCircle } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
@@ -9,27 +9,35 @@ import HflTablePanel from '../../components/HflTablePanel.vue'
 import AlertPolicyTypeLabel from '../../components/AlertPolicyTypeLabel.vue'
 import { useOpsMenus } from '../../composables/useOpsMenus'
 import { useDebouncedAction } from '../../composables/useDebouncedAction'
+import { usePageRequestScope } from '../../composables/usePageRequestScope'
 import { useResponsiveDrawerWidth } from '../../composables/useResponsiveDrawerWidth'
 import { useAlertPolicyLabels } from '../../composables/useAlertPolicyLabels'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { formatLocalDateTime } from '../../lib/dateTime'
+import { toApiError } from '../../lib/errors/normalizer'
 import { alertStatusTagAttrs, lifecycleStatusTagAttrs, severityStatusTagAttrs } from '../../lib/statusTag'
-import { listChannelOptions, listLogs, logStats, type NotificationLog } from '../../lib/notificationApi'
+import { listChannelOptions, listLogs, logSummary, type NotificationLog, type NotificationLogSummary } from '../../lib/notificationApi'
 import { operationalSearchAliases, taskAlertDisplay } from '../../lib/operationalEventDisplay'
 
 const { t, te } = useI18n()
 const opsMenus = useOpsMenus()
 const { drawerSize: detailDrawerSize } = useResponsiveDrawerWidth()
 const { resourceTypeLabel, policyTypeOptions } = useAlertPolicyLabels()
-const { schedule: scheduleFilterSearch, runNow: runFilterSearch } = useDebouncedAction(() => applyFilters())
+const { schedule: scheduleFilterSearch, runNow: runFilterSearch, cancel: cancelFilterSearch } =
+  useDebouncedAction(() => applyFilters())
+// A permission-aware navigation can redirect back to this still-mounted page.
+const pageRequests = usePageRequestScope({ abortOnRouteLeave: false })
+pageRequests.registerCleanup(cancelFilterSearch)
 
 const logs = ref<NotificationLog[]>([])
 const channels = ref<Array<{ id: number; name: string }>>([])
-const stats = ref({ total: 0, success: 0, failed: 0, success_rate: 0 })
+const stats = ref<NotificationLogSummary | null>(null)
+const statsLoading = ref(true)
+const statsError = ref(false)
 const loading = ref(true)
+const listError = ref(false)
 const selected = ref<NotificationLog | null>(null)
 const showDetail = ref(false)
-const skipNextSearchWatch = ref(false)
 const pagination = reactive({ page: 1, pageSize: 20, count: 0 })
 const filters = reactive({
   search: '',
@@ -39,16 +47,17 @@ const filters = reactive({
   type: '',
   severity: '',
 })
-const hasActiveFilters = computed(() => (
-  Boolean(filters.search.trim())
-  || Boolean(filters.channel_id)
-  || Boolean(filters.notification_type)
-  || Boolean(filters.status)
-  || Boolean(filters.type)
-  || Boolean(filters.severity)
-))
+const appliedFilters = shallowRef(filterParams())
+const statsStatus = computed(() => statsLoading.value
+  ? t('common.loading')
+  : statsError.value ? t('errors.generic.loadFailed') : '')
+const hasActiveFilters = computed(() => {
+  const { search, channel_id, notification_type, status, type, severity } = appliedFilters.value
+  return Boolean(search.trim() || channel_id || notification_type || status || type || severity)
+})
 const emptyDescription = computed(() => (
-  hasActiveFilters.value ? t('ops.notification.emptyFilteredDeliveries') : t('ops.notification.emptyDeliveries')
+  listError.value ? t('errors.generic.loadFailed')
+    : hasActiveFilters.value ? t('ops.notification.emptyFilteredDeliveries') : t('ops.notification.emptyDeliveries')
 ))
 
 function formatDate(value?: string) {
@@ -168,45 +177,108 @@ function closeDetail() {
 }
 
 async function loadChannels() {
+  const scope = 'delivery-channels'
+  const signal = pageRequests.nextSignal(scope)
   try {
-    const res = await listChannelOptions({ page_size: 200 })
+    const res = await listChannelOptions({ page_size: 200 }, { signal })
+    if (!pageRequests.isCurrentSignal(scope, signal)) return
     channels.value = res.results.map((c) => ({ id: c.id, name: c.name }))
   } catch {
-    channels.value = []
+    if (pageRequests.isCurrentSignal(scope, signal)) channels.value = []
+  } finally {
+    pageRequests.releaseSignal(scope, signal)
   }
 }
 
-async function fetchData() {
-  loading.value = true
-  try {
-    const params: Record<string, string | number> = {
-      page: pagination.page,
-      page_size: pagination.pageSize,
-      search: filters.search,
-      search_aliases: JSON.stringify(operationalSearchAliases(filters.search, t, 'alert')),
-      channel_id: filters.channel_id,
-      notification_type: filters.notification_type,
-      status: filters.status,
-      type: filters.type,
-      severity: filters.severity,
-    }
-    const [logRes, statRes] = await Promise.all([listLogs(params), logStats(params)])
-    logs.value = logRes.results
-    pagination.count = logRes.count
-    stats.value = statRes
-  } finally {
-    loading.value = false
+function filterParams() {
+  return {
+    ...filters,
+    search_aliases: JSON.stringify(operationalSearchAliases(filters.search, t, 'alert')),
   }
+}
+
+async function loadList() {
+  const scope = 'delivery-list'
+  const signal = pageRequests.nextSignal(scope)
+  loading.value = true
+  listError.value = false
+  const params = {
+    ...appliedFilters.value,
+    page: pagination.page,
+    page_size: pagination.pageSize,
+  }
+  try {
+    const result = await listLogs(params, { signal }).catch((error: unknown) => {
+      if (params.page === 1 || !pageRequests.isCurrentSignal(scope, signal) || toApiError(error).status !== 404) {
+        throw error
+      }
+      // The last page can disappear when records are removed. Retry once without changing filters.
+      pagination.page = 1
+      return listLogs({ ...params, page: 1 }, { signal })
+    })
+    if (!pageRequests.isCurrentSignal(scope, signal)) return
+    logs.value = result.results
+    pagination.count = result.count
+  } catch (error) {
+    if (!pageRequests.isCurrentSignal(scope, signal) || pageRequests.isAbortError(error)) return
+    listError.value = true
+    logs.value = []
+  } finally {
+    if (pageRequests.isCurrentSignal(scope, signal)) loading.value = false
+    pageRequests.releaseSignal(scope, signal)
+  }
+}
+
+async function loadStats() {
+  const scope = 'delivery-stats'
+  const signal = pageRequests.nextSignal(scope)
+  statsLoading.value = true
+  statsError.value = false
+  stats.value = null
+  try {
+    const result = await logSummary(appliedFilters.value, { signal })
+    if (pageRequests.isCurrentSignal(scope, signal)) stats.value = result
+  } catch (error) {
+    if (pageRequests.isCurrentSignal(scope, signal) && !pageRequests.isAbortError(error)) {
+      statsError.value = true
+    }
+  } finally {
+    if (pageRequests.isCurrentSignal(scope, signal)) statsLoading.value = false
+    pageRequests.releaseSignal(scope, signal)
+  }
+}
+
+function refreshData() {
+  if (appliedFilters.value.search !== filters.search) {
+    runFilterSearch()
+    return
+  }
+  void loadList()
+  void loadStats()
 }
 
 function applyFilters() {
+  appliedFilters.value = filterParams()
   pagination.page = 1
-  fetchData()
+  refreshData()
 }
 
 function clearSearch() {
-  skipNextSearchWatch.value = true
+  filters.search = ''
   runFilterSearch()
+}
+
+function changePage(page: number) {
+  if (page === pagination.page) return
+  pagination.page = page
+  void loadList()
+}
+
+function changePageSize(pageSize: number) {
+  if (pageSize === pagination.pageSize) return
+  pagination.pageSize = pageSize
+  pagination.page = 1
+  void loadList()
 }
 
 function openDetail(row: NotificationLog) {
@@ -214,19 +286,21 @@ function openDetail(row: NotificationLog) {
   showDetail.value = true
 }
 
-onMounted(async () => {
-  await loadChannels()
-  await fetchData()
+onMounted(() => {
+  refreshData()
+  void loadChannels()
 })
 
 watch(
   () => filters.search,
-  () => {
-    if (skipNextSearchWatch.value) {
-      skipNextSearchWatch.value = false
-      return
+  value => {
+    if (value === appliedFilters.value.search) {
+      cancelFilterSearch()
+    } else if (value === '') {
+      runFilterSearch()
+    } else {
+      scheduleFilterSearch()
     }
-    scheduleFilterSearch()
   },
 )
 
@@ -243,28 +317,35 @@ watch(
     body-fill
   >
     <div class="hfl-ops-page hfl-ops-page--fill">
-      <div class="hfl-ops-stats-grid hfl-ops-stats-grid--4">
+      <div
+        class="hfl-ops-stats-grid hfl-ops-stats-grid--4"
+        :aria-busy="statsLoading"
+      >
         <OpsStatCard
           :label="t('ops.notification.logsTotal')"
-          :value="stats.total"
+          :value="stats?.total ?? t('common.empty')"
+          :sub="statsStatus"
           tone="primary"
           accent-side="left"
         />
         <OpsStatCard
           :label="t('ops.notification.statusSuccess')"
-          :value="stats.success"
+          :value="stats?.success ?? t('common.empty')"
+          :sub="statsStatus"
           tone="success"
           accent-side="left"
         />
         <OpsStatCard
           :label="t('ops.notification.statusFailed')"
-          :value="stats.failed"
+          :value="stats?.failed ?? t('common.empty')"
+          :sub="statsStatus"
           tone="danger"
           accent-side="left"
         />
         <OpsStatCard
           :label="t('ops.notification.successRate')"
-          :value="`${stats.success_rate}%`"
+          :value="stats ? `${stats.success_rate}%` : t('common.empty')"
+          :sub="statsStatus"
           tone="success"
           accent-side="left"
         />
@@ -365,7 +446,7 @@ watch(
             :title="t('ops.task.btnRefresh')"
             :aria-label="t('ops.task.btnRefresh')"
             :disabled="loading"
-            @click="fetchData"
+            @click="refreshData"
           >
             <RefreshCw
               :size="16"
@@ -532,14 +613,15 @@ watch(
 
         <template #footer>
           <HflPagination
-            v-model:current-page="pagination.page"
-            v-model:page-size="pagination.pageSize"
+            :current-page="pagination.page"
+            :page-size="pagination.pageSize"
             class="hfl-list-footer__pagination"
             layout="total, sizes, prev, pager, next"
             :total="pagination.count"
+            :disabled="loading"
             :page-sizes="[20, 30, 50, 100]"
-            @current-change="fetchData"
-            @size-change="() => { pagination.page = 1; fetchData() }"
+            @update:current-page="changePage"
+            @update:page-size="changePageSize"
           />
         </template>
       </HflTablePanel>

@@ -1,5 +1,6 @@
-from django.utils.dateparse import parse_datetime
+from django.db.models import Count, Q
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
@@ -73,19 +74,28 @@ class NotificationLogViewSet(viewsets.ReadOnlyModelViewSet):
     @action(detail=False, methods=["get"])
     def stats(self, request):
         queryset = self.filter_queryset(self.get_queryset())
-        total = queryset.count()
-        success = queryset.filter(status=NotificationLogStatus.SUCCESS).count()
-        failed = queryset.filter(status=NotificationLogStatus.FAILED).count()
+        counts = queryset.aggregate(
+            total=Count("pk"),
+            success=Count("pk", filter=Q(status=NotificationLogStatus.SUCCESS)),
+            failed=Count("pk", filter=Q(status=NotificationLogStatus.FAILED)),
+        )
+        total, success, failed = counts["total"], counts["success"], counts["failed"]
+        summary = {
+            "total": total,
+            "success": success,
+            "failed": failed,
+            "success_rate": round((success / total) * 100, 2) if total else 0,
+        }
+        if request.query_params.get("projection") == "summary":
+            return Response(summary)
+
         recent_failed = queryset.filter(status=NotificationLogStatus.FAILED).order_by(
             "-sent_at"
         )[:5]
         channel_ids = list(queryset.values_list("channel_id", flat=True).distinct())
         return Response(
             {
-                "total": total,
-                "success": success,
-                "failed": failed,
-                "success_rate": round((success / total) * 100, 2) if total else 0,
+                **summary,
                 "channels": NotificationChannel.objects.filter(
                     id__in=channel_ids
                 ).count(),
