@@ -618,6 +618,7 @@ describe('TaskEventFailureDetails', () => {
           scope: 'personal_subscription',
           quota_type: 'max_storage_bytes',
           user_id: 17,
+          upgrade_available: true,
           used,
           limit,
         },
@@ -630,6 +631,7 @@ describe('TaskEventFailureDetails', () => {
     })
     expect(wrapper.text()).toContain(en.errors.quotaGuidance.backupNotCompleted)
     expect(wrapper.text()).toContain(en.errors.quotaGuidance.storage)
+    expect(wrapper.text()).not.toContain(en.errors.codes.personalQuotaViewPlans)
     expect(wrapper.text()).toContain(en.errors.quotaGuidance.storageUsage
       .replace('{used}', formatQuotaBytes(used))
       .replace('{limit}', formatQuotaBytes(limit)))
@@ -642,6 +644,31 @@ describe('TaskEventFailureDetails', () => {
       expect(wrapper.find('a.task-event-failure__action-link').exists()).toBe(false)
     }
     expect(currentUser.value?.id).toBe(17)
+    wrapper.unmount()
+  })
+
+  it.runIf(__HFL_EXTENSIONS_FRONTEND__)('uses subscription usage as the only action for an owner with billing access', () => {
+    currentUser.value = {
+      id: 17,
+      access_profile: {
+        organization_mode: 'personal', is_organization_member: true, personal_billing_available: true,
+      },
+    } as typeof currentUser.value
+    const wrapper = mount(TaskEventFailureDetails, {
+      props: { metadata: {
+        error_code: 'SUBSCRIPTION.QUOTA_EXCEEDED',
+        error_meta: {
+          scope: 'personal_subscription', quota_type: 'max_storage_bytes', user_id: 17, upgrade_available: true,
+        },
+      } },
+      global: {
+        plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })],
+        stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } },
+      },
+    })
+    expect(wrapper.findAll('a.task-event-failure__action-link').map(link => link.attributes('href')))
+      .toEqual(['/account/subscription/usage'])
+    expect(wrapper.text()).not.toContain(en.errors.codes.personalQuotaViewPlans)
     wrapper.unmount()
   })
 

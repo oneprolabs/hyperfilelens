@@ -87,7 +87,10 @@ export function resolvePersonalQuotaAction(err: unknown, userId: number | undefi
   if (resolveErrorCode(err) !== 'SUBSCRIPTION.QUOTA_EXCEEDED' || meta?.scope !== 'personal_subscription'
     || !userId || meta.user_id !== userId) return null
   const meter = canonicalizeQuotaType(meta.quota_type)
-  if (meter !== 'ai_tokens' && meter !== 'max_storage_bytes') return null
+  // Storage errors may come from a worker or a historical task. The plan
+  // hint they carry is not evidence that a purchase is currently available.
+  if (meter === 'max_storage_bytes') return 'usage'
+  if (meter !== 'ai_tokens') return null
   return meta.upgrade_available === true ? 'plans' : 'usage'
 }
 
