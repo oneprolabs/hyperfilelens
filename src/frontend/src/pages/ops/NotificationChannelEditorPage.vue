@@ -9,6 +9,7 @@ import { ArrowLeft } from 'lucide-vue-next'
 import {
   buildNotificationChannelConfig,
   defaultNotificationChannelForm,
+  isPersonalWebhookTarget,
   loadNotificationChannelConfig,
 } from '../../composables/useNotificationChannelForm'
 import { useNotificationLabels } from '../../composables/useNotificationLabels'
@@ -56,6 +57,21 @@ const webhookDestinationRejected = ref(false)
 const personalWebhookEnabled = computed(() => __HFL_EXTENSIONS_FRONTEND__ && !isPlatformOps.value
   && currentUser.value?.access_profile?.organization_mode === 'personal'
   && window.__HFL_APP_CONFIG__?.personalWebhookEnabled === true)
+const personalWebhookTarget = computed(() => personalWebhookEnabled.value && form.type === 'webhook'
+  && isPersonalWebhookTarget(form.webhook.url))
+const personalWebhookMethodConflict = computed(() => personalWebhookTarget.value && form.webhook.method.toUpperCase() !== 'POST')
+const personalWebhookSecretConflict = computed(() => personalWebhookTarget.value && (
+  Boolean(form.webhook.secret.trim()) || (form.webhook.secret_configured && !form.webhook.secret_editing)
+))
+const personalWebhookHeadersConflict = computed(() => {
+  if (!personalWebhookTarget.value || !form.webhook.headers.trim()) return false
+  try {
+    const headers = JSON.parse(form.webhook.headers)
+    return !headers || typeof headers !== 'object' || Array.isArray(headers) || Object.keys(headers).length > 0
+  } catch {
+    return true
+  }
+})
 const webhookUrlHint = computed(() => t(
   personalWebhookEnabled.value ? 'ops.notification.tipPersonalWebhookUrl'
     : __HFL_EXTENSIONS_FRONTEND__ && !isPlatformOps.value
@@ -404,6 +420,11 @@ function cancelWebhookSecretEdit() {
   form.webhook.secret_editing = false
 }
 
+function clearPersonalWebhookSecret() {
+  form.webhook.secret = ''
+  form.webhook.secret_editing = form.webhook.secret_configured
+}
+
 async function confirmSecretClear(): Promise<boolean> {
   const secret = form.type === 'webhook' ? form.webhook : form.type === 'dingtalk' ? form.dingtalk : null
   if (!secret || !editingId.value ||
@@ -411,8 +432,8 @@ async function confirmSecretClear(): Promise<boolean> {
       secret.secret.trim()) return true
   try {
     await ElMessageBox.confirm(
-      t('ops.notification.emptySecretConfirm'),
-      t('ops.notification.clearSecret'),
+      t(personalWebhookTarget.value ? 'ops.notification.personalWebhookConfirmSecretRemoval' : 'ops.notification.emptySecretConfirm'),
+      t(personalWebhookTarget.value ? 'ops.notification.personalWebhookClearSecret' : 'ops.notification.clearSecret'),
       {
         type: 'warning',
         confirmButtonText: t('ops.notification.clearSecretAction'),
@@ -436,10 +457,10 @@ function locateRequiredField(field: string) {
     const root = pageRef.value || document
     const fieldEl = root.querySelector<HTMLElement>(`[data-notification-channel-field="${field}"]`)
     if (!fieldEl) return
-    fieldEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    fieldEl.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
     window.setTimeout(() => {
       const focusEl = fieldEl.querySelector<HTMLElement>(
-        'input:not([type="hidden"]), textarea, button, [tabindex]:not([tabindex="-1"])',
+        'input:not([type="hidden"]):not(:disabled), textarea:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"]):not(:disabled)',
       )
       focusEl?.focus({ preventScroll: true })
     }, 240)
@@ -492,6 +513,13 @@ function firstMissingField() {
 }
 
 async function validateRequiredFields() {
+  const conflict = personalWebhookMethodConflict.value ? 'webhook.method'
+    : personalWebhookSecretConflict.value ? 'webhook.secret'
+    : personalWebhookHeadersConflict.value ? 'webhook.headers' : ''
+  if (conflict) {
+    locateRequiredField(conflict)
+    return false
+  }
   try {
     await formRef.value?.validate()
     return true
@@ -861,7 +889,10 @@ watch(() => form.webhook.url, () => { webhookDestinationRejected.value = false }
                       :aria-invalid="webhookDestinationRejected || undefined"
                       :aria-describedby="webhookDestinationRejected ? 'webhook-url-hint webhook-url-error' : 'webhook-url-hint'"
                     />
-                    <p id="webhook-url-hint" class="fullscreen-form-field__hint">
+                    <p
+                      id="webhook-url-hint"
+                      class="fullscreen-form-field__hint"
+                    >
                       {{ webhookUrlHint }}
                     </p>
                     <p
@@ -877,10 +908,12 @@ watch(() => form.webhook.url, () => { webhookDestinationRejected.value = false }
                     <el-form-item
                       :label="t('ops.notification.webhookMethod')"
                       class="fullscreen-form-item--in-card"
+                      data-notification-channel-field="webhook.method"
                     >
                       <el-select
                         v-model="form.webhook.method"
                         class="w-full"
+                        :disabled="personalWebhookTarget"
                       >
                         <el-option
                           value="POST"
@@ -891,7 +924,25 @@ watch(() => form.webhook.url, () => { webhookDestinationRejected.value = false }
                           label="PUT"
                         />
                       </el-select>
-                      <p class="fullscreen-form-field__hint">
+                      <p
+                        v-if="personalWebhookTarget"
+                        class="fullscreen-form-field__hint"
+                        :role="personalWebhookMethodConflict ? 'alert' : undefined"
+                      >
+                        {{ t('ops.notification.personalWebhookPostOnly') }}
+                      </p>
+                      <el-button
+                        v-if="personalWebhookMethodConflict"
+                        link
+                        type="primary"
+                        @click="form.webhook.method = 'POST'"
+                      >
+                        {{ t('ops.notification.personalWebhookUsePost') }}
+                      </el-button>
+                      <p
+                        v-if="!personalWebhookTarget"
+                        class="fullscreen-form-field__hint"
+                      >
                         {{ t('ops.notification.tipWebhookMethod') }}
                       </p>
                     </el-form-item>
@@ -918,8 +969,37 @@ watch(() => form.webhook.url, () => { webhookDestinationRejected.value = false }
                   <el-form-item
                     :label="t('ops.notification.formSecret')"
                     class="fullscreen-form-item--in-card"
+                    data-notification-channel-field="webhook.secret"
                   >
-                    <template v-if="!editingId || form.webhook.secret_editing">
+                    <template v-if="personalWebhookTarget">
+                      <el-input
+                        :model-value="personalWebhookSecretConflict ? '••••••••' : ''"
+                        type="password"
+                        disabled
+                      />
+                      <p
+                        class="fullscreen-form-field__hint"
+                        :role="personalWebhookSecretConflict ? 'alert' : undefined"
+                      >
+                        {{ t('ops.notification.personalWebhookNoSecret') }}
+                      </p>
+                      <el-button
+                        v-if="personalWebhookSecretConflict"
+                        link
+                        type="primary"
+                        @click="clearPersonalWebhookSecret"
+                      >
+                        {{ t('ops.notification.personalWebhookClearSecret') }}
+                      </el-button>
+                      <el-button
+                        v-else-if="form.webhook.secret_configured && form.webhook.secret_editing"
+                        link
+                        @click="cancelWebhookSecretEdit"
+                      >
+                        {{ t('common.cancel') }}
+                      </el-button>
+                    </template>
+                    <template v-else-if="!editingId || form.webhook.secret_editing">
                       <el-input
                         v-model="form.webhook.secret"
                         type="password"
@@ -977,10 +1057,22 @@ watch(() => form.webhook.url, () => { webhookDestinationRejected.value = false }
                       type="textarea"
                       :rows="4"
                       :placeholder="t('ops.notification.phWebhookHeaders')"
+                      :disabled="personalWebhookTarget"
                     />
-                    <p class="fullscreen-form-field__hint">
-                      {{ t('ops.notification.tipWebhookHeaders') }}
+                    <p
+                      class="fullscreen-form-field__hint"
+                      :role="personalWebhookHeadersConflict ? 'alert' : undefined"
+                    >
+                      {{ t(personalWebhookTarget ? 'ops.notification.personalWebhookNoHeaders' : 'ops.notification.tipWebhookHeaders') }}
                     </p>
+                    <el-button
+                      v-if="personalWebhookHeadersConflict"
+                      link
+                      type="primary"
+                      @click="form.webhook.headers = ''"
+                    >
+                      {{ t('ops.notification.personalWebhookClearHeaders') }}
+                    </el-button>
                   </el-form-item>
                 </template>
 
