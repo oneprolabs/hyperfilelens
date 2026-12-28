@@ -14,6 +14,7 @@ import { useResponsiveDrawerWidth } from '../../composables/useResponsiveDrawerW
 import { useAlertPolicyLabels } from '../../composables/useAlertPolicyLabels'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { formatLocalDateTime } from '../../lib/dateTime'
+import { toApiError } from '../../lib/errors/normalizer'
 import { alertStatusTagAttrs, lifecycleStatusTagAttrs, severityStatusTagAttrs } from '../../lib/statusTag'
 import { listChannelOptions, listLogs, logSummary, type NotificationLog, type NotificationLogSummary } from '../../lib/notificationApi'
 import { operationalSearchAliases, taskAlertDisplay } from '../../lib/operationalEventDisplay'
@@ -24,7 +25,8 @@ const { drawerSize: detailDrawerSize } = useResponsiveDrawerWidth()
 const { resourceTypeLabel, policyTypeOptions } = useAlertPolicyLabels()
 const { schedule: scheduleFilterSearch, runNow: runFilterSearch, cancel: cancelFilterSearch } =
   useDebouncedAction(() => applyFilters())
-const pageRequests = usePageRequestScope()
+// A permission-aware navigation can redirect back to this still-mounted page.
+const pageRequests = usePageRequestScope({ abortOnRouteLeave: false })
 pageRequests.registerCleanup(cancelFilterSearch)
 
 const logs = ref<NotificationLog[]>([])
@@ -200,12 +202,20 @@ async function loadList() {
   const signal = pageRequests.nextSignal(scope)
   loading.value = true
   listError.value = false
+  const params = {
+    ...appliedFilters.value,
+    page: pagination.page,
+    page_size: pagination.pageSize,
+  }
   try {
-    const result = await listLogs({
-      ...appliedFilters.value,
-      page: pagination.page,
-      page_size: pagination.pageSize,
-    }, { signal })
+    const result = await listLogs(params, { signal }).catch((error: unknown) => {
+      if (params.page === 1 || !pageRequests.isCurrentSignal(scope, signal) || toApiError(error).status !== 404) {
+        throw error
+      }
+      // The last page can disappear when records are removed. Retry once without changing filters.
+      pagination.page = 1
+      return listLogs({ ...params, page: 1 }, { signal })
+    })
     if (!pageRequests.isCurrentSignal(scope, signal)) return
     logs.value = result.results
     pagination.count = result.count
@@ -253,8 +263,13 @@ function applyFilters() {
   refreshData()
 }
 
+function clearSearch() {
+  filters.search = ''
+  runFilterSearch()
+}
+
 function changePage(page: number) {
-  if (page === pagination.page || listError.value) return
+  if (page === pagination.page) return
   pagination.page = page
   void loadList()
 }
@@ -278,7 +293,15 @@ onMounted(() => {
 
 watch(
   () => filters.search,
-  value => value === '' ? runFilterSearch() : scheduleFilterSearch(),
+  value => {
+    if (value === appliedFilters.value.search) {
+      cancelFilterSearch()
+    } else if (value === '') {
+      runFilterSearch()
+    } else {
+      scheduleFilterSearch()
+    }
+  },
 )
 
 watch(
@@ -335,6 +358,7 @@ watch(
             class="hfl-list-search"
             clearable
             :placeholder="t('ops.notification.logsSearch')"
+            @clear="clearSearch"
           >
             <template #prefix>
               <Search class="h-4 w-4 opacity-60" />
@@ -594,7 +618,7 @@ watch(
             class="hfl-list-footer__pagination"
             layout="total, sizes, prev, pager, next"
             :total="pagination.count"
-            :disabled="loading || listError"
+            :disabled="loading"
             :page-sizes="[20, 30, 50, 100]"
             @update:current-page="changePage"
             @update:page-size="changePageSize"

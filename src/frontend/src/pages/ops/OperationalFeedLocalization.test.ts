@@ -5,7 +5,9 @@ import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { defineComponent } from 'vue'
 import { createI18n } from 'vue-i18n'
+import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import HflPagination from '../../components/HflPagination.vue'
 import { en } from '../../locales/en'
 import { currentUser } from '../../composables/useAuth'
 import AlertIncidents from './AlertIncidents.vue'
@@ -22,7 +24,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock('vue-router', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-router')>(),
   useRoute: () => mocks.route, useRouter: () => ({ push: mocks.push, replace: mocks.replace }),
-  onBeforeRouteLeave: vi.fn(),
 }))
 vi.mock('../../composables/useOpsMenus', () => ({ useOpsMenus: () => [] }))
 vi.mock('../../composables/useAuth', async () => {
@@ -64,7 +65,10 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-function render(component: typeof AlertIncidents | typeof Events | typeof Notifications | typeof NotificationRecords | typeof SearchPage) {
+function render(
+  component: typeof AlertIncidents | typeof Events | typeof Notifications | typeof NotificationRecords | typeof SearchPage | typeof RouterView,
+  { router, realPagination = false }: { router?: Router; realPagination?: boolean } = {},
+) {
   const i18n = createI18n({
     legacy: false, locale: 'en', fallbackLocale: 'en',
     messages: {
@@ -76,10 +80,11 @@ function render(component: typeof AlertIncidents | typeof Events | typeof Notifi
   })
   const wrapper = mount(component, {
     global: {
-      plugins: [ElementPlus, i18n],
+      plugins: [ElementPlus, i18n, ...(router ? [router] : [])],
+      components: { HflPagination },
       stubs: {
         ModulePage: { template: '<main><slot /></main>' },
-        HflTablePanel: panel, HflPagination: true, ElDrawer: drawer,
+        HflTablePanel: panel, HflPagination: !realPagination, ElDrawer: drawer,
       },
       directives: { 'table-column-resize': () => undefined, 'table-overflow-title': () => undefined },
     },
@@ -145,6 +150,44 @@ describe('operational feed rendered localization', () => {
     channels.resolve({ results: [] })
   })
 
+  it('keeps delivery requests on a redirect back to the current page and cancels them on unmount', async () => {
+    const rows = deferred<{ count: number; results: object[] }>()
+    const stats = deferred<{ total: number; success: number; failed: number; success_rate: number }>()
+    const later = deferred<{ count: number; results: object[] }>()
+    mocks.logs.mockReturnValueOnce(rows.promise).mockReturnValueOnce(later.promise)
+    mocks.logSummary.mockReturnValueOnce(stats.promise)
+    const location = '/ops/delivery-history'
+    const otherPage = { template: '<div>Other page</div>' }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: location, component: NotificationRecords },
+        { path: '/ops', component: otherPage, beforeEnter: () => location },
+        { path: '/', component: otherPage },
+      ],
+    })
+    await router.push(location)
+    const { wrapper } = render(RouterView, { router })
+    await flushPromises()
+    await router.push('/ops')
+    expect(router.currentRoute.value.path).toBe(location)
+    expect(mocks.logs.mock.calls[0]![1].signal.aborted).toBe(false)
+    expect(mocks.logSummary.mock.calls[0]![1].signal.aborted).toBe(false)
+    rows.resolve({ count: 1, results: [{ id: '1', alert: { title: 'Visible delivery' } }] })
+    stats.resolve({ total: 1, success: 1, failed: 0, success_rate: 100 })
+    await flushPromises()
+    expect(wrapper.get('.hfl-table-name-link').text()).toBe('Visible delivery')
+    expect(wrapper.get('.hfl-ops-stats-grid').attributes('aria-busy')).toBe('false')
+
+    await wrapper.get('.hfl-refresh-button').trigger('click')
+    const signal: AbortSignal = mocks.logs.mock.calls[1]![1].signal
+    expect(signal.aborted).toBe(false)
+    await router.push('/')
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(wrapper.text()).toBe('Other page')
+  })
+
   it('paginates deliveries without fetching the summary again', async () => {
     mocks.logs.mockResolvedValue({ count: 93, results: [] })
     const { wrapper } = render(NotificationRecords)
@@ -159,6 +202,63 @@ describe('operational feed rendered localization', () => {
     ])
     expect(mocks.logSummary).toHaveBeenCalledOnce()
     expect(mocks.logSummary.mock.calls[0]![0]).not.toHaveProperty('page')
+  })
+
+  it('recovers a missing last delivery page with one list-only request for page one', async () => {
+    mocks.logs
+      .mockResolvedValueOnce({ count: 21, results: [] })
+      .mockRejectedValueOnce({ status: 404, message: 'Invalid page.' })
+      .mockResolvedValueOnce({ count: 20, results: [{ id: '1', alert: { title: 'Remaining delivery' } }] })
+    const { wrapper } = render(NotificationRecords, { realPagination: true })
+    await flushPromises()
+    await wrapper.get('button.btn-next').trigger('click')
+    await flushPromises()
+    expect(mocks.logs.mock.calls.map(([params]) => params.page)).toEqual([1, 2, 1])
+    expect(mocks.logs.mock.calls[2]![0]).toEqual({ ...mocks.logs.mock.calls[1]![0], page: 1 })
+    expect(mocks.logSummary).toHaveBeenCalledOnce()
+    expect(wrapper.get('.hfl-table-name-link').text()).toBe('Remaining delivery')
+    expect(wrapper.get('button.btn-prev').attributes('disabled')).toBeDefined()
+  })
+
+  it('allows going back after a delivery page fails to load for a reason other than a missing page', async () => {
+    mocks.logs
+      .mockResolvedValueOnce({ count: 21, results: [] })
+      .mockRejectedValueOnce({ status: 503, message: 'Unavailable' })
+      .mockResolvedValueOnce({ count: 21, results: [{ id: '1', alert: { title: 'Visible delivery' } }] })
+    const { wrapper } = render(NotificationRecords, { realPagination: true })
+    await flushPromises()
+    await wrapper.get('button.btn-next').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Failed to load')
+    expect(mocks.logs).toHaveBeenCalledTimes(2)
+    await wrapper.get('button.btn-prev').trigger('click')
+    await flushPromises()
+    expect(mocks.logs.mock.calls.map(([params]) => params.page)).toEqual([1, 2, 1])
+    expect(wrapper.get('.hfl-table-name-link').text()).toBe('Visible delivery')
+    expect(mocks.logSummary).toHaveBeenCalledOnce()
+  })
+
+  it('clears delivery search immediately once and cancels any pending search', async () => {
+    vi.useFakeTimers()
+    mocks.logs.mockResolvedValue({ count: 0, results: [] })
+    const { wrapper } = render(NotificationRecords)
+    await flushPromises()
+    const input = wrapper.get('.hfl-list-search input')
+    await input.setValue('first')
+    await vi.advanceTimersByTimeAsync(950)
+    await flushPromises()
+    expect(mocks.logs.mock.calls.at(-1)![0].search).toBe('first')
+    await input.setValue('pending')
+    await wrapper.get('.hfl-list-search').trigger('mouseenter')
+    await wrapper.get('.hfl-list-search .el-input__clear').trigger('click')
+    await flushPromises()
+    const queries = ['', 'first', '']
+    expect(mocks.logs.mock.calls.map(([params]) => params.search)).toEqual(queries)
+    expect(mocks.logSummary.mock.calls.map(([params]) => params.search)).toEqual(queries)
+    await vi.advanceTimersByTimeAsync(950)
+    await flushPromises()
+    expect(mocks.logs).toHaveBeenCalledTimes(3)
+    expect(mocks.logSummary).toHaveBeenCalledTimes(3)
   })
 
   it('discards old delivery rows and statistics after a search changes', async () => {
