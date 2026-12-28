@@ -4,6 +4,8 @@ Audit read facade — cross-app callers should use this module only.
 
 from __future__ import annotations
 
+from datetime import datetime, time, timedelta
+
 from django.db.models import QuerySet
 from django.utils import timezone
 
@@ -52,7 +54,10 @@ def audit_statistics(*, org_key: str | None, queryset=None) -> dict:
     qs = audit_logs_queryset(org_key=org_key) if queryset is None else queryset
     total = qs.count()
     today = timezone.now().date()
-    today_count = qs.filter(created_at__date=today).count()
+    tz = timezone.get_current_timezone()
+    start = timezone.make_aware(datetime.combine(today, time.min), tz)
+    end = timezone.make_aware(datetime.combine(today + timedelta(days=1), time.min), tz)
+    today_count = qs.filter(created_at__gte=start, created_at__lt=end).count()
     return {
         "total_count": total,
         "today_count": today_count,
