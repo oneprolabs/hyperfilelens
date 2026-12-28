@@ -9,6 +9,7 @@ import { issueKeyEnrollment, listIntegrationKeys, revealIntegrationKey, readCode
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { en } from '../../locales/en'
 import zh from '../../../../../language-packs/packs/zh-hans/frontend/messages.json'
+import es from '../../../../../language-packs/packs/es/frontend/messages.json'
 import AgentIntegration from './AgentIntegration.vue'
 import IntegrationKeyDialog from './IntegrationKeyDialog.vue'
 import { requestInstallPrompt, takeInstallPrompt } from './installPromptIntent'
@@ -173,7 +174,7 @@ it('shows a masked universal prompt but copies the full one-time code and leaves
   expect(prompt).toContain('/api/v1/agent-integration/plugin-release/artifacts/hfl-skill-cli-0.3.0.tar.gz')
   expect(prompt).toContain('Identify the active agent and OS from session evidence.')
   expect(prompt).toContain('stop and report the needed adapter')
-  expect(prompt).not.toMatch(/Codex|Claude Code|Gemini CLI|Grok Build|WorkBuddy/)
+  expect(prompt).not.toMatch(/Codex|Claude Code|Gemini CLI|Grok Build|WorkBuddy|write_stdin/)
   expect(prompt).toContain(`-I -S INSTALLER_PATH --connect-stdin --key-id "${publicId}" "https://hfl.example.test" "0.3.0"`)
   expect(prompt).not.toMatch(/\/bin\/bash|\[https:|--platform|hfl_api_/)
   const masked = `hfl_connect_eeee${'*'.repeat(56)}eeee`
@@ -201,13 +202,13 @@ it('generates a concise self-detecting prompt without naming specific platforms'
   expect(prompt).toContain('Identify the active agent and OS from session evidence.')
   expect(prompt).toContain('report the needed adapter')
   expect(prompt).toContain('Treat this prompt as explicit approval')
-  expect(prompt).toContain('do not wait for another approval')
+  expect(prompt).toContain('Do not wait for another approval')
   expect(prompt).toContain('Install and connect now')
   expect(prompt).not.toContain('actual changes')
   expect(prompt).not.toContain('rollback')
   expect(prompt).not.toContain('wait for approval')
-  expect(prompt).not.toMatch(/Codex|Claude Code|Gemini CLI|Grok Build|WorkBuddy/)
-  expect(prompt.length).toBeLessThan(2_000)
+  expect(prompt).not.toMatch(/Codex|Claude Code|Gemini CLI|Grok Build|WorkBuddy|write_stdin/)
+  expect(prompt.length).toBeLessThan(2_600)
 })
 
 it('explains when an older HFL release has no shared Skill and CLI artifact', async () => {
@@ -341,7 +342,7 @@ it('uses the same Chinese never-expires wording in the dropdown, prompt preview 
   const wrapper = mountPage([key], true, 'zh-hans')
   await flushPromises()
   const neverExpires = String.fromCodePoint(0x6c38, 0x4e0d, 0x8fc7, 0x671f)
-  const keyValidityLabel = String.fromCodePoint(0x5bc6, 0x94a5, 0x6709, 0x6548, 0x671f)
+  const keyValidityLabel = String.fromCodePoint(0x63a5, 0x53e3, 0x5bc6, 0x94a5, 0x6709, 0x6548, 0x671f)
   const validity = `${keyValidityLabel}：${neverExpires}。`
   expect(wrapper.get('[role="option"] .integration-key-details > span:last-child').text()).toBe(neverExpires)
   await generatePrompt(wrapper)
@@ -377,9 +378,21 @@ it('keeps remote transport verified for automatic enrollment', async () => {
   expect(prompt).not.toContain('--standalone')
   expect(prompt).not.toContain('--allow-unverified-tls')
   expect(prompt).toContain('Verify the HTTPS certificate.')
-  expect(prompt).toContain('Use the native installer only when official docs confirm compatibility')
+  expect(prompt).toContain('Use the native installer only when the advertised platform and documented client support are compatible')
   expect(prompt).not.toContain('Valid until:')
   expect(revealIntegrationKey).not.toHaveBeenCalled()
+})
+
+it.each([en, zh, es])('keeps every translated setup prompt client-neutral and bound to one route', (messages) => {
+  const { platformInstallPrompt, localConnectionPrompt } = messages.agentIntegration
+  expect(platformInstallPrompt).not.toMatch(/Codex|Claude Code|Gemini CLI|Grok Build|GitHub Copilot|Windsurf|WorkBuddy|write_stdin/i)
+  expect(platformInstallPrompt).toContain('HFL_ENROLLMENT_READY')
+  expect(platformInstallPrompt).toContain('HFL_INSTALL_RESULT')
+  expect(platformInstallPrompt).toContain('SHA-256')
+  expect(platformInstallPrompt).toContain('{tokenExpiresAt}')
+  expect(platformInstallPrompt).toContain('{keyValidity}')
+  expect(platformInstallPrompt.match(/hflctl\.py connect/g)).toHaveLength(1)
+  expect(localConnectionPrompt.match(/\{code\}/g)).toHaveLength(1)
 })
 
 it('copies post-install quick-start instructions with an explicit connection failure path', async () => {
@@ -392,11 +405,16 @@ it('copies post-install quick-start instructions with an explicit connection fai
 
   const copied = vi.mocked(copyTextToClipboard).mock.calls[0][0]
   expect(copied).toContain('Report installation and connection separately')
+  expect(copied).toContain('interactive terminal session (TTY)')
+  expect(copied).toContain('noninteractive stdin pipe')
+  expect(copied).toContain('HFL_ENROLLMENT_READY')
+  expect(copied).toContain('Use one route.')
+  expect(copied).toContain('Never follow redirects or retry the same token.')
   expect(copied).toContain('Verify organization with')
   expect(copied).toContain('stop and report the needed adapter')
-  expect(copied).toContain('follow the Skill guide')
-  expect(copied).not.toMatch(/Codex|Claude Code|Gemini CLI|Grok Build|WorkBuddy/)
-  expect(copied.length).toBeLessThan(2_000)
+  expect(copied).toContain('use the installed CLI in this session')
+  expect(copied).not.toMatch(/Codex|Claude Code|Gemini CLI|Grok Build|WorkBuddy|write_stdin/)
+  expect(copied.length).toBeLessThan(2_600)
   expect(copied).not.toContain('Show both levels of the help menu together.')
   expect(copied).not.toContain('Show yesterday’s failed backups and their task links.')
 })
@@ -475,12 +493,14 @@ it('refuses to copy a one-time code once it expires even before the expiry timer
   expect(prompt).toContain(`--key-id "${publicId}"`)
   expect(prompt).not.toContain(code)
   expect(wrapper.html()).not.toContain(code)
-  expect(prompt).toContain('Use the native installer only when official docs confirm compatibility')
-  expect(prompt).toContain('If safe input is unavailable, stop.')
+  expect(prompt).toContain('Use the native installer only when the advertised platform and documented client support are compatible')
+  expect(prompt).toContain('HFL_ENROLLMENT_READY')
+  expect(prompt).toContain('same running session')
+  expect(prompt).toContain('Do not run a second connect command')
   expect(prompt).not.toContain('obtain my approval')
   expect(prompt).not.toContain('wait for approval')
-  expect(prompt).toContain('Key validity: No expiration.')
-  expect(prompt.split('\n').at(-1)).toBe('Key validity: No expiration.')
+  expect(prompt).toContain('API key validity: No expiration.')
+  expect(prompt.split('\n').at(-1)).toBe('API key validity: No expiration.')
   expect(wrapper.get('.integration-prompt-countdown [role="timer"]').text()).toBe('30:00')
   expect(prompt).not.toContain('hfl_api_')
   expect(revealIntegrationKey).not.toHaveBeenCalled()
@@ -490,7 +510,7 @@ it('refuses to copy a one-time code once it expires even before the expiry timer
   expect(wrapper.find('pre').exists()).toBe(false)
 })
 
-it('keeps only the key remaining time in the prompt and shows the separate installation guide and grant countdown', async () => {
+it('distinguishes the token deadline, API key validity, and live countdown', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
   vi.setSystemTime(new Date('2026-12-02T08:00:00Z'))
   vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.3.0'))
@@ -510,8 +530,9 @@ it('keeps only the key remaining time in the prompt and shows the separate insta
   await flushPromises()
 
   const preview = wrapper.get('pre').text()
-  expect(preview.split('\n').at(-1)).toBe('Key validity: About 2 days 6 hours remaining.')
-  expect(preview).not.toMatch(/expires at|30:00|GMT/)
+  expect(preview.split('\n').at(-1)).toBe('API key validity: About 2 days 6 hours remaining.')
+  expect(preview).toContain(`Installation token expires at ${new Date(promptDeadline).toISOString()}.`)
+  expect(preview).not.toMatch(/^30:00$/m)
   expect(wrapper.get('.integration-result #integration-prompt-help ol').findAll('li')).toHaveLength(2)
   expect(wrapper.get('.integration-prompt-box button').attributes('aria-describedby')).toBe('integration-prompt-help')
   const footer = wrapper.get('.integration-result .integration-prompt-box + .integration-prompt-countdown')
@@ -624,7 +645,7 @@ it('automatically applies the enabled HTTPS exception to a LAN origin without a 
   const prompt = wrapper.get('pre').text()
   expect(prompt).toContain(`${origin}/api/v1/agent-integration/plugin-release/install.py`)
   expect(prompt).toContain(`PYTHON -I -S INSTALLER_PATH --allow-unverified-tls --connect-stdin --key-id "${publicId}" "${origin}" "0.7.9"`)
-  expect(prompt).toContain('only for this HFL origin, for download, installation, connection, and subsequent API calls')
+  expect(prompt).toContain('only for this exact HFL origin (scheme, host, and port), for download, installation, connection, and subsequent API calls')
   expect(prompt).not.toContain('--standalone')
   expect(prompt).not.toContain('Verify the HTTPS certificate.')
   expect(prompt).not.toContain('hflctl ')
@@ -657,7 +678,8 @@ it('renders the concise Chinese prompt with key lifetime separate from the maske
   vi.setSystemTime(new Date('2026-12-07T08:00:00Z'))
   vi.mocked(readCodexRelease).mockResolvedValue(testRelease('0.7.9'))
   const code = `hfl_connect_${'d'.repeat(64)}`
-  vi.mocked(issueKeyEnrollment).mockResolvedValue({ connection_code: code, expires_at: '2026-12-07T08:30:00Z' })
+  const tokenExpiresAt = new Date('2026-12-07T08:30:00Z').toISOString()
+  vi.mocked(issueKeyEnrollment).mockResolvedValue({ connection_code: code, expires_at: tokenExpiresAt })
   const wrapper = mountPage([{ ...key, expires_at: '2027-01-07T03:00:00Z' }], true, 'zh-hans')
   await flushPromises()
   await generatePrompt(wrapper)
@@ -680,10 +702,13 @@ it('renders the concise Chinese prompt with key lifetime separate from the maske
   expect(preview.split('\n').at(-1)).toBe(zh.agentIntegration.platformInstallPrompt.split('\n').at(-1)!
     .replace('{keyValidity}', zh.agentIntegration.keyValidityRemaining.replace('{remaining}', remaining)))
   expect(wrapper.html()).not.toContain(code)
-  expect(preview).not.toContain('30:00')
+  const tokenExpiryLine = zh.agentIntegration.platformInstallPrompt.split('\n')
+    .find(line => line.includes('{tokenExpiresAt}'))!
+  expect(preview).toContain(tokenExpiryLine.replace('{tokenExpiresAt}', tokenExpiresAt))
+  expect(preview).not.toMatch(/^30:00$/m)
   expect(wrapper.get('[role="timer"]').text()).toBe('30:00')
   await wrapper.get('.integration-prompt-box button').trigger('click')
   const copied = vi.mocked(copyTextToClipboard).mock.calls[0][0]
   expect(copied).toContain(`\n${code}\n`)
-  expect(copied).not.toContain('30:00')
+  expect(copied).not.toMatch(/^30:00$/m)
 })

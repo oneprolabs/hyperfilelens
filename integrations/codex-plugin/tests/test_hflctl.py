@@ -239,15 +239,22 @@ class ClientTests(unittest.TestCase):
 
     def test_wizard_uses_fixed_routes_and_sends_only_nonsecret_selection(self):
         self.serve({"id": ID, "version": 1, "ready_to_submit": False})
+        # Build the CJK directory name at runtime to exercise Unicode path handling.
+        cjk_directory = bytes.fromhex("e4b8ade69687e6b58be8af95e79baee5bd95").decode("utf-8")
+        paths = ["E:\\" + cjk_directory, r"E:\team files, 2026", r"E:\hfl-bk"]
         args = hflctl.arguments(["wizard", "create", "backup", "--request-id", ID,
-                                 "--source-id", "10", "--source-path", "/data", "--run-now", "no"])
+                                 "--source-id", "10", "--source-paths", *paths[:2],
+                                 "--source-paths", paths[2], "--run-now", "no"])
         self.assertFalse(self.client.wizard(KEY, args)["ready_to_submit"])
         request, kwargs = self.connection.return_value.request.call_args
         self.assertEqual(request, ("POST", "/api/v1/agent-integration/wizard/drafts/"))
         self.assertNotIn(KEY, kwargs["body"].decode())
         self.assertEqual(json.loads(kwargs["body"].decode()), {
-            "request_id": ID, "kind": "backup", "selection": {"source_id": 10, "source_path": "/data", "run_now": False},
+            "request_id": ID, "kind": "backup", "selection": {"source_id": 10, "source_paths": paths, "run_now": False},
         })
+        with self.assertRaisesRegex(hflctl.Failure, "Use --source-paths"):
+            hflctl.arguments(["wizard", "create", "backup", "--request-id", ID,
+                              "--source-id", "10", "--source-path", "/data"])
         self.response.status = 204
         self.assertEqual(self.client.wizard(KEY, hflctl.arguments(["wizard", "cancel", ID])), {"state": "cancelled"})
 
@@ -264,9 +271,30 @@ class ClientTests(unittest.TestCase):
                                                                 "confirmed": "run_existing_backup"})
         self.assertNotIn("test-checklist-token", request_args[1])
 
+    def test_one_time_restore_reconciles_a_lost_response_without_another_write(self):
+        args = hflctl.arguments(["wizard", "submit", ID, "--version", "7", "--confirmed", "restore_once"])
+        receipt = {"draft_id": ID, "version": 7, "operation": "restore_once", "state": "submitted", "task_uuid": ID}
+        partial = {"draft_id": ID, "version": 7, "operation": "restore_once", "state": "restore_not_submitted",
+                   "starts_restore": False, "directories": [{"path": "/restore", "status": "created"}],
+                   "error": {"code": "TARGET_CREATE_TIMEOUT"}}
+        for execution in (receipt, partial, None, {**receipt, "version": 8}):
+            with self.subTest(execution=execution):
+                with patch.object(self.client, "request", side_effect=[
+                    hflctl.UnconfirmedResponse("connection interrupted"),
+                    {"kind": "restore", "id": ID, "version": 7, "execution": execution},
+                ]) as request:
+                    if execution in (receipt, partial):
+                        self.assertEqual(self.client.wizard(KEY, args, confirmation_token="fixture"), execution)
+                    else:
+                        with self.assertRaisesRegex(hflctl.Failure, "submission is unconfirmed"):
+                            self.client.wizard(KEY, args, confirmation_token="fixture")
+                endpoint = "wizard/drafts/" + ID + "/"
+                self.assertEqual([call[0][0] for call in request.call_args_list], [endpoint + "submit/", endpoint])
+                self.assertNotIn("payload", request.call_args_list[1][1])
+
     def test_wizard_configuration_keeps_save_only_distinct_from_first_run(self):
         args = hflctl.arguments(["wizard", "create", "backup", "--request-id", ID, "--source-id", "17",
-                                 "--repository-id", "23", "--source-path", "/data/music", "--configuration-name",
+                                 "--repository-id", "23", "--source-paths", "/data/music", "--configuration-name",
                                  "Music backup", "--run-now", "no"])
         self.assertEqual(hflctl.wizard_selection(args)["configuration_name"], "Music backup")
         self.assertFalse(hflctl.wizard_selection(args)["run_now"])

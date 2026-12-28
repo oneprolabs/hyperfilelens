@@ -248,6 +248,7 @@ function renderPrompt(maskCode = false) {
     tlsOption: grant.tlsOption,
     certificateNote: t(grant.tlsOption ? 'agentIntegration.compatibilityPromptNote' : 'agentIntegration.strictPromptNote'),
     connection: t('agentIntegration.localConnectionPrompt', { code }),
+    tokenExpiresAt: new Date(grant.expiresAt).toISOString(),
     keyValidity: formatKeyValidity(grant.keyExpiresAt),
   })
 }

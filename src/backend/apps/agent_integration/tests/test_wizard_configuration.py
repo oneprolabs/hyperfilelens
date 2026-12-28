@@ -64,10 +64,11 @@ class WizardConfigurationTests(APITestCase):
                                  HFL_INTEGRATION_WIZARD_BACKUP_CONFIG_KEY_IDS=ids if create else set(),
                                  HFL_INTEGRATION_WIZARD_BACKUP_RUN_KEY_IDS=ids if run else set())
 
-    def draft(self, *, run_now=False, legacy_name=True, **extra):
+    def draft(self, *, run_now=False, legacy_name=True, source_paths=None, **extra):
         naming = {"configuration_name": "Music backup"} if legacy_name else {}
+        directories = {"source_path": "/data/music"} if source_paths is None else {"source_paths": source_paths}
         result = self.client.post(BASE + "drafts/", {"request_id": str(uuid.uuid4()), "kind": "backup", "selection": {
-            **naming, "source_id": self.source.pk, "source_path": "/data/music",
+            **naming, **directories, "source_id": self.source.pk,
             "repository_id": self.repo.pk, "run_now": run_now, **extra,
         }}, format="json", secure=True)
         self.assertEqual(result.status_code, 200, result.data)
@@ -138,6 +139,82 @@ class WizardConfigurationTests(APITestCase):
             probe.assert_called_once()
             run.assert_not_called()
             self.assertFalse(Task.objects.filter(task_type=Task.Type.BACKUP).exists())
+
+    def test_new_configuration_reviews_probes_and_saves_every_selected_directory(self):
+        # Build the CJK directory name at runtime to exercise Unicode path handling.
+        cjk_directory = bytes.fromhex("e4b8ade69687e6b58be8af95e79baee5bd95").decode("utf-8")
+        paths = ["E:\\" + cjk_directory, r"E:\veeam_license", r"E:\hfl-bk"]
+        paths.extend(rf"E:\archive-{index}" for index in range(97))
+
+        def probe(*, path, **_kwargs):
+            return {"path": path, "node_id": self.source.pk, "exists": True, "is_dir": True}
+
+        with self.grants(), patch(PROBE, side_effect=probe) as verified, patch(START) as run:
+            url = self.draft(source_paths=paths, legacy_name=False)
+            plan, confirmation = self.confirmation(url)
+            self.assertEqual(plan["directories"], paths)
+            verified.assert_not_called()
+            saved = self.submit(url, confirmation)
+            self.assertEqual(saved.status_code, 200, saved.data)
+            config = BackupConfig.objects.get(pk=saved.json()["data"]["backup_config_id"])
+            self.assertEqual(list(config.directories.order_by("pk").values_list("path", flat=True)), paths)
+            self.assertEqual(self.submit(url, confirmation).json()["data"], saved.json()["data"])
+            self.assertEqual(BackupConfig.objects.count(), 1)
+            self.assertEqual([call.kwargs["path"] for call in verified.call_args_list], paths)
+            run.assert_not_called()
+
+    def test_new_configuration_with_unverified_second_directory_saves_nothing(self):
+        paths = ["/data/music", "/data/photos", "/data/video"]
+        with self.grants(), patch(PROBE, side_effect=[self.probe_result, None]) as probe, patch(START) as run:
+            url = self.draft(source_paths=paths)
+            _, confirmation = self.confirmation(url)
+            failed = self.submit(url, confirmation)
+            self.assert_conflict(failed, "CONFIG_DIRECTORY_UNVERIFIED", "directory_probe", directory=paths[1])
+            self.assertEqual([call.kwargs["path"] for call in probe.call_args_list], paths[:2])
+            self.assertFalse(BackupConfig.objects.exists())
+            run.assert_not_called()
+
+    def test_directory_verification_budget_expires_before_saving(self):
+        clock = "apps.agent_integration.services.wizard_configuration.monotonic"
+        paths = ["/data/music", "/data/photos"]
+        with self.grants(), patch(clock, side_effect=[0, 0, 100]), patch(PROBE, return_value=self.probe_result) as probe:
+            url = self.draft(source_paths=paths)
+            _, confirmation = self.confirmation(url)
+            failed = self.submit(url, confirmation)
+            self.assert_conflict(failed, "CONFIG_DIRECTORY_VERIFICATION_TIMEOUT", "directory_probe", directory=paths[1])
+            probe.assert_called_once()
+            self.assertFalse(BackupConfig.objects.exists())
+
+    def test_directory_list_change_requires_fresh_confirmation(self):
+        with self.grants(), patch(PROBE) as probe:
+            url = self.draft(source_paths=["/data/music", "/data/photos"])
+            _, confirmation = self.confirmation(url)
+            revised = self.client.patch(url, {"version": confirmation["version"], "selection": {
+                "source_id": self.source.pk, "repository_id": self.repo.pk, "run_now": False,
+                "source_paths": ["/data/music", "/data/new-photos"],
+            }}, format="json", secure=True)
+            self.assertEqual(revised.status_code, 200, revised.data)
+            self.assert_conflict(self.submit(url, confirmation), "CONFIG_CONFIRMATION_INVALID", "confirmation")
+            probe.assert_not_called()
+            self.assertFalse(BackupConfig.objects.exists())
+
+    def test_new_configuration_rejects_invalid_directory_lists(self):
+        base = {"source_id": self.source.pk, "repository_id": self.repo.pk, "run_now": False}
+        invalid_inputs = (
+            {"source_paths": []},
+            {"source_paths": [f"/data/source-{index}" for index in range(101)]},
+            {"source_paths": "/data"},
+            {"source_paths": ["/data", "/data"]},
+            {"source_paths": ["/data", "/data/music"]},
+            {"source_paths": ["/data"], "source_path": "/data"},
+        )
+        with self.grants():
+            for invalid_input in invalid_inputs:
+                with self.subTest(selection=invalid_input):
+                    response = self.client.post(BASE + "drafts/", {
+                        "request_id": str(uuid.uuid4()), "kind": "backup", "selection": {**base, **invalid_input},
+                    }, format="json", secure=True)
+                    self.assertEqual(response.status_code, 400, response.data)
 
     def test_automatic_names_stay_english_and_appear_in_receipt(self):
         with self.grants(run=True), patch(PROBE, return_value=self.probe_result), patch(START) as run:
@@ -260,11 +337,17 @@ class WizardConfigurationTests(APITestCase):
             self.assert_conflict(self.submit(url, confirm), "CONFIG_REPOSITORY_UNAVAILABLE", "commit")
             self.assertFalse(BackupConfig.objects.exists())
 
-    def test_create_and_run_persists_real_domain_task_and_reuses_receipt(self):
+    def test_beginner_create_and_run_persists_real_domain_task_and_reuses_receipt(self):
         with self.grants(run=True), patch(PROBE, return_value=self.probe_result) as probe:
-            url = self.draft(run_now=True)
+            url = self.draft(beginner=True, run_now=True, legacy_name=False, source_paths=["/data/music"])
             plan, confirm = self.confirmation(url)
             self.assertEqual(plan["operation"], "create_and_run_backup")
+            self.assertTrue(plan["run_now"])
+            self.assertFalse(plan["scheduled_backup_enabled"])
+            self.assert_conflict(self.submit(url, {**confirm, "confirmed": "save_backup_configuration"}),
+                                 "CONFIG_CONFIRMATION_INVALID", "confirmation")
+            probe.assert_not_called()
+            self.assertFalse(BackupConfig.objects.exists())
             with self.captureOnCommitCallbacks(execute=False) as callbacks:
                 response = self.submit(url, confirm)
             self.assertEqual(response.status_code, 200, response.data)
@@ -287,7 +370,8 @@ class WizardConfigurationTests(APITestCase):
             url = self.draft()
             _, confirm = self.confirmation(url)
             probe.return_value = {**self.probe_result, "is_dir": False}
-            self.assert_conflict(self.submit(url, confirm), "CONFIG_DIRECTORY_UNVERIFIED", "directory_probe")
+            self.assert_conflict(self.submit(url, confirm), "CONFIG_DIRECTORY_UNVERIFIED", "directory_probe",
+                                 directory=self.probe_result["path"])
             self.assertFalse(BackupConfig.objects.exists())
 
             def probe_then_change(**_kwargs):

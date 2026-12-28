@@ -13,7 +13,7 @@ from apps.agent_integration.api.wizard import (
     WizardCandidatesView, WizardChecklistView, WizardDraftDetailView, WizardDraftView, WizardHelpView, WizardSubmitView, WizardHostInstallerView, WizardHostInstallCommandView, WizardBackupSourceView, WizardConfigurationSourceView, WizardPathInventoryView,
 )
 
-from apps.agent_integration.api.wizard import WizardConfigurationRepositoryView, WizardRestoreSourceView, WizardWindowsManualCommandView, WizardLinuxOnboardingView, WizardRepositoryOptionsView
+from apps.agent_integration.api.wizard import WizardConfigurationRepositoryView, WizardRestoreSourceView, WizardRestorePlanSnapshotsView, WizardWindowsManualCommandView, WizardLinuxOnboardingView, WizardRepositoryOptionsView
 
 urlpatterns = [
     path("oauth/authorize/", oauth.authorize, name="integration-oauth-authorize"),
@@ -42,6 +42,8 @@ urlpatterns = [
     path("wizard/configuration-sources/<int:source_id>/repositories/<int:repository_id>/", WizardConfigurationRepositoryView.as_view(), name="integration-configuration-repository"),
     path("wizard/backup-sources/<int:source_id>/", WizardBackupSourceView.as_view(), name="integration-backup-source"),
     path("wizard/path-inventory/", WizardPathInventoryView.as_view(), name="integration-path-inventory"),
+    path("wizard/restore-sources/<int:source_id>/snapshots/", WizardRestorePlanSnapshotsView.as_view(),
+         name="integration-restore-plan-snapshots"),
     path("wizard/restore-sources/<int:source_id>/", WizardRestoreSourceView.as_view(), name="integration-restore-source"),
     path("wizard/repository-options/", WizardRepositoryOptionsView.as_view(), name="integration-repository-options"),
     path("wizard/candidates/", WizardCandidatesView.as_view(), name="integration-wizard-candidates"),

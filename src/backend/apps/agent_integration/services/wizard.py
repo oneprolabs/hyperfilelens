@@ -1,10 +1,12 @@
 """Preparation only: scoped inventory and server-owned, non-executable drafts."""
 
+from contextlib import contextmanager
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import PurePosixPath, PureWindowsPath
 import re
 
-from django.db import transaction
+from django.db import DatabaseError, connection, transaction
 from django.db.models import Exists, OuterRef, Q, Subquery
 from django.db.models.functions import Substr
 from django.utils import timezone
@@ -46,9 +48,8 @@ class DraftConflict(APIException):
 
 
 def is_backup_configuration_selection(selection):
-    # Named drafts predate automatic naming. An unnamed new configuration
-    # must select both its path and repository (or explicitly request naming).
-    return ("configuration_name" in selection or "configuration_language" in selection
+    # Legacy single-path run requests may refer to an existing configuration.
+    return ("source_paths" in selection or "configuration_name" in selection or "configuration_language" in selection
             or (selection.get("run_now") is False and {"source_path", "repository_id"} <= selection.keys()))
 
 
@@ -56,7 +57,7 @@ def visible(request, kind):
     provider = get_authz_provider()
     if provider is not None and not callable(getattr(provider, "visible_resource_refs", None)):
         raise PermissionDenied("Resource visibility is unavailable.")
-    model, resource, _ = RESOURCE_TYPES[kind]
+    model, resource, _ = RESOURCE_TYPES["snapshot" if kind == "restore_snapshot" else kind]
     org_id = request.auth.organization_id
     base = model.objects.filter(organization_id=org_id)
     if kind in ("source", "configured_source"):
@@ -72,13 +73,16 @@ def visible(request, kind):
         ), "backup_config", action="resource.view")
         base = base.filter(Exists(configs)).annotate(backup_config_id=Subquery(configs.values("pk")[:1]),
                                                     backup_config_status=Subquery(configs.values("status")[:1]))
-    if kind == "snapshot":
+    if kind in ("snapshot", "restore_snapshot"):
         # Snapshot visibility follows the owning backup configuration, never the snapshot ID.
         from apps.protection.models import BackupConfig
 
         configs = filter_resource_queryset(request, BackupConfig.objects.filter(organization_id=org_id),
                                            "backup_config", action="resource.view")
-        return base.filter(status=BackupSourceSnapshot.Status.AVAILABLE, deleted_at__isnull=True,
+        statuses = [BackupSourceSnapshot.Status.AVAILABLE]
+        if kind == "restore_snapshot":
+            statuses.append(BackupSourceSnapshot.Status.PARTIAL)
+        return base.filter(status__in=statuses, deleted_at__isnull=True,
                            backup_config_id__in=configs.order_by().values("pk"))
     return filter_resource_queryset(request, base, resource, action="resource.view")
 
@@ -174,11 +178,13 @@ def validate_selection(request, kind, selection):
     fields = ("source", "repository", "policy", "filter") if kind == "backup" else ("source", "snapshot")
     for resource in fields:
         resource_id = selection.get(f"{resource}_id")
-        if resource_id is not None and not visible(request, resource).filter(pk=resource_id).exists():
+        visibility = "restore_snapshot" if kind == "restore" and resource == "snapshot" else resource
+        if resource_id is not None and not visible(request, visibility).filter(pk=resource_id).exists():
             raise NotFound("A selected resource is no longer available.")
     if kind in ("restore", "restore_plan") and all(field in selection for field in ("source_id", "snapshot_id")):
-        if not visible(request, "snapshot").filter(pk=selection["snapshot_id"], source_type="agent",
-                                                   source_ref_id=selection["source_id"]).exists():
+        visibility = "restore_snapshot" if kind == "restore" else "snapshot"
+        if not visible(request, visibility).filter(pk=selection["snapshot_id"], source_type="agent",
+                                                     source_ref_id=selection["source_id"]).exists():
             raise ValidationError("Select the snapshot's original source Agent and a separate restore directory.")
 
 
@@ -259,9 +265,42 @@ def create(request, *, request_id, kind, selection):
                                                  selection=selection, expires_at=deadline)
 
 
+def _restore_lock_id(draft_id):
+    digest = sha256(f"hfl:wizard:restore:{draft_id}".encode()).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+@contextmanager
+def restore_execution_lock(draft_id):
+    """Serialize one restore draft without enclosing synchronous Agent I/O in a transaction."""
+    lock_id = _restore_lock_id(draft_id)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_try_advisory_lock(%s)", [lock_id])
+        if not cursor.fetchone()[0]:
+            raise DraftConflict("Restore submission is already in progress. Check this draft before retrying.")
+    try:
+        yield
+    finally:
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_unlock(%s)", [lock_id])
+        except DatabaseError:
+            # A broken database session releases the lock when closed.
+            connection.close()
+
+
+def _assert_restore_idle(draft):
+    if draft.kind == "restore":
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_try_advisory_xact_lock(%s)", [_restore_lock_id(draft.pk)])
+            if not cursor.fetchone()[0]:
+                raise DraftConflict("Restore submission is already in progress. Check this draft before editing or cancelling.")
+
+
 @transaction.atomic
 def revise(request, draft_id, *, version, selection):
     draft = get(request, draft_id, lock=True)
+    _assert_restore_idle(draft)
     assert_editable(draft)
     if draft.version != version:
         raise DraftConflict()
@@ -280,6 +319,7 @@ def revise(request, draft_id, *, version, selection):
 @transaction.atomic
 def cancel(request, draft_id):
     draft = get(request, draft_id, lock=True)
+    _assert_restore_idle(draft)
     if draft.execution_receipt:
         raise DraftConflict("Cancelling a draft cannot undo a completed write.")
     if not draft.cancelled_at:

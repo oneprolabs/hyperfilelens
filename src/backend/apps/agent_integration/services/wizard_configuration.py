@@ -1,12 +1,13 @@
 """Create one confirmed backup configuration from existing resources."""
 
 import json
+from time import monotonic
 
 from django.core import signing
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.utils.crypto import salted_hmac
-from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
 from apps.agent_integration.services import wizard, wizard_backup
 from apps.agent_integration.services.access import drafts_ready
@@ -16,6 +17,7 @@ from apps.iam.query_authorization import request_authorization
 from apps.iam.resource_access import assert_resource_access
 from apps.protection.api.execution_access import assert_backup_config_execution, assert_scheduled_config_write
 from apps.protection.models import BackupConfig
+from apps.protection.services.backup_config import _validate_directories
 from apps.protection.services.backup_task import start_backup_tasks
 from apps.protection.services.user_backup_config import create_user_backup_config
 from apps.source.services.internal.backup_source_directory import BackupSourceDirectoryError, get_backup_source_path_info
@@ -28,6 +30,9 @@ from apps.storage.services.internal.repository_workload import (
 from common.errors.app_error import AppError
 from common.extension_spi import get_authz_provider
 
+MAX_SOURCE_PATHS = 100
+DIRECTORY_PROBE_BUDGET_SECONDS = 100
+DIRECTORY_PROBE_TIMEOUT_SECONDS = 8
 SAVE = "save_backup_configuration"
 SAVE_AND_RUN = "create_and_run_backup"
 MANAGE = "protection.backup_configurations.manage"
@@ -41,14 +46,17 @@ REVIEW_SECTIONS = ("source", "repository", "policy", "filter")
 class ConfigurationConflict(AppError):
     """Safe, actionable conflicts; never return raw validation or Agent output."""
 
-    def __init__(self, reason, stage, title, *, changed_sections=()):
+    def __init__(self, reason, stage, title, *, changed_sections=(), directory=None):
         meta = {"stage": stage}
         if changed_sections:
             meta["changed_sections"] = list(changed_sections)
+        if directory is not None:
+            meta["directory"] = directory
         super().__init__(code=f"AGENT_INTEGRATION.{reason}", status=409, title=title, meta=meta)
 
     def audit_metadata(self, draft_id):
-        return {"draft_id": str(draft_id), "reason_code": self.code, **self.meta}
+        details = {key: value for key, value in self.meta.items() if key != "directory"}
+        return {"draft_id": str(draft_id), "reason_code": self.code, **details}
 
 
 def _configuration_name(choice, source):
@@ -57,6 +65,15 @@ def _configuration_name(choice, source):
     # Same template as the console; the wizard creates one source group at a time.
     limit = BackupConfig._meta.get_field("name").max_length
     return f"Backup-01-{source.name}"[:limit].rstrip()
+
+
+def validate_configuration_directories(paths):
+    try:
+        validated = _validate_directories([{"path": path, "path_type": "directory"} for path in paths])
+    except DjangoValidationError as exc:
+        raise ValidationError("Source directories must not duplicate or overlap each other.") from exc
+    if [row["path"] for row in validated] != paths:
+        raise ValidationError("Use exact source directories supported by the backup configuration.")
 
 
 def _existing_configuration(organization_id, source_id):
@@ -175,8 +192,9 @@ def _plan(request, draft, *, stage, lock=False):
         raise ConfigurationConflict("CONFIG_DRAFT_UNAVAILABLE", stage,
             "The backup configuration draft has expired, closed, or already completed.") from None
     choice = draft.selection
+    paths = choice.get("source_paths") or ([choice["source_path"]] if "source_path" in choice else [])
     if (draft.kind != "backup" or not wizard.is_backup_configuration_selection(choice)
-            or not {"source_id", "source_path", "repository_id", "run_now"} <= choice.keys()):
+            or not {"source_id", "repository_id", "run_now"} <= choice.keys() or not paths):
         raise ConfigurationConflict("CONFIG_SELECTION_INCOMPLETE", stage,
             "Select an Agent, exact source directory, repository and whether to run immediately.")
     source = wizard_backup._one(wizard.visible(request, "source").filter(pk=choice["source_id"]), lock=lock)
@@ -185,9 +203,9 @@ def _plan(request, draft, *, stage, lock=False):
     if _existing_configuration(request.auth.organization_id, source.pk):
         raise _already_configured(stage)
     beginner = choice.get("beginner") is True
-    if beginner and (choice["run_now"] or "filter_id" in choice):
+    if beginner and "filter_id" in choice:
         raise ConfigurationConflict("CONFIG_SELECTION_INCOMPLETE", stage,
-            "Beginner configuration saves only and uses no custom file filter.")
+            "Beginner configuration uses no custom file filter.")
     repository, repository_binding, owner_id = _repository_for_source(
         request, source.pk, choice["repository_id"], stage=stage, lock=lock, require_online=beginner)
     rules = {}
@@ -218,7 +236,7 @@ def _plan(request, draft, *, stage, lock=False):
         "compression_level": BackupConfig.CompressionLevel.BALANCED,
         "backup_policy_id": choice.get("policy_id"),
         "file_filter_rule_id": choice.get("filter_id"),
-        "directories": [{"path": choice["source_path"], "path_type": "directory"}],
+        "directories": [{"path": path, "path_type": "directory"} for path in paths],
     }
     assert_scheduled_config_write(request, payload)
     plan = {
@@ -228,7 +246,7 @@ def _plan(request, draft, *, stage, lock=False):
         "source": {"id": source.pk, "name": source.name, "identity_revision": wizard_backup.source_identity(source)},
         "repository": {"id": repository.pk, "name": repository.name,
                        "endpoint_type": payload["repository_endpoint_type"]},
-        "directories": [choice["source_path"]], **rules,
+        "directories": paths, **rules,
         "run_now": choice["run_now"], "scheduled_backup_enabled": scheduled, "beginner": beginner,
         "compression_level": payload["compression_level"],
         "source_check": "agent_directory_probe_after_confirmation_before_create", "filter_preview": "not_performed",
@@ -279,19 +297,19 @@ def _confirm(draft, plan, repository_binding, *, bound, version, confirmed, stag
             changed_sections=changed)
 
 
-def _probe(*, org_id, source_id, path):
+def _probe(*, org_id, source_id, path, wait_timeout_seconds):
     # The synchronous Agent request must commit its NodeTask before waiting.
     # This function runs outside the configuration write transaction.
     try:
         result = get_backup_source_path_info(organization_id=org_id, source_id=f"agent:{source_id}", path=path,
-                                              wait_timeout_seconds=8, include_metadata=False)
+                                              wait_timeout_seconds=wait_timeout_seconds, include_metadata=False)
     except (BackupSourceDirectoryError, LookupError, OSError, DjangoValidationError, AppError):
         raise ConfigurationConflict("CONFIG_DIRECTORY_UNVERIFIED", "directory_probe",
-            "The Agent could not verify the selected directory. No configuration was created.") from None
+            "The Agent could not verify the selected directory. No configuration was created.", directory=path) from None
     if (not isinstance(result, dict) or result.get("exists") is not True or result.get("is_dir") is not True
             or result.get("node_id") != source_id or result.get("path") != path):
         raise ConfigurationConflict("CONFIG_DIRECTORY_UNVERIFIED", "directory_probe",
-            "The Agent did not verify the exact directory. No configuration was created.")
+            "The Agent did not verify the exact directory. No configuration was created.", directory=path)
 
 
 def receipt(request, draft):
@@ -326,7 +344,15 @@ def submit(request, draft_id, *, version, confirmation_token, confirmed):
         raise _invalid_confirmation("confirmation") from None
     plan, _, repository_binding = _plan(request, draft, stage="confirmation")
     _confirm(draft, plan, repository_binding, bound=bound, version=version, confirmed=confirmed, stage="confirmation")
-    _probe(org_id=request.auth.organization_id, source_id=plan["source"]["id"], path=plan["directories"][0])
+    # Keep the synchronous probes within the CLI submit timeout, leaving time for the save.
+    deadline = monotonic() + DIRECTORY_PROBE_BUDGET_SECONDS
+    for path in plan["directories"]:
+        remaining = int(deadline - monotonic())
+        if remaining < 1:
+            raise ConfigurationConflict("CONFIG_DIRECTORY_VERIFICATION_TIMEOUT", "directory_probe",
+                "Directory verification did not finish in time. No configuration was created.", directory=path)
+        _probe(org_id=request.auth.organization_id, source_id=plan["source"]["id"], path=path,
+               wait_timeout_seconds=min(remaining, DIRECTORY_PROBE_TIMEOUT_SECONDS))
     return _commit(request, draft_id, version=version, confirmed=confirmed, bound=bound)
 
 

@@ -46,7 +46,7 @@ def _snapshots(request, source_id):
     rows, _ = _sources(request, config_scope, source_id=source_id)
     if not rows:
         raise NotFound("The selected Agent is not available in the configured restore source list.")
-    return wizard.visible(request, "snapshot").filter(
+    return wizard.visible(request, "restore_snapshot").filter(
         source_type="agent", source_ref_id=source_id, backup_config_id__in=config_scope.values("pk"),
     )
 

@@ -54,17 +54,14 @@ class RecoveryPlanConfigurationTests(APITestCase):
         checklist, approval = self.confirm(url)
         self.assertEqual(checklist["plan_count"], 1)
         self.assertEqual(checklist["mapping_count"], 1)
-        self.assertEqual(checklist["snapshot_policy"], "latest")
+        self.assertEqual(checklist["snapshot_selection"], "at_execution")
         self.assertNotIn("backup_config", checklist["display"])
         self.assertEqual(checklist["display"]["action"], "save_recovery_plan_configuration")
         self.assertEqual(checklist["display"]["plan_count"], 1)
         self.assertFalse(checklist["display"]["writes_restored_files"])
         self.assertIn("backup_config", checklist)  # retained for signed internal admission, not user display
-        self.assertTrue(checklist["snapshot"]["preview_only"])
-        mapping = checklist["mappings"][0]
-        self.assertEqual(len(mapping["directories"]), 3)
-        self.assertEqual({item["target_path"] for item in mapping["preview"]},
-                         {"/restored/all/data", "/restored/all/licenses", "/restored/all/installer.exe"})
+        self.assertIsNone(checklist["snapshot"])
+        self.assertEqual(checklist["mappings"][0]["preview"], [])
         self.assertFalse(checklist["starts_restore"])
         self.assertFalse(checklist["creates_target_directories"])
         with patch(PROBE) as probe:
@@ -94,7 +91,7 @@ class RecoveryPlanConfigurationTests(APITestCase):
         self.assertEqual(result["plan_count"], 1)
         self.assertEqual(len(result["restore_plan_ids"]), 2)  # internal mapping IDs, not two UI plans
         self.assertFalse(RestoreRecord.objects.exists())
-        run = self.draft("restore_plan_run", {"source_id": self.agent.pk})
+        run = self.draft("restore_plan_run", {"source_id": self.agent.pk, "snapshot_id": self.snapshot.pk})
         checklist, approval = self.confirm(run)
         self.assertTrue(checklist["starts_restore"])
         with patch(PROBE, return_value={"status": "success"}):
@@ -103,12 +100,12 @@ class RecoveryPlanConfigurationTests(APITestCase):
         self.assertEqual(RestoreRecord.objects.count(), 1)
         self.assertEqual(RestoreRecord.objects.get().items.count(), 2)
 
-    def test_saved_whole_snapshot_plan_can_be_run_without_pinning_save_preview(self):
+    def test_saved_whole_snapshot_plan_runs_a_snapshot_selected_after_save(self):
         url = self.plan_draft([self.mapping()])
         _, approval = self.confirm(url)
         self.assertEqual(self.submit(url, approval).status_code, 200)
         latest = self.new_snapshot()
-        run = self.draft("restore_plan_run", {"source_id": self.agent.pk})
+        run = self.draft("restore_plan_run", {"source_id": self.agent.pk, "snapshot_id": latest.pk})
         checklist, approval = self.confirm(run)
         self.assertEqual(checklist["snapshot"]["id"], latest.pk)
         with patch(PROBE, return_value={"status": "success"}):
@@ -116,14 +113,14 @@ class RecoveryPlanConfigurationTests(APITestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(RestoreRecord.objects.get().source_snapshot_id, latest.pk)
 
-    def test_source_read_shows_one_plan_and_real_snapshot_roots_without_filesystem_access(self):
+    def test_source_read_shows_configured_roots_without_filesystem_access(self):
         self.add_path("/installer.exe", "file")
         response = self.client.get(BASE + f"restore-sources/{self.agent.pk}/", secure=True)
         self.assertEqual(response.status_code, 200, response.data)
         state = response.json()["data"]
         self.assertEqual(state["recommended_scope"], "snapshot")
         self.assertEqual(state["plan_count"], 0)
-        self.assertEqual({item["path"] for item in state["backed_up_paths"]}, {"/data", "/installer.exe"})
+        self.assertEqual({item["path"] for item in state["configured_paths"]}, {"/data", "/installer.exe"})
         self.assertTrue(state["read_only"])
 
     def test_updating_existing_group_reuses_rows_and_explicitly_disables_obsolete_mappings(self):
@@ -146,12 +143,64 @@ class RecoveryPlanConfigurationTests(APITestCase):
         self.assertEqual(state["plan_count"], 1)
         self.assertEqual(len(state["mappings"]), 1)
 
-    def test_changed_latest_snapshot_requires_new_confirmation(self):
-        url = self.plan_draft([self.mapping()])
+    def test_path_plan_saves_without_snapshots(self):
+        self.snapshot.directories.all().delete()
+        self.snapshot.delete()
+        url = self.plan_draft([self.mapping("paths", "/data")])
+        checklist, approval = self.confirm(url)
+        self.assertIsNone(checklist["snapshot"])
+        self.assertEqual(self.submit(url, approval).status_code, 200)
+        self.assertEqual(RestorePlan.objects.get().source_path, "/data")
+
+    def test_snapshot_candidates_report_missing_paths_and_bind_the_selected_history(self):
+        self.add_path("/licenses")
+        latest = self.new_snapshot()
+        latest.directories.filter(source_path="/licenses").delete()
+        url = self.plan_draft([self.mapping("paths", "/data/child"), self.mapping("paths", "/data/sibling"),
+                               self.mapping("paths", "/licenses")])
         _, approval = self.confirm(url)
-        self.new_snapshot()
-        self.assertEqual(self.submit(url, approval).status_code, 409)
-        self.assertFalse(RestorePlan.objects.exists())
+        self.assertEqual(self.submit(url, approval).status_code, 200)
+        endpoint = BASE + f"restore-sources/{self.agent.pk}/snapshots/"
+        with patch(PROBE) as probe:
+            first = self.client.get(endpoint, {"page_size": 1}, secure=True).json()["data"]
+            self.assertTrue(first["has_next"])
+            self.assertEqual(first["items"][0]["id"], latest.pk)
+            self.assertEqual(first["items"][0]["missing_paths"], ["/licenses"])
+            self.assertFalse(first["items"][0]["compatible"])
+            second = self.client.get(endpoint, {"page": 2, "page_size": 1}, secure=True).json()["data"]
+            self.assertFalse(second["has_next"])
+            self.assertEqual(second["items"][0]["id"], self.snapshot.pk)
+            self.assertTrue(second["items"][0]["compatible"])
+            probe.assert_not_called()
+        run = self.draft("restore_plan_run", {"source_id": self.agent.pk, "snapshot_id": self.snapshot.pk})
+        checklist, approval = self.confirm(run)
+        self.assertEqual(checklist["display"]["snapshot"]["id"], self.snapshot.pk)
+        self.assertEqual(checklist["display"]["mappings"][0]["source_paths"], ["/data/child"])
+        self.assertEqual(checklist["display"]["mappings"][0]["resulting_paths"], ["/restored/all/child"])
+        self.assertEqual(checklist["display"]["mappings"][1]["resulting_paths"], ["/restored/all/sibling"])
+        with patch(PROBE, return_value={"status": "success"}):
+            response = self.submit(run, approval)
+        self.assertEqual(response.status_code, 200, response.data)
+        record = RestoreRecord.objects.get()
+        self.assertEqual(record.source_snapshot_id, self.snapshot.pk)
+        self.assertEqual(set(record.items.values_list("target_path", flat=True)),
+                         {"/restored/all/child", "/restored/all/sibling", "/restored/all/licenses"})
+
+    def test_run_needs_explicit_snapshot_and_stops_if_snapshot_becomes_unusable(self):
+        url = self.plan_draft([self.mapping("paths", "/data")])
+        _, approval = self.confirm(url)
+        self.assertEqual(self.submit(url, approval).status_code, 200)
+        missing = self.draft("restore_plan_run", {"source_id": self.agent.pk})
+        self.assertEqual(self.client.get(missing + "checklist/", secure=True).status_code, 400)
+        run = self.draft("restore_plan_run", {"source_id": self.agent.pk, "snapshot_id": self.snapshot.pk})
+        _, approval = self.confirm(run)
+        self.snapshot.directories.update(status="failed")
+        with patch(PROBE) as probe:
+            failed = self.submit(run, approval)
+        probe.assert_not_called()
+        self.assertEqual(failed.status_code, 400, failed.data)
+        self.assertEqual(failed.json()["data"]["errors"][0]["field"], "snapshot_id")
+        self.assertFalse(RestoreRecord.objects.exists())
 
     def test_observation_timestamp_changes_do_not_invalidate_unchanged_configuration(self):
         url = self.plan_draft([self.mapping()])
@@ -161,13 +210,16 @@ class RecoveryPlanConfigurationTests(APITestCase):
         response = self.submit(url, approval)
         self.assertEqual(response.status_code, 200, response.data)
 
-    def test_repository_connection_change_invalidates_approval(self):
+    def test_repository_connection_change_invalidates_run_approval(self):
         url = self.plan_draft([self.mapping()])
+        _, approval = self.confirm(url)
+        self.assertEqual(self.submit(url, approval).status_code, 200)
+        url = self.draft("restore_plan_run", {"source_id": self.agent.pk, "snapshot_id": self.snapshot.pk})
         _, approval = self.confirm(url)
         self.repository.config = {**self.repository.config, "endpoint": "another-repository.test"}
         self.repository.save()
         self.assertEqual(self.submit(url, approval).status_code, 409)
-        self.assertFalse(RestorePlan.objects.exists())
+        self.assertFalse(RestoreRecord.objects.exists())
 
     def test_new_existing_mapping_invalidates_approval(self):
         url = self.plan_draft([self.mapping()])
@@ -178,11 +230,17 @@ class RecoveryPlanConfigurationTests(APITestCase):
         self.assertEqual(self.submit(url, approval).status_code, 409)
         self.assertEqual(RestorePlan.objects.count(), 1)
 
-    def test_whole_snapshot_must_not_silently_omit_an_unavailable_path(self):
+    def test_partial_snapshot_whole_scope_previews_only_usable_roots(self):
         self.add_path("/licenses").__class__.objects.filter(source_path="/licenses").update(status="failed")
+        self.snapshot.status = BackupSourceSnapshot.Status.PARTIAL
+        self.snapshot.save(update_fields=["status"])
         url = self.plan_draft([self.mapping()])
-        self.assertEqual(self.client.get(url + "checklist/", secure=True).status_code, 400)
-        self.assertFalse(RestorePlan.objects.exists())
+        _, approval = self.confirm(url)
+        self.assertEqual(self.submit(url, approval).status_code, 200)
+        run = self.draft("restore_plan_run", {"source_id": self.agent.pk, "snapshot_id": self.snapshot.pk})
+        checklist, _ = self.confirm(run)
+        self.assertEqual(checklist["display"]["snapshot"]["status"], "partial")
+        self.assertEqual(checklist["display"]["mappings"][0]["source_paths"], ["/data"])
 
     def test_invalid_mapping_shapes_and_cross_operation_inputs_are_rejected(self):
         import uuid
@@ -200,7 +258,7 @@ class RecoveryPlanConfigurationTests(APITestCase):
     def test_no_implicit_target_or_scope_or_subdirectory_selection(self):
         for selection in ({"source_id": self.agent.pk, "scope": "snapshot", "target_path": "/restored/all"},
                           {"source_id": self.agent.pk, "target_source_id": self.target.pk, "target_path": "/restored/all"},
-                          {"source_id": self.agent.pk, "mappings": [self.mapping("paths", "/data/subdir")]}):
+                          {"source_id": self.agent.pk, "mappings": [self.mapping("paths", "/unconfigured/subdir")]}):
             url = self.draft("restore_plan", selection)
             self.assertEqual(self.client.get(url + "checklist/", secure=True).status_code, 400)
 
@@ -222,13 +280,60 @@ class RecoveryPlanConfigurationTests(APITestCase):
         self.assertFalse(RestorePlan.objects.exists())
         self.assertFalse(RestoreRecord.objects.exists())
 
-    def test_multiple_destination_groups_can_be_saved_but_unsupported_group_run_is_explicit(self):
+    def test_distinct_target_directories_on_one_agent_run_as_one_restore(self):
         self.add_path("/licenses")
         url = self.plan_draft([self.mapping("paths", "/data", "/restored/a"),
                                self.mapping("paths", "/licenses", "/restored/b")])
         _, approval = self.confirm(url)
         self.assertEqual(self.submit(url, approval).status_code, 200)
-        run = self.draft("restore_plan_run", {"source_id": self.agent.pk})
+        snapshots = self.client.get(BASE + f"restore-sources/{self.agent.pk}/snapshots/", secure=True)
+        self.assertEqual(snapshots.status_code, 200, snapshots.data)
+        self.assertTrue(snapshots.json()["data"]["items"][0]["compatible"])
+        run = self.draft("restore_plan_run", {"source_id": self.agent.pk, "snapshot_id": self.snapshot.pk})
+        checklist, approval = self.confirm(run)
+        self.assertEqual([row["resulting_paths"] for row in checklist["display"]["mappings"]],
+                         [["/restored/a/data"], ["/restored/b/licenses"]])
+        self.assertEqual({row["path"] for row in checklist["display"]["target_directories"]},
+                         {"/restored/a", "/restored/b"})
+        with patch(PROBE, return_value={"status": "success"}) as probe:
+            response = self.submit(run, approval)
+            replay = self.submit(run, approval)
+            self.assertEqual(replay.status_code, 200, replay.data)
+            self.assertEqual(replay.json()["data"]["task_uuid"], response.json()["data"]["task_uuid"])
+            probe.assert_called_once()
+        self.assertEqual(response.status_code, 200, response.data)
+        record = RestoreRecord.objects.get()
+        self.assertEqual(set(record.items.values_list("target_path", flat=True)),
+                         {"/restored/a/data", "/restored/b/licenses"})
+        self.assertEqual(record.conflict_mode, "skip")
+
+    def test_missing_second_target_directory_blocks_the_entire_run(self):
+        from apps.agent_integration.services import wizard_restore_destinations as service
+
+        self.add_path("/licenses")
+        url = self.plan_draft([self.mapping("paths", "/data", "/restored/a"),
+                               self.mapping("paths", "/licenses", "/restored/b")])
+        _, approval = self.confirm(url)
+        self.assertEqual(self.submit(url, approval).status_code, 200)
+        run = self.draft("restore_plan_run", {"source_id": self.agent.pk, "snapshot_id": self.snapshot.pk})
+        _, approval = self.confirm(run)
+        self.directory_probe.side_effect = [
+            {"path": "/restored/a", "exists": True, "is_dir": True},
+            service.BackupSourceDirectoryError("missing", agent_error_code="PATH_NOT_FOUND"),
+        ]
+        with patch(PROBE) as probe:
+            response = self.submit(run, approval)
+        probe.assert_not_called()
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertFalse(RestoreRecord.objects.exists())
+
+    def test_mappings_to_different_agents_cannot_run_together(self):
+        self.add_path("/licenses")
+        url = self.plan_draft([self.mapping("paths", "/data", "/restored/a"),
+            {**self.mapping("paths", "/licenses", "/restored/b"), "target_source_id": self.agent.pk}])
+        _, approval = self.confirm(url)
+        self.assertEqual(self.submit(url, approval).status_code, 200)
+        run = self.draft("restore_plan_run", {"source_id": self.agent.pk, "snapshot_id": self.snapshot.pk})
         self.assertEqual(self.client.get(run + "checklist/", secure=True).status_code, 400)
         self.assertFalse(RestoreRecord.objects.exists())
 
@@ -237,11 +342,11 @@ class RecoveryPlanConfigurationTests(APITestCase):
         self.add_path("/beta/shared")
         url = self.plan_draft([self.mapping("paths", "/alpha/shared"), self.mapping("paths", "/beta/shared")])
         checklist, approval = self.confirm(url)
+        self.assertEqual(self.submit(url, approval).status_code, 200)
+        run = self.draft("restore_plan_run", {"source_id": self.agent.pk, "snapshot_id": self.snapshot.pk})
+        checklist, approval = self.confirm(run)
         targets = [row["preview"][0]["target_path"] for row in checklist["mappings"]]
         self.assertEqual(len(set(targets)), 2)
-        self.assertEqual(self.submit(url, approval).status_code, 200)
-        run = self.draft("restore_plan_run", {"source_id": self.agent.pk})
-        _, approval = self.confirm(run)
         with patch(PROBE, return_value={"status": "success"}):
             response = self.submit(run, approval)
         self.assertEqual(response.status_code, 200, response.data)
@@ -256,7 +361,10 @@ class RecoveryPlanConfigurationTests(APITestCase):
         self.add_path("E:\\setup.exe", "file")
         target = "E:\\HFL-Restore"
         url = self.plan_draft([self.mapping(target=target)])
-        checklist, _ = self.confirm(url)
+        _, approval = self.confirm(url)
+        self.assertEqual(self.submit(url, approval).status_code, 200)
+        run = self.draft("restore_plan_run", {"source_id": self.agent.pk, "snapshot_id": self.snapshot.pk})
+        checklist, _ = self.confirm(run)
         self.assertEqual({item["target_path"] for item in checklist["mappings"][0]["preview"]},
                          {target + "\\hfl-bk", target + "\\veeam_license", target + "\\setup.exe"})
 
@@ -268,6 +376,9 @@ class RecoveryPlanConfigurationTests(APITestCase):
         url = self.plan_draft([self.mapping()])
         self.assertEqual(self.client.get(url + "checklist/", secure=True).status_code, 404)
         type(self.target).objects.filter(pk=self.target.pk).update(organization=self.org)
+        _, approval = self.confirm(url)
+        self.assertEqual(self.submit(url, approval).status_code, 200)
+        url = self.draft("restore_plan_run", {"source_id": self.agent.pk, "snapshot_id": self.snapshot.pk})
         from apps.agent_integration.services import wizard_restore_plan
         real = wizard_restore_plan.assert_resource_access
         def denied(request, resource, resource_id, **kwargs):
@@ -276,7 +387,7 @@ class RecoveryPlanConfigurationTests(APITestCase):
             return real(request, resource, resource_id, **kwargs)
         with patch.object(wizard_restore_plan, "assert_resource_access", side_effect=denied):
             self.assertEqual(self.client.get(url + "checklist/", secure=True).status_code, 403)
-        self.assertFalse(RestorePlan.objects.exists())
+        self.assertFalse(RestoreRecord.objects.exists())
 
     def test_partial_mapping_update_rolls_back_the_entire_source_plan(self):
         from django.core.exceptions import ValidationError
@@ -441,7 +552,7 @@ class RecoveryPlanConfigurationTests(APITestCase):
         url = self.plan_draft([self.mapping()])
         _, approval = self.confirm(url)
         self.assertEqual(self.submit(url, approval).status_code, 200)
-        run = self.draft("restore_plan_run", {"source_id": self.agent.pk})
+        run = self.draft("restore_plan_run", {"source_id": self.agent.pk, "snapshot_id": self.snapshot.pk})
         _, approval = self.confirm(run)
         self.directory_probe.side_effect = service.BackupSourceDirectoryError("missing", agent_error_code="PATH_NOT_FOUND")
         with patch(PROBE) as repo, patch.object(service, "create_backup_source_directory") as create:

@@ -31,9 +31,9 @@ class BeginnerConfigurationTests(unittest.TestCase):
         return self.client.wizard("fixture-token", cli.arguments(["wizard", *args]))
 
     def test_no_policy_draft_omits_policy_and_filter_and_never_runs(self):
-        args = cli.arguments(["wizard", "create", "backup", "--source-id", "53", "--source-path", "/data",
+        args = cli.arguments(["wizard", "create", "backup", "--source-id", "53", "--source-paths", "/data",
                               "--repository-id", "3", "--run-now", "no", "--beginner", "yes", "--request-id", REQUEST])
-        self.assertEqual(cli.wizard_selection(args), {"source_id": 53, "source_path": "/data", "repository_id": 3,
+        self.assertEqual(cli.wizard_selection(args), {"source_id": 53, "source_paths": ["/data"], "repository_id": 3,
                                                      "run_now": False, "beginner": True})
 
     def test_reviewed_save_retries_only_definitive_token_rejection(self):
@@ -55,6 +55,29 @@ class BeginnerConfigurationTests(unittest.TestCase):
             with self.assertRaises(cli.Failure):
                 self.wizard(*args)
             self.assertEqual(sum(row[0][0].endswith("/submit/") for row in self.client.request.call_args_list), expected)
+
+    def test_reviewed_save_and_run_submits_once_and_replays_task(self):
+        operation = "create_and_run_backup"
+        draft = {"kind": "backup", "id": DRAFT, "version": 1, "state": "draft"}
+        checklist = {"draft_id": DRAFT, "version": 1, "operation": operation, "run_now": True}
+        review = {"checklist": checklist, "confirmation_token": "private-token", "review_binding": REVIEW}
+        receipt = {"draft_id": DRAFT, "operation": operation, "state": "submitted", "task_id": 2}
+        args = ("save-reviewed", DRAFT, "--version", "1", "--review-binding", REVIEW)
+
+        self.client.request.side_effect = [draft, review]
+        with self.assertRaises(cli.Failure):
+            self.wizard(*args, "--save-configuration")
+        self.assertEqual(self.client.request.call_count, 2)
+
+        self.client.request.reset_mock()
+        self.client.request.side_effect = [draft, review, receipt, {**draft, "execution": receipt}]
+        self.assertEqual(self.wizard(*args, "--save-and-run"), receipt)
+        self.assertEqual(self.wizard(*args, "--save-and-run"), receipt)
+        submits = [row for row in self.client.request.call_args_list if row[0][0].endswith("/submit/")]
+        self.assertEqual(len(submits), 1)
+        self.assertEqual(submits[0][1]["payload"], {
+            "version": 1, "confirmed": operation, "confirmation_token": "private-token",
+        })
 
     def test_policy_creation_requires_exact_preset_revision_and_explicit_action(self):
         preset = {"code": "B1", "revision": REVIEW, "schedule": {"timezone": "UTC"}, "retention": {"recent_points": 10}}

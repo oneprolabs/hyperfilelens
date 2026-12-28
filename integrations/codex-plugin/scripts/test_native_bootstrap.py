@@ -67,11 +67,12 @@ class NativeBootstrapTests(unittest.TestCase):
             download.assert_called_once_with("https://example.test", False, "", 16384)
             codex.assert_not_called()
 
-    def test_automatic_enrollment_inherits_only_stdin_and_never_prompts(self):
+    def test_piped_enrollment_inherits_stdin_and_never_prompts(self):
         origin = "https://hfl.example.test"
         args = SimpleNamespace(origin=origin, key_id=ID, standalone=False)
         command = [sys.executable, "-I", "-S", "verified-hflctl.py"]
-        with patch.object(bootstrap.subprocess, "run", return_value=Mock(returncode=0)) as run:
+        with patch.object(sys, "stdin", io.StringIO()), \
+             patch.object(bootstrap.subprocess, "run", return_value=Mock(returncode=0)) as run:
             self.assertEqual(bootstrap.connect_device(args, command, Path("."), {}), "connected")
         run.assert_called_once()
         connect = run.call_args
@@ -99,12 +100,18 @@ class NativeBootstrapTests(unittest.TestCase):
         receipt = json.loads(buffer.getvalue().split("HFL_INSTALL_RESULT=", 1)[1])
         self.assertEqual((receipt["installation"], receipt["connection"]), ("upgraded", "not_requested"))
 
-    def test_auto_enroll_rejects_interactive_input_before_network(self):
-        with patch.object(sys, "argv", ["install.py", "--connect-stdin", "--key-id", ID, "https://hfl.example.test", "0.3.0"]), \
-             patch.object(sys, "stdin", Mock(isatty=Mock(return_value=True))), \
-             patch.object(bootstrap, "native_target", return_value="macos"), patch.object(bootstrap, "download") as download:
+    def test_terminal_enrollment_checks_the_manifest_before_requesting_the_token(self):
+        origin = "https://hfl.example.test"
+        manifest = {"format": "skill-cli-v1", "installer": "python-v1", "version": "0.3.0", "platforms": ["macos"]}
+        with patch.object(sys, "argv", ["install.py", "--connect-stdin", "--key-id", ID, origin, "0.3.0"]), \
+             patch.object(sys, "stdin", Mock(isatty=lambda: True)), \
+             patch.object(bootstrap, "native_target", return_value="macos"), \
+             patch.object(bootstrap, "download", return_value=json.dumps(manifest).encode()) as download, \
+             patch.object(bootstrap.getpass, "getpass") as read, contextlib.redirect_stderr(io.StringIO()) as error:
             self.assertEqual(bootstrap.main(), 1)
-        download.assert_not_called()
+        download.assert_called_once_with(origin, False, "", 16384)
+        read.assert_not_called()
+        self.assertIn("does not advertise automatic enrollment", error.getvalue())
 
     def test_archive_allowlist_rejects_symlink(self):
         data = io.BytesIO()
@@ -133,8 +140,10 @@ class NativeBootstrapTests(unittest.TestCase):
                 for payload, will_check in ((b"corrupt", False), (bundled.read_bytes(), True)):
                     with self.subTest(will_check=will_check), \
                          patch.object(bootstrap, "download", side_effect=[json.dumps(manifest).encode(), payload]), \
-                         patch.object(bootstrap, "call", side_effect=bootstrap.Failure("Store unavailable")) as call:
+                         patch.object(bootstrap, "call", side_effect=bootstrap.Failure("Store unavailable")) as call, \
+                         patch.object(bootstrap, "connect_device") as connect:
                         self.assertEqual(bootstrap.main(), 1)
+                        connect.assert_not_called()
                         if will_check:
                             call.assert_called_once()
                             self.assertEqual(call.call_args[0][0][-1], "check-store")

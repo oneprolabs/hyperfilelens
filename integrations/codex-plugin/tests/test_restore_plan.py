@@ -20,16 +20,24 @@ class RecoveryPlanCliTests(unittest.TestCase):
         client.wizard("fixture", args)
         client.request.assert_called_once_with("wizard/restore-sources/7/", "fixture")
 
+    def test_restore_plan_snapshots_uses_read_only_paginated_route(self):
+        client = cli.Client("https://hfl.example.test")
+        client.request = Mock(return_value={"items": [], "has_next": False})
+        args = cli.arguments(["wizard", "restore-plan-snapshots", "7", "--page", "2", "--page-size", "5"])
+        client.wizard("fixture", args)
+        client.request.assert_called_once_with("wizard/restore-sources/7/snapshots/", "fixture",
+                                              {"page": 2, "page_size": 5})
+
     def test_whole_snapshot_does_not_invent_path_or_pin_preview_snapshot(self):
         client = cli.Client("https://hfl.example.test")
         client.request = Mock(return_value={"state": "draft"})
         args = cli.arguments(["wizard", "create", "restore_plan", "--request-id", UUID, "--source-id", "7",
-            "--scope", "snapshot", "--snapshot-policy", "latest", "--target-source-id", "7",
+            "--scope", "snapshot", "--target-source-id", "7",
             "--target-path", "E:\\restore-independent"])
         client.wizard("fixture", args)
         choice = client.request.call_args[1]["payload"]["selection"]
         self.assertEqual(choice["scope"], "snapshot")
-        self.assertEqual(choice["snapshot_policy"], "latest")
+        self.assertNotIn("snapshot_policy", choice)
         self.assertNotIn("source_path", choice)
         self.assertNotIn("snapshot_id", choice)
         self.assertEqual(client.request.call_count, 1)
@@ -43,7 +51,8 @@ class RecoveryPlanCliTests(unittest.TestCase):
 
     def test_multiple_windows_paths_are_one_draft_with_mapping_list(self):
         choices = [{"scope": "paths", "source_path": path, "target_source_id": 7,
-                    "target_path": "E:\\restore-independent"} for path in ("E:\\data", "E:\\installer.exe")]
+                    "target_path": target} for path, target in ((r"E:\data", r"E:\restore\data"),
+                                                               (r"E:\installer.exe", r"E:\restore\software"))]
         argv = ["wizard", "create", "restore_plan", "--request-id", UUID, "--source-id", "7"]
         for choice in choices:
             argv += ["--mapping", json.dumps(choice)]
@@ -54,8 +63,8 @@ class RecoveryPlanCliTests(unittest.TestCase):
         self.assertEqual(client.request.call_args[1]["payload"]["selection"]["mappings"], choices)
 
     def test_run_source_plan_uses_distinct_run_draft(self):
-        args = cli.arguments(["wizard", "create", "restore_plan_run", "--request-id", UUID, "--source-id", "7"])
-        self.assertEqual(cli.wizard_selection(args), {"source_id": 7})
+        args = cli.arguments(["wizard", "create", "restore_plan_run", "--request-id", UUID, "--source-id", "7", "--snapshot-id", "2461"])
+        self.assertEqual(cli.wizard_selection(args), {"source_id": 7, "snapshot_id": 2461})
         self.assertEqual(args.kind, "restore_plan_run")
 
     def test_private_or_unknown_mapping_input_is_rejected_before_request(self):
@@ -77,17 +86,19 @@ class RecoveryPlanCliTests(unittest.TestCase):
         skill = (ROOT / "package/skills/hfl-backup-ops/SKILL.md").read_text()
         for text in ("one backup source", "ONE `restore_plan` draft", "Entire snapshot (recommended",
                      "Selected backed-up paths", "must not be displayed", "create target directories",
-                     "latest-snapshot policy", "Approval to save is never approval to run"):
+                     "snapshot when running it", "Approval to save a plan covers saving only"):
             self.assertTrue(text in skill, text)
         self.assertNotIn("Reusable plan: use the same explicit arguments", skill)
 
     def test_destination_error_exposes_only_allowlisted_explanation(self):
         response = Mock()
         response.read.return_value = json.dumps({"data": {"code": "AGENT_INTEGRATION.TARGET_PARENT_MISSING",
-            "meta": {"diagnostic": "do not print this"}}}).encode()
+            "meta": {"diagnostic": "do not print this"},
+            "errors": [{"field": "target_path", "message": "/restored/missing"}]}}).encode()
         output = str(cli.wizard_conflict(response))
         self.assertIn("TARGET_PARENT_MISSING", output)
         self.assertIn("select an existing parent", output)
+        self.assertIn("/restored/missing", output)
         self.assertNotIn("do not print this", output)
         response.read.return_value = b'{"data":{"code":"AGENT_INTEGRATION.unexpected"}}'
         self.assertNotIn("unexpected", str(cli.wizard_conflict(response)))

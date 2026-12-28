@@ -63,6 +63,10 @@ class Failure(Exception):
     """A diagnostic safe to print without including user or server input."""
 
 
+class UnconfirmedResponse(Failure):
+    """The request did not return a definitive HFL response."""
+
+
 class InvalidConfigurationConfirmation(Failure):
     """A definitive rejection of a backup configuration confirmation token."""
 
@@ -139,6 +143,7 @@ def unauthorized_failure(response):
 
 
 DESTINATION_FAILURES = {
+    "RESTORE_REPOSITORY_ADMISSION_FAILED": "Repository admission failed; no restore was submitted.",
     "TARGET_UNAVAILABLE": "The target Agent must be active and online.",
     "TARGET_CHECK_TIMEOUT": "HFL timed out checking a restore destination; directory existence is unverified.",
     "TARGET_ACCESS_DENIED": "The target Agent cannot access or create the requested directory.",
@@ -158,6 +163,7 @@ DESTINATION_FAILURES = {
 CONFIGURATION_FAILURES = {
     "CONFIG_CONFIRMATION_INVALID": "The confirmation is invalid or expired. Inspect the draft, then review a fresh checklist.",
     "CONFIG_RESOURCE_CHANGED": "A reviewed setting or linked resource changed. Review and confirm a fresh checklist.",
+    "CONFIG_DIRECTORY_VERIFICATION_TIMEOUT": "Directory verification did not finish in time. No configuration was created.",
     "CONFIG_DIRECTORY_UNVERIFIED": "The Agent could not verify the selected directory. Check the exact path and Agent access.",
     "CONFIG_REPOSITORY_UNAVAILABLE": "The selected repository or external route is not ready. Inspect the repository before proceeding.",
     "CONFIG_ALREADY_EXISTS": "A backup configuration already exists for this Agent. Check its current configuration in flow 1.4; do not create a duplicate.",
@@ -178,6 +184,11 @@ def wizard_conflict(response, *, problem=None):
             stage = meta.get("stage")
             if stage in ("checklist", "confirmation", "directory_probe", "commit"):
                 message += " Stage: {}.".format(stage)
+            directory = meta.get("directory")
+            if (code in ("CONFIG_DIRECTORY_UNVERIFIED", "CONFIG_DIRECTORY_VERIFICATION_TIMEOUT")
+                    and isinstance(directory, str) and 1 <= len(directory) <= 512
+                    and not SECRET.search(directory) and all(ord(c) >= 32 and ord(c) != 127 for c in directory)):
+                message += " Directory: {}.".format(directory)
             changed = meta.get("changed_sections")
             if isinstance(changed, list):
                 sections = [name for name in ("configuration", "source", "repository", "policy", "filter") if name in changed]
@@ -188,7 +199,18 @@ def wizard_conflict(response, *, problem=None):
             message += " Request ID: {}.".format(request_id)
         return (InvalidConfigurationConfirmation if code == "CONFIG_CONFIRMATION_INVALID" else Failure)(message)
     if code in DESTINATION_FAILURES:
-        return Failure("[AGENT_INTEGRATION.{}] {}".format(code, DESTINATION_FAILURES[code]))
+        message = "[AGENT_INTEGRATION.{}] {}".format(code, DESTINATION_FAILURES[code])
+        errors = problem.get("errors")
+        if isinstance(errors, list):
+            for error in errors:
+                if not isinstance(error, dict) or error.get("field") not in ("target_path", "source_path"):
+                    continue
+                path = error.get("message")
+                if (isinstance(path, str) and 0 < len(path) <= 1000 and path.isprintable()
+                        and (path.startswith("/") or re.match(r"^[A-Za-z]:\\", path)) and not SECRET.search(path)):
+                    label = "Source path" if error["field"] == "source_path" else "Target directory"
+                    message += " {}: {}.".format(label, path)
+        return Failure(message)
     return Failure("The HFL draft changed, expired, or cannot be created; reload its current state.")
 
 
@@ -332,6 +354,24 @@ class Client:
                             raise quota_failure
                         if status == 409:
                             raise wizard_conflict(response, problem=body)
+                    if status == 400 and endpoint.startswith("wizard/"):
+                        problem = response_problem(response)
+                        errors = problem.get("errors")
+                        if isinstance(errors, list):
+                            for error in errors:
+                                if not isinstance(error, dict):
+                                    continue
+                                field, detail = error.get("field"), error.get("message")
+                                if field == "target_source_id" and detail == "One recovery run requires a single target Agent.":
+                                    raise Failure(detail)
+                                if field == "snapshot_id" and detail in (
+                                    "Choose a snapshot when running the saved plan.",
+                                    "Select a compatible snapshot for this run.",
+                                    "The selected snapshot is unavailable. Choose another recovery point.",
+                                    "The selected snapshot does not cover all plan paths.",
+                                    "The selected snapshot has no usable backup roots.",
+                                ):
+                                    raise Failure("snapshot_id: " + detail)
                     if status == 409 and endpoint.startswith("wizard/"):
                         raise wizard_conflict(response)
                     if status == 404 and endpoint.startswith("wizard/"):
@@ -346,17 +386,20 @@ class Client:
                         raise unauthorized_failure(response)
                     if status == 403:
                         raise Failure("HFL denied access for the current connection (HTTP 403). Check the organization and permissions for this operation. This response does not identify an expired or disabled key.")
-                    raise Failure("HFL request failed (HTTP {}). Redirects are not followed.".format(status))
+                    failure = UnconfirmedResponse if status >= 500 else Failure
+                    raise failure("HFL request failed (HTTP {}). Redirects are not followed.".format(status))
                 restore_submission = payload is not None and endpoint.endswith("/submit/") and payload.get(
-                    "confirmed") in ("create_restore_plan", "run_restore_plan")
+                    "confirmed") in ("restore_once", "create_restore_plan", "run_restore_plan")
+                path_list_draft = payload is not None and any(
+                    field in payload.get("selection", {}) for field in ("source_paths", "mappings"))
                 limit = (16384 if endpoint in ("wizard/windows-install-command/", "wizard/linux-onboarding/") else
-                         8192 if payload is not None and not restore_submission
+                         8192 if payload is not None and not restore_submission and not path_list_draft
                          and endpoint != "wizard/path-inventory/" else MAX_RESPONSE)
                 raw = response.read(limit + 1)
             finally:
                 conn.close()
         except (OSError, ValueError, http.client.HTTPException):
-            raise Failure("Could not reach the configured HFL instance over HTTPS.") from None
+            raise UnconfirmedResponse("Could not reach the configured HFL instance over HTTPS.") from None
         try:
             envelope = json.loads(raw.decode("utf-8")) if len(raw) <= limit else None
             if not isinstance(envelope, dict) or type(envelope.get("code")) is not int or envelope["code"] != 0:
@@ -364,7 +407,7 @@ class Client:
             if not isinstance(envelope.get("data"), dict):
                 raise ValueError
         except (ValueError, RecursionError):
-            raise Failure("Invalid response from HFL.") from None
+            raise UnconfirmedResponse("Invalid response from HFL.") from None
         return envelope["data"]
 
     def redeem(self, key_id, code):
@@ -707,6 +750,11 @@ class Client:
                     or not result["command"].strip()):
                 raise Failure("HFL did not return a usable Windows installation command. Reuse the same request ID to inspect the outcome.")
             return result
+        if operation == "restore-plan-snapshots":
+            if not 0 < args.source_id < 2**63 or not 1 <= args.page < 2**31 or not 1 <= args.page_size <= 25:
+                raise Failure("Select a valid source ID, positive page and page size of 1–25.")
+            return self.request("wizard/restore-sources/{}/snapshots/".format(args.source_id), key,
+                                {"page": args.page, "page_size": args.page_size})
         if operation in ("backup-source", "restore-source", "configuration-source"):
             if not 0 < args.source_id < 2**63:
                 raise Failure("Select a positive backup source ID.")
@@ -816,7 +864,13 @@ class Client:
                 payload["nas_credentials"] = read_private_nas_credentials(credential_file)
             if repository_file:
                 payload["repository_credentials"] = read_private_repository_credentials(repository_file)
-            if args.confirmed in ("create_repository", "update_backup_directories", "update_backup_configuration", "create_restore_plan", "run_restore_plan"):
+            if args.confirmed == "restore_once":
+                try:
+                    return self.request(endpoint + "submit/", key, payload=payload, timeout=120)
+                except UnconfirmedResponse:
+                    return self._reconcile_restore_once(key, endpoint, args)
+            if args.confirmed in ("create_repository", "update_backup_directories", "update_backup_configuration", "create_restore_plan", "run_restore_plan",
+                                  "save_backup_configuration", "create_and_run_backup"):
                 result = self.request(endpoint + "submit/", key, payload=payload, timeout=120)
             else:
                 result = self.request(endpoint + "submit/", key, payload=payload)
@@ -826,6 +880,23 @@ class Client:
         if operation == "cancel":
             return self.request(endpoint, key, method="DELETE")
         return self.request(endpoint, key, payload={"version": args.version, "selection": wizard_selection(args)}, method="PATCH")
+
+
+    def _reconcile_restore_once(self, key, endpoint, args):
+        try:
+            draft = self.request(endpoint, key)
+        except Failure:
+            draft = {}
+        receipt = draft.get("execution")
+        if (draft.get("kind") == "restore" and isinstance(receipt, dict)
+                and receipt.get("draft_id") == args.draft_id and receipt.get("version") == args.version
+                and receipt.get("operation") == "restore_once"):
+            if receipt.get("state") == "submitted" and matches(UUID, receipt.get("task_uuid")):
+                return receipt
+            if (receipt.get("state") == "restore_not_submitted" and receipt.get("starts_restore") is False
+                    and isinstance(receipt.get("directories"), list) and isinstance(receipt.get("error"), dict)):
+                return receipt
+        raise Failure("Restore submission is unconfirmed. Check the same draft with wizard show before retrying. No write was retried.")
 
 
 def restore_mapping(value):
@@ -840,7 +911,7 @@ def restore_mapping(value):
 
 
 def wizard_selection(args):
-    fields = ("repository_name", "repo_type", "s3_platform", "s3_bucket", "s3_bucket_mode", "s3_endpoint", "s3_region", "s3_prefix", "s3_url_style", "use_tls", "repository_path", "clear_policy", "clear_filter", "continue_backup", "scope", "snapshot_policy", "plan_enabled", "create_missing_target_directories", "mappings", "source_id", "repository_id", "policy_id", "filter_id", "snapshot_id", "source_path", "target_path", "run_now", "beginner", "configuration_name", "configuration_language",
+    fields = ("repository_name", "repo_type", "s3_platform", "s3_bucket", "s3_bucket_mode", "s3_endpoint", "s3_region", "s3_prefix", "s3_url_style", "use_tls", "repository_path", "clear_policy", "clear_filter", "continue_backup", "scope", "snapshot_policy", "plan_enabled", "create_missing_target_directories", "mappings", "source_id", "repository_id", "policy_id", "filter_id", "snapshot_id", "source_path", "source_paths", "target_path", "run_now", "beginner", "configuration_name", "configuration_language",
               "rule_name", "daily_time", "schedule_timezone", "retention_days", "recent_points", "ignore_patterns",
               "ignore_cache_directories", "current_filesystem_only", "large_file_bytes_max",
               "target_source_id", "plan_id", "rule_id", "is_active", "host_name", "platform", "add_paths", "remove_paths",
@@ -990,10 +1061,12 @@ def _read_wizard_checklist(client, key, draft_id, version, operation):
 
 
 def save_reviewed_configuration(client, key, args):
-    if not args.save_configuration or not matches(re.compile(r"[0-9a-f]{64}"), args.review_binding):
+    if not (args.save_configuration or args.save_and_run) or not matches(re.compile(r"[0-9a-f]{64}"), args.review_binding):
         raise Failure("Save only after explicit approval of the exact backup configuration checklist.")
     endpoint = _wizard_endpoint(args.draft_id)
-    operation = "save_backup_configuration"
+    run_now = args.save_and_run
+    operation = "create_and_run_backup" if run_now else "save_backup_configuration"
+    receipt_states = ("configuration_saved", "submitted") if run_now else ("configuration_saved",)
 
     def resumable():
         draft = client.request(endpoint, key)
@@ -1001,7 +1074,7 @@ def save_reviewed_configuration(client, key, args):
             raise Failure("The approved backup configuration draft changed. Review a fresh checklist.")
         receipt = draft.get("execution")
         if (isinstance(receipt, dict) and receipt.get("operation") == operation
-                and receipt.get("state") == "configuration_saved" and receipt.get("draft_id") == args.draft_id):
+                and receipt.get("state") in receipt_states and receipt.get("draft_id") == args.draft_id):
             return receipt
         if draft.get("state") != "draft" or receipt:
             raise Failure("The draft no longer permits a new save; inspect its current state.")
@@ -1012,7 +1085,7 @@ def save_reviewed_configuration(client, key, args):
         if receipt:
             return receipt
         result, plan, token = _read_wizard_checklist(client, key, args.draft_id, args.version, operation)
-        if (result.get("review_binding") != args.review_binding or plan.get("run_now") is not False):
+        if (result.get("review_binding") != args.review_binding or plan.get("run_now") is not run_now):
             raise Failure("The reviewed configuration or linked resources changed. Review a fresh checklist.")
         try:
             return client.request(endpoint + "submit/", key, payload={
@@ -2337,7 +2410,9 @@ def arguments(argv):
     save.add_argument("draft_id")
     save.add_argument("--version", type=int, required=True)
     save.add_argument("--review-binding", required=True)
-    save.add_argument("--save-configuration", action="store_true")
+    save_action = save.add_mutually_exclusive_group()
+    save_action.add_argument("--save-configuration", action="store_true")
+    save_action.add_argument("--save-and-run", action="store_true")
     repo_check = actions.add_parser("configuration-repository", allow_abbrev=False)
     repo_check.add_argument("source_id", type=int)
     repo_check.add_argument("repository_id", type=int)
@@ -2355,6 +2430,11 @@ def arguments(argv):
     route.add_argument("--manual", action="store_true", help="Honor an explicit request for manual installation.")
     restore_source = actions.add_parser("restore-source", allow_abbrev=False)
     restore_source.add_argument("source_id", type=int)
+    plan_snapshots = actions.add_parser("restore-plan-snapshots", allow_abbrev=False,
+                                        help="List compatible recovery points for an existing source recovery plan.")
+    plan_snapshots.add_argument("source_id", type=int)
+    plan_snapshots.add_argument("--page", type=int, default=1)
+    plan_snapshots.add_argument("--page-size", type=int, default=20)
     source = actions.add_parser("backup-source", allow_abbrev=False)
     source.add_argument("source_id", type=int)
     configuration_source = actions.add_parser("configuration-source", allow_abbrev=False)
@@ -2424,7 +2504,7 @@ def arguments(argv):
             for field in ("repository-name", "repository-path", "s3-platform", "s3-bucket", "s3-endpoint", "s3-region", "s3-prefix"):
                 draft.add_argument("--" + field)
             draft.add_argument("--scope", choices=("snapshot", "paths"))
-            draft.add_argument("--snapshot-policy", choices=("latest",))
+            draft.add_argument("--snapshot-policy", choices=("latest",), help=argparse.SUPPRESS)
             draft.add_argument("--plan-enabled", choices=("yes", "no"))
             draft.add_argument("--create-missing-target-directories", choices=("yes", "no"))
             draft.add_argument("--mapping", dest="mappings", action="append", type=restore_mapping,
@@ -2434,11 +2514,14 @@ def arguments(argv):
             draft.add_argument("--continue-backup", choices=("yes", "no"))
             draft.add_argument("--add-path", dest="add_paths", action="append")
             draft.add_argument("--remove-path", dest="remove_paths", action="append")
+            draft.add_argument("--source-paths", nargs="+", action="append",
+                               help="Complete directory list for a new backup configuration; pass one argument per directory (up to 100).")
             for field in ("source-id", "repository-id", "policy-id", "filter-id", "snapshot-id",
                           "retention-days", "recent-points", "large-file-bytes-max", "target-source-id", "plan-id", "rule-id", "proxy-id", "remote-port"):
                 draft.add_argument("--" + field, type=int)
             draft.add_argument("--configuration-language", choices=("en", "zh-hans", "es"))
-            for field in ("source-path", "target-path", "configuration-name", "rule-name", "daily-time", "schedule-timezone", "ignore-patterns", "host-name",
+            draft.add_argument("--source-path", help="Single source path for restore drafts.")
+            for field in ("target-path", "configuration-name", "rule-name", "daily-time", "schedule-timezone", "ignore-patterns", "host-name",
                           "source-name", "nas-server", "nas-path", "return-draft-id", "proxy-draft-id", "remote-host", "remote-user"):
                 draft.add_argument("--" + field)
             draft.add_argument("--platform", choices=("linux", "macos", "windows"))
@@ -2447,7 +2530,13 @@ def arguments(argv):
             draft.add_argument("--proxy-choice", choices=("existing", "new"))
             for field in ("run-now", "beginner", "ignore-cache-directories", "current-filesystem-only", "is-active"):
                 draft.add_argument("--" + field, choices=("yes", "no"))
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if getattr(args, "source_paths", None) is not None:
+        args.source_paths = [path for group in args.source_paths for path in group]
+    if (args.command == "wizard" and getattr(args, "wizard_action", None) == "create"
+            and getattr(args, "kind", None) == "backup" and getattr(args, "source_path", None) is not None):
+        raise Failure("Use --source-paths with one argument per directory when creating a backup configuration.")
+    return args
 
 
 def run(args, store_factory=system_store, client_factory=Client, stdin=None, saas_store_factory=None):

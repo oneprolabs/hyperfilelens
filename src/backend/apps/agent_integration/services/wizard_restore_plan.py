@@ -1,8 +1,7 @@
 """One source-level recovery plan, backed by the console's mapping rows.
 
-Saving never starts a restore. Approved directory creation uses the console service. The reviewed
-snapshot is evidence only: persisted mappings retain the domain's latest-snapshot
-semantics. Old mapping rows are reused or explicitly disabled, never deleted.
+Saving stores mappings independently of recovery points. Execution binds the
+selected compatible snapshot. Approved directory creation uses the console service.
 """
 import hashlib
 import json
@@ -16,7 +15,8 @@ from rest_framework.exceptions import APIException, NotFound, PermissionDenied, 
 from apps.agent_integration.services import wizard, wizard_backup, wizard_extended, wizard_restore_destinations as destinations
 from apps.agent_integration.services.access import lock_identity
 from apps.iam.resource_access import assert_resource_access, filter_resource_queryset, record_resource_owner
-from apps.protection.models import BackupConfig, BackupSourceSnapshotDirectory
+from apps.protection.api.execution_access import assert_backup_config_execution
+from apps.protection.models import BackupConfig, BackupSourceSnapshot
 from apps.restore.models import RestorePlan
 from apps.restore.services import interface as restores
 from common.errors.app_error import AppError
@@ -76,17 +76,70 @@ def _context(request, source_id, *, action=MANAGE, lock=False):
     return source, config, rows
 
 
-def _latest(request, source, config, lock=False):
-    snapshots = wizard.visible(request, "snapshot").filter(source_type="agent", source_ref_id=source.pk,
-                    backup_config_id=config.pk).order_by(Coalesce("finished_at", "created_at").desc(), "-created_at", "-pk")
-    snapshot = (snapshots.select_for_update() if lock else snapshots).first()
-    if snapshot is None:
-        raise NotFound("No available snapshot is visible for this source.")
-    return snapshot
+def _snapshots(request, source, config):
+    # _context has already checked visibility and access to the owning config.
+    return BackupSourceSnapshot.objects.filter(organization_id=request.auth.organization_id,
+        source_type="agent", source_ref_id=source.pk, backup_config_id=config.pk,
+        deleted_at__isnull=True, status__in=restores.RESTORABLE_SNAPSHOT_STATUSES,
+    ).order_by(Coalesce("finished_at", "created_at").desc(), "-created_at", "-pk")
 
 
-def _directories(request, snapshot, lock=False):
-    return _rows(snapshot.directories.filter(organization_id=request.auth.organization_id).order_by("pk"), lock)
+def _snapshot_summary(snapshot):
+    return {"id": snapshot.pk, "created_at": snapshot.created_at.isoformat(),
+            "finished_at": snapshot.finished_at.isoformat() if snapshot.finished_at else None,
+            "status": snapshot.status}
+
+
+def _active_mappings(rows):
+    active = [row for row in rows if row.enabled]
+    if not active or any(row.conflict_mode != "skip" or row.target_type != "agent" for row in active):
+        raise ValidationError("Select an enabled Agent recovery plan with skip-only conflicts.")
+    if len({row.target_ref_id for row in active}) != 1:
+        raise ValidationError({"target_source_id": "One recovery run requires a single target Agent."})
+    return active
+
+
+def snapshot_candidates(request, source_id, *, page, page_size):
+    if not can(request, "restore_plan_run"):
+        raise PermissionDenied("The connected account cannot run recovery plans.")
+    source, config, rows = _context(request, source_id, action=RUN)
+    assert_backup_config_execution(request, config.pk, action=RUN)
+    active = _active_mappings(rows)
+    _node(request, active[0].target_ref_id, RUN, False)
+    start = (page - 1) * page_size
+    snapshots = list(_snapshots(request, source, config)[start:start + page_size + 1])
+    items = []
+    for snapshot in snapshots[:page_size]:
+        missing_paths = []
+        directory_ids = set()
+        no_usable_roots = False
+        for mapping in active:
+            try:
+                entries = restores._restore_plan_raw_item_inputs(organization_id=request.auth.organization_id,
+                    snapshot=snapshot, plan=mapping)
+            except DjangoValidationError:
+                if mapping.scope == "paths":
+                    missing_paths.append(mapping.source_path)
+                else:
+                    no_usable_roots = True
+            else:
+                directory_ids.update(item["source_snapshot_directory_id"] for item in entries)
+        reason = None
+        if no_usable_roots:
+            reason = "no_usable_roots"
+        elif missing_paths:
+            reason = "missing_plan_paths"
+        else:
+            repository_ids = set(snapshot.directories.filter(pk__in=directory_ids).values_list("repository_id", flat=True))
+            try:
+                for repository_id in repository_ids:
+                    _repository(request, repository_id, RUN, False)
+            except (NotFound, PermissionDenied):
+                reason = "repository_unavailable"
+        items.append({**_snapshot_summary(snapshot), "compatible": reason is None,
+                      "reason": reason, "missing_paths": missing_paths})
+    return {"source_id": source.pk, "items": items, "page": page, "page_size": page_size,
+            "has_next": len(snapshots) > page_size}
 
 
 def _status(enabled):
@@ -102,20 +155,14 @@ def source_state(request, source_id):
     if not can(request, "restore_plan"):
         raise PermissionDenied("The connected account cannot configure recovery plans.")
     source, config, rows = _context(request, source_id)
-    try:
-        snapshot = _latest(request, source, config)
-    except NotFound:
-        snapshot = None
-    directories = _directories(request, snapshot) if snapshot else []
     return {"source": _node_summary(source), "plan_count": int(bool(rows)),
             "enabled_plan_count": int(any(row.enabled for row in rows)),
             "plan_status": "enabled" if any(row.enabled for row in rows) else "disabled" if rows else "not_configured",
-            "snapshot_policy": "latest", "snapshot": ({"id": snapshot.pk, "created_at": snapshot.created_at.isoformat()}
-                                                        if snapshot else None),
+            "snapshot_selection": "at_execution",
             "mappings": [_mapping(row) for row in rows if row.enabled],
             "disabled_mappings": [_mapping(row) for row in rows if not row.enabled],
-            "backed_up_paths": [{"path": row.source_path, "path_type": row.path_type, "status": row.status}
-                                for row in directories],
+            "configured_paths": [{"path": row.path, "path_type": row.path_type}
+                                 for row in config.directories.order_by("sort_order", "pk")],
             "supported_scopes": ["snapshot", "paths"], "recommended_scope": "snapshot",
             "read_only": True, "starts_restore": False, "creates_target_directories": False}
 
@@ -127,7 +174,7 @@ def _selection(selection):
             raise ValidationError("Use either mappings or a single mapping, not both.")
         return mappings
     # Legacy single-path CLI requests remain readable, but still save one
-    # source-level plan and use latest snapshots on a future execution.
+    # source-level plan without a snapshot binding.
     scope = selection.get("scope") or ("paths" if selection.get("source_path") else None)
     if scope is None or not selection.get("target_source_id") or not selection.get("target_path"):
         raise ValidationError("Choose whole snapshot or selected backed-up paths, a target Agent and destination.")
@@ -177,27 +224,21 @@ def plan(request, draft, *, lock=False):
         raise ValidationError("Select the registered source Agent.")
     source, config, existing = _context(request, selection["source_id"], action=action, lock=lock)
     if running:
-        from apps.protection.api.execution_access import assert_backup_config_execution
         assert_backup_config_execution(request, config.pk, action=RUN)
-        active = [row for row in existing if row.enabled]
-        if not active or any(row.conflict_mode != "skip" or row.target_type != "agent" for row in active):
-            raise ValidationError("Select an enabled Agent recovery plan with skip-only conflicts; overwrite is forbidden.")
-        selection["mappings"] = [{"mapping_id": row.pk, "scope": row.scope,
-                "source_path": row.source_path, "target_source_id": row.target_ref_id,
-                "target_path": row.restore_dir} for row in active]
-        groups = {(row.target_ref_id, row.restore_dir) for row in active}
-        if len(groups) != 1:
-            raise ValidationError("This recovery plan has multiple destination groups; execution through this integration is unavailable.")
-    snapshot = _latest(request, source, config, lock)
-    if running and selection.get("snapshot_id"):
-        candidates = wizard.visible(request, "snapshot").filter(pk=selection["snapshot_id"],
-                     source_type="agent", source_ref_id=source.pk, backup_config_id=config.pk)
-        snapshot = (candidates.select_for_update() if lock else candidates).first()
+        active = _active_mappings(existing)
+        selection["mappings"] = [_mapping(row) for row in active]
+        if not selection.get("snapshot_id"):
+            raise ValidationError({"snapshot_id": "Select a compatible snapshot for this run."})
+        snapshots = _snapshots(request, source, config).filter(pk=selection["snapshot_id"])
+        snapshot = (snapshots.select_for_update() if lock else snapshots).first()
         if snapshot is None:
-            raise NotFound("Select an available recovery point belonging to this source.")
-    if not running and selection.get("snapshot_id") not in (None, snapshot.pk):
-        raise ValidationError("Recovery plans use latest snapshots; refresh the preview instead of pinning a historical snapshot.")
-    directories = _directories(request, snapshot, lock)
+            raise ValidationError({"snapshot_id": "The selected snapshot is unavailable. Choose another recovery point."})
+        directories = {row.pk: row for row in _rows(snapshot.directories.filter(
+            organization_id=request.auth.organization_id).order_by("pk"), lock)}
+    else:
+        if "snapshot_id" in selection:
+            raise ValidationError({"snapshot_id": "Choose a snapshot when running the saved plan."})
+        snapshot, directories = None, {}
     config_dirs = _rows(config.directories.order_by("pk"), lock)
     mappings, repositories = [], {}
     unused = list(existing)
@@ -210,22 +251,10 @@ def plan(request, draft, *, lock=False):
         if scope not in ("snapshot", "paths"):
             raise ValidationError("Choose whole snapshot or selected backed-up paths explicitly.")
         source_path = choice.get("source_path", "")
-        if scope == "snapshot":
-            if source_path:
-                raise ValidationError("Whole-snapshot scope must not include a source path.")
-            selected = directories
-            if not selected:
-                raise ValidationError("The latest snapshot has no backed-up paths.")
-        else:
+        if scope == "snapshot" and source_path:
+            raise ValidationError("Whole-snapshot scope must not include a source path.")
+        if scope == "paths":
             wizard.validate_path(source_path)
-            selected = [row for row in directories if row.source_path == source_path]
-            if len(selected) != 1:
-                raise ValidationError("Select an exact, unambiguous backed-up root from the latest snapshot.")
-        for row in selected:
-            if row.status != BackupSourceSnapshotDirectory.Status.AVAILABLE or not row.kopia_snapshot_id:
-                raise ValidationError("The selected snapshot scope contains unavailable backed-up paths.")
-            if row.repository_id not in repositories:
-                repositories[row.repository_id] = _repository(request, row.repository_id, action, lock)
         target_path, target_id = choice.get("target_path"), choice.get("target_source_id")
         if not target_id:
             raise ValidationError("Explicitly select the target Agent, including when restoring to the original Agent.")
@@ -233,7 +262,7 @@ def plan(request, draft, *, lock=False):
         target = source if target_id == source.pk else _node(request, target_id, action, lock)
         if running and (target.status != target.Status.ACTIVE or target.availability != target.Availability.ONLINE):
             raise wizard.DraftConflict("The target Agent must be active and online.")
-        wizard_restore._safe_target(request, target, target_path, source, [row.source_path for row in directories])
+        wizard_restore._safe_targets(request, target.pk, [target_path], source.pk, [row.source_path for row in directories.values()])
         for previous in mappings:
             if (previous["target"]["id"] == target.pk
                     and not wizard_restore._separate_path(previous["target_path"], target_path)):
@@ -242,11 +271,6 @@ def plan(request, draft, *, lock=False):
                 if not (scope == previous["scope"] == "paths" and target_path == previous["target_path"]
                         and source_path != previous["source_path"]):
                     raise ValidationError("Recovery mapping destinations overlap or duplicate an entire snapshot.")
-        directory = selected[0] if scope == "paths" else None
-        config_dir = next((row for row in config_dirs if directory and row.pk == directory.backup_config_dir_id
-                           and row.path == source_path), None)
-        if scope == "paths" and config_dir is None:
-            raise ValidationError("A reusable path mapping requires an existing configured backup root.")
         mapping_id = choice.get("mapping_id")
         if mapping_id:
             row = next((row for row in unused if row.pk == mapping_id), None)
@@ -260,42 +284,62 @@ def plan(request, draft, *, lock=False):
             unused.remove(row)
         enabled = True if running else selection.get("plan_enabled", row.enabled if row else
                                                      not existing or any(old.enabled for old in existing))
-        payload = {"backup_config_id": config.pk, "backup_config_dir_id": config_dir.pk if config_dir else None,
+        config_directory_id = None
+        if scope == "paths":
+            if running:
+                config_directory_id = row.backup_config_dir_id
+            else:
+                matching = [directory for directory in config_dirs if
+                            restores._same_or_ancestor_path(directory.path, source_path)]
+                if len(matching) != 1 or (matching[0].path_type == "file" and not
+                        restores._same_or_ancestor_path(source_path, matching[0].path)):
+                    raise ValidationError({"source_path": "Select a path covered by one configured backup root."})
+                config_directory_id = matching[0].pk
+        payload = {"backup_config_id": config.pk, "backup_config_dir_id": config_directory_id,
                    "scope": scope, "source_type": "agent", "source_ref_id": source.pk, "source_path": source_path,
                    "target_type": "agent", "target_ref_id": target.pk, "restore_dir": target_path,
                    "conflict_mode": "skip", "enabled": enabled, "sort_order": index}
-        # The same domain expansion used by actual restores preserves basenames,
-        # single files and collision handling. This performs no network writes.
-        try:
-            preview = restores._restore_plan_item_inputs(organization_id=request.auth.organization_id,
-                        snapshot=snapshot, plan=RestorePlan(**payload))
-        except DjangoValidationError:
-            raise ValidationError("The selected snapshot does not cover this mapping.") from None
+        selected, entries = [], []
+        if running:
+            try:
+                entries = restores._restore_plan_raw_item_inputs(organization_id=request.auth.organization_id,
+                    snapshot=snapshot, plan=row)
+            except DjangoValidationError:
+                message = ("The selected snapshot does not cover all plan paths." if scope == "paths"
+                           else "The selected snapshot has no usable backup roots.")
+                raise ValidationError({"snapshot_id": message}) from None
+            selected = [directories[item["source_snapshot_directory_id"]] for item in entries]
+            for directory in selected:
+                if directory.repository_id not in repositories:
+                    repositories[directory.repository_id] = _repository(request, directory.repository_id, action, lock)
         mappings.append({"mapping_id": row.pk if row else None, "scope": scope, "source_path": source_path,
                          "target": _node_summary(target), "target_path": target_path, "conflict_mode": "skip",
-                         "payload": payload, "preview": preview,
+                         "payload": payload, "preview": entries,
                          "directories": [{"id": item.pk, "source_path": item.source_path, "path_type": item.path_type,
                              "backup_config_dir_id": item.backup_config_dir_id, "repository_id": item.repository_id,
                              "kopia_snapshot_id": item.kopia_snapshot_id, "revision": item.updated_at.isoformat()}
                              for item in selected]})
     # Finalize selected roots together, just like execution. In particular,
     # two source roots named "data" must not preview the same output path.
-    groups = {}
-    for mapping in mappings:
-        groups.setdefault((mapping["target"]["id"], mapping["target_path"]), []).append(mapping)
-    for (_, target_path), group in groups.items():
-        preview = restores._restore_plan_item_inputs_for_plans(organization_id=request.auth.organization_id,
-            snapshot=snapshot, plans=[RestorePlan(**mapping["payload"]) for mapping in group], restore_dir=target_path)
-        for mapping in group:
-            ids = {item["id"] for item in mapping["directories"]}
-            mapping["preview"] = [item for item in preview if item["source_snapshot_directory_id"] in ids]
+    if running:
+        preview = restores._finalize_restore_item_targets(
+            [item for mapping in mappings for item in mapping["preview"]])
+        for mapping in mappings:
+            keys = {(item["source_snapshot_directory_id"], tuple(item["selected_paths"]))
+                    for item in mapping["preview"]}
+            mapping["preview"] = [item for item in preview
+                                  if (item["source_snapshot_directory_id"], tuple(item["selected_paths"])) in keys
+                                  and restores._same_or_ancestor_path(mapping["target_path"], item["target_path"])]
+    snapshot_info = _snapshot_summary(snapshot) if running else None
+    snapshot_selection = "explicit" if running else "at_execution"
     display = {
         "action": "start_restore" if running else "save_recovery_plan_configuration",
-        "plan_count": 1, "mapping_count": len(mappings), "snapshot_policy": "selected" if running and selection.get("snapshot_id") else "latest",
+        "plan_count": 1, "mapping_count": len(mappings), "snapshot_selection": snapshot_selection,
         "source": {"id": source.pk, "name": source.name},
-        "snapshot": {"id": snapshot.pk, "created_at": snapshot.created_at.isoformat(), "preview_only": not running},
+        "snapshot": snapshot_info,
         "repositories": [{"id": repo["id"], "name": repo["name"]} for repo in repositories.values()],
-        "mappings": [{"scope": mapping["scope"], "source_paths": [item["source_path"] for item in mapping["directories"]],
+        "mappings": [{"scope": mapping["scope"], "source_paths": ([mapping["source_path"]] if mapping["scope"] == "paths"
+                                       else [item["source_path"] for item in mapping["directories"]]),
                       "target": {key: mapping["target"][key] for key in ("id", "name")},
                       "target_path": mapping["target_path"], "enabled": mapping["payload"]["enabled"], "resulting_paths": [item["target_path"] for item in mapping["preview"]]}
                      for mapping in mappings],
@@ -303,7 +347,7 @@ def plan(request, draft, *, lock=False):
         "disabled_mapping_ids": [] if running else [row.pk for row in unused if row.enabled],
         "plan_status": _status([mapping["payload"]["enabled"] for mapping in mappings]),
         "conflict_mode": "skip", "starts_restore": running, "writes_restored_files": running,
-        "creates_target_directories": running, "automatic_execution": False,
+        "creates_target_directories": False, "automatic_execution": False,
     }
     return {"operation": "run_restore_plan" if running else "create_restore_plan", "draft_id": str(draft.pk), "version": draft.version,
             "organization": request.auth.organization.key, "source": _node_summary(source), "display": display,
@@ -312,13 +356,12 @@ def plan(request, draft, *, lock=False):
                 "directories": [{"id": row.pk, "path": row.path, "path_type": row.path_type} for row in config_dirs]},
             "plan_count": 1, "mapping_count": len(mappings),
             "save_effects": {"plan_records_only": not running, "starts_restore": running,
-                             "writes_restored_files": running, "creates_target_directories": running}, "snapshot_policy": "selected" if running and selection.get("snapshot_id") else "latest",
-            "snapshot": {"id": snapshot.pk, "created_at": snapshot.created_at.isoformat(),
-                         "revision": snapshot.updated_at.isoformat(), "preview_only": not running},
+                             "writes_restored_files": running, "creates_target_directories": False}, "snapshot_selection": snapshot_selection,
+            "snapshot": {**snapshot_info, "revision": snapshot.updated_at.isoformat()} if running else None,
             "before": [_mapping(row) for row in existing], "mappings": mappings,
             "disabled_mapping_ids": [] if running else [row.pk for row in unused if row.enabled],
             "repositories": list(repositories.values()), "overwrites": False,
-            "starts_restore": running, "automatic_execution": False, "creates_target_directories": running,
+            "starts_restore": running, "automatic_execution": False, "creates_target_directories": False,
             "admission_check": ("Destination directories are verified again and repository connectivity is checked before restoring." if running
                                 else "Destination directories are verified before saving; repository connectivity and target files are not previewed.")}
 
@@ -329,6 +372,8 @@ def _check_repository(request, draft, reviewed):
     validation = validate_restore_targets(organization_id=org_id, requested_by_id=request.user.pk, targets=[{
         "key": str(draft.pk), "target_type": "agent", "target_ref_id": reviewed["mappings"][0]["target"]["id"],
         "source_snapshot_id": reviewed["snapshot"]["id"],
+        "source_snapshot_directory_ids": sorted({directory["id"] for mapping in reviewed["mappings"]
+                                                for directory in mapping["directories"]}),
     }])
     if validation.get("status") != "success":
         raise wizard.DraftConflict("The target cannot access the repository; no restore was submitted.")
@@ -339,7 +384,8 @@ def execute(request, draft, reviewed):
     if draft.kind == "restore_plan_run":
         records = restores.run_restore_plans_for_source(organization_id=org_id, source_type="agent",
                    source_ref_id=reviewed["source"]["id"], user_id=request.user.pk,
-                   idempotency_key=f"wizard:{draft.pk}:{draft.version}", source_snapshot_id=reviewed["snapshot"]["id"])
+                   idempotency_key=f"wizard:{draft.pk}:{draft.version}", source_snapshot_id=reviewed["snapshot"]["id"],
+                   allow_multiple_target_directories=True)
         record = records[0]
         return {"state": "submitted", "restore_record_id": record.pk, "task_id": record.task_id,
                 "task_uuid": str(record.task_uuid), "source_snapshot_id": reviewed["snapshot"]["id"],
@@ -360,7 +406,7 @@ def execute(request, draft, reviewed):
         saved.append(row.pk)
     return {"state": "plan_saved", "source_id": reviewed["source"]["id"], "plan_count": 1,
             "mapping_count": len(saved), "mapping_ids": saved, "restore_plan_id": saved[0], "restore_plan_ids": saved,
-            "disabled_mapping_ids": reviewed["disabled_mapping_ids"], "snapshot_policy": "latest",
+            "disabled_mapping_ids": reviewed["disabled_mapping_ids"], "snapshot_selection": "at_execution",
             "starts_restore": False, "automatic_execution": False, "creates_target_directories": False}
 
 
