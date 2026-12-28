@@ -1,6 +1,8 @@
 """Audit REST API tests."""
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone as datetime_timezone
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -87,6 +89,29 @@ class AuditApiTests(TestCase):
         self.assertGreaterEqual(resp.data["total_count"], 2)
         self.assertGreaterEqual(resp.data["today_count"], 2)
         self.assertEqual(set(resp.data), {"total_count", "today_count"})
+
+    def test_statistics_today_matches_the_local_date_across_a_dst_boundary(self):
+        utc = datetime_timezone.utc
+        # New York's local date is 23 hours long on March 8.
+        start = datetime(2026, 3, 8, 5, tzinfo=utc)
+        end = datetime(2026, 3, 9, 4, tzinfo=utc)
+        tick = timedelta(microseconds=1)
+        AuditLog.objects.bulk_create([
+            AuditLog(organization=self.org, created_at=created_at, action=AuditAction.ALERT_ACK)
+            for created_at in (start - tick, start, end - tick, end)
+        ])
+        other_org = Organization.objects.create(key="other-audit-org", name="Other Audit Org")
+        AuditLog.objects.create(
+            organization=other_org, created_at=start, action=AuditAction.ALERT_ACK,
+        )
+
+        with timezone.override(ZoneInfo("America/New_York")), patch(
+            "apps.audit.selectors.interface.timezone.now", return_value=start + timedelta(hours=1),
+        ):
+            resp = self.client.get("/api/v1/audits/statistics/", **self._headers())
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data, {"total_count": 6, "today_count": 2})
 
     def test_search_by_ip(self):
         resp = self.client.get(

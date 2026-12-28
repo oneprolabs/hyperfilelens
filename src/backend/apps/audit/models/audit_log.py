@@ -74,6 +74,10 @@ class AuditLog(models.Model):
                 name="audit_log_orga_9b4d4b_idx",
             ),
             models.Index(
+                fields=["organization", "resource_type", "resource_id"],
+                name="audit_org_type_ref_idx",
+            ),
+            models.Index(
                 fields=["organization", "action", "created_at"],
                 name="audit_log_orga_5c1b2b_idx",
             ),
