@@ -2485,7 +2485,8 @@ def arguments(argv):
             draft.add_argument("--continue-backup", choices=("yes", "no"))
             draft.add_argument("--add-path", dest="add_paths", action="append")
             draft.add_argument("--remove-path", dest="remove_paths", action="append")
-            draft.add_argument("--source-paths", nargs="+", action="extend", help="Complete directory list for a new backup configuration; pass one argument per directory (up to 100).")
+            draft.add_argument("--source-paths", nargs="+", action="append",
+                               help="Complete directory list for a new backup configuration; pass one argument per directory (up to 100).")
             for field in ("source-id", "repository-id", "policy-id", "filter-id", "snapshot-id",
                           "retention-days", "recent-points", "large-file-bytes-max", "target-source-id", "plan-id", "rule-id", "proxy-id", "remote-port"):
                 draft.add_argument("--" + field, type=int)
@@ -2501,6 +2502,8 @@ def arguments(argv):
             for field in ("run-now", "beginner", "ignore-cache-directories", "current-filesystem-only", "is-active"):
                 draft.add_argument("--" + field, choices=("yes", "no"))
     args = parser.parse_args(argv)
+    if getattr(args, "source_paths", None) is not None:
+        args.source_paths = [path for group in args.source_paths for path in group]
     if (args.command == "wizard" and getattr(args, "wizard_action", None) == "create"
             and getattr(args, "kind", None) == "backup" and getattr(args, "source_path", None) is not None):
         raise Failure("Use --source-paths with one argument per directory when creating a backup configuration.")

@@ -243,7 +243,8 @@ class ClientTests(unittest.TestCase):
         cjk_directory = bytes.fromhex("e4b8ade69687e6b58be8af95e79baee5bd95").decode("utf-8")
         paths = ["E:\\" + cjk_directory, r"E:\team files, 2026", r"E:\hfl-bk"]
         args = hflctl.arguments(["wizard", "create", "backup", "--request-id", ID,
-                                 "--source-id", "10", "--source-paths", *paths, "--run-now", "no"])
+                                 "--source-id", "10", "--source-paths", *paths[:2],
+                                 "--source-paths", paths[2], "--run-now", "no"])
         self.assertFalse(self.client.wizard(KEY, args)["ready_to_submit"])
         request, kwargs = self.connection.return_value.request.call_args
         self.assertEqual(request, ("POST", "/api/v1/agent-integration/wizard/drafts/"))
