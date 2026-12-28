@@ -14,6 +14,7 @@ from apps.protection.models import (
     BackupSourceSnapshotDirectory,
 )
 from apps.protection.services.backup_target_validation import TargetValidationResult
+from apps.restore.services.target_validation import validate_restore_targets
 from apps.source.constants import ResourceType
 from apps.source.models import SourceResource
 from apps.storage.repositories.models import Repository
@@ -123,7 +124,7 @@ class RestoreTargetValidationApiTests(TestCase):
     def test_target_agent_validates_snapshot_repository_from_target(self, validate):
         validate.side_effect = lambda **kwargs: {
             assignment[0].key: TargetValidationResult(status="success")
-            for assignment in kwargs["assignments"]
+                for assignment in kwargs["assignments"]
         }
 
         response = self._post(self._payload())
@@ -134,6 +135,87 @@ class RestoreTargetValidationApiTests(TestCase):
         self.assertEqual(assignment[1].node.id, self.target.id)
         self.assertEqual(assignment[2].id, self.repository.id)
         self.assertEqual(assignment[3].node.id, self.target.id)
+
+    @patch(
+        "apps.restore.services.target_validation.validate_restore_repository_assignments"
+    )
+    def test_selected_snapshot_directories_limit_repository_admission_scope(self, validate):
+        other_repository = Repository.objects.create(
+            organization_id=self.org.id,
+            name="unrelated snapshot repository",
+            repo_type=Repository.Type.S3,
+            status=Repository.Status.CREATED,
+            health=Repository.Health.ONLINE,
+            s3_bucket="unrelated-bucket",
+            config={
+                "endpoint": "other-s3.example.internal:9000",
+                "access_key_id": "other-ak",
+                "secret_access_key": "other-sk",
+                "kopia_password": "other-password",
+            },
+        )
+        config_dir = BackupConfigDirectory.objects.create(
+            organization_id=self.org.id,
+            backup_config_id=self.snapshot.backup_config_id,
+            path="/unrelated",
+        )
+        BackupSourceSnapshotDirectory.objects.create(
+            organization_id=self.org.id,
+            source_snapshot=self.snapshot,
+            backup_config_id=self.snapshot.backup_config_id,
+            backup_config_dir_id=config_dir.id,
+            source_path="/unrelated",
+            repository_id=other_repository.id,
+            kopia_snapshot_id="kopia-unrelated",
+            status=BackupSourceSnapshotDirectory.Status.AVAILABLE,
+        )
+
+        def validate_assignments(**kwargs):
+            return {
+                assignment[0].key: TargetValidationResult(
+                    status="failed" if assignment[2].id == other_repository.id else "success",
+                    code="S3_CONNECTION_FAILED" if assignment[2].id == other_repository.id else "",
+                    message="Repository connection failed" if assignment[2].id == other_repository.id else "",
+                )
+                for assignment in kwargs["assignments"]
+            }
+
+        validate.side_effect = validate_assignments
+        target = {
+            "key": "selected-directory",
+            "source_snapshot_id": self.snapshot.id,
+            "source_snapshot_directory_ids": [self.directory.id],
+            "target_type": "agent",
+            "target_ref_id": self.target.id,
+        }
+
+        selected_result = validate_restore_targets(
+            organization_id=self.org.id,
+            targets=[target],
+        )
+
+        self.assertEqual(selected_result["status"], "success")
+        self.assertEqual(
+            [assignment[2].id for assignment in validate.call_args.kwargs["assignments"]],
+            [self.repository.id],
+        )
+
+        all_result = validate_restore_targets(
+            organization_id=self.org.id,
+            targets=[
+                {
+                    key: value
+                    for key, value in target.items()
+                    if key != "source_snapshot_directory_ids"
+                }
+            ],
+        )
+
+        self.assertEqual(all_result["status"], "failed")
+        self.assertEqual(
+            {assignment[2].id for assignment in validate.call_args.kwargs["assignments"]},
+            {self.repository.id, other_repository.id},
+        )
 
     @patch(
         "apps.restore.services.target_validation.validate_restore_repository_assignments"

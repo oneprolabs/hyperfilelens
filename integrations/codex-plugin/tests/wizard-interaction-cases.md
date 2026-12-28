@@ -149,19 +149,20 @@ These are display-only fixtures, not permission to configure or execute real res
    a source, destination or scope from assistant examples.
 2. **All paths, including a file:** after a user explicitly chooses all backed-up
    paths and the original target Agent, prepare ONE draft with ONE `snapshot`
-   mapping. The preview may list three paths; call them three backed-up paths,
-   never three recovery plans. Do not require each path to be retyped.
+   mapping. The save checklist can be reviewed without a recovery point. The
+   run checklist lists the usable roots of the selected snapshot.
 3. **Multiple chosen roots:** pass both in one `mappings` list / repeated
    `--mapping` flags, save one source-level plan with two mappings. Preserve
-   server-generated filenames and collision-safe preview paths.
+   server-generated filenames and collision-safe paths in the run checklist.
 4. **Existing plan:** read the existing source-level mappings, show BEFORE and
    AFTER and any mappings that will be disabled. Never silently append a second
    source plan or delete old mapping rows. A changed mapping list needs a new
    explicit confirmation.
-5. **Latest snapshot policy:** saving previews the latest available snapshot but
-   does not pin that ID forever. A later run resolves and reviews its actual
-   snapshot. A newer snapshot arriving during confirmation invalidates the old
-   checklist; never silently substitute one after approval.
+5. **Snapshot selection at execution:** save the plan without choosing a snapshot.
+   During 2.4, call `wizard restore-plan-snapshots ID`. A newer snapshot missing
+   a required path is incompatible. An older compatible snapshot can be selected
+   and remains bound through confirmation. If it becomes unusable, stop and
+   review another recovery point before submitting.
 6. **Missing destination:** verify the exact path and its parent through the
    checklist. A folder can be created only after explicit confirmation of its
    exact target host and path. Reuse an existing directory; do not mkdir when

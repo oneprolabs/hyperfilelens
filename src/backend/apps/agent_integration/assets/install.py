@@ -1,6 +1,7 @@
 """HFL-hosted Python bootstrap for native Codex sessions."""
 
 import argparse
+import getpass
 import hashlib
 import hmac
 import http.client
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import warnings
 from urllib.parse import urlsplit
 
 
@@ -228,8 +230,6 @@ def install(args):
         r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", args.key_id,
     )):
         raise Failure("Use --connect-stdin with a public HFL key ID; never pass a code as an argument.")
-    if args.connect_stdin and (sys.stdin is None or sys.stdin.isatty()):
-        raise Failure("The installation prompt must supply the one-time connection code on noninteractive standard input.")
     version = args.version
     if not re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", version):
         raise Failure("Invalid approved plugin version.")
@@ -343,9 +343,22 @@ def connect_device(args, command, root, env):
         enrollment.append("--standalone")
     if getattr(args, "allow_unverified_tls", False):
         enrollment.append("--allow-unverified-tls")
-    # Other subprocesses receive DEVNULL; only the verified CLI inherits stdin.
-    # The code never passes through a command argument, file, or environment.
-    result = subprocess.run(enrollment, cwd=str(root), env=env, timeout=60)
+    if sys.stdin is not None and sys.stdin.isatty():
+        # Codex can write to an open terminal session after the no-echo prompt.
+        # Keep the CLI on its existing pipe-based enrollment contract.
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                code = getpass.getpass("HFL_ENROLLMENT_READY: Enter one-time installation token: ")
+        except (EOFError, OSError, getpass.GetPassWarning):
+            raise Failure("The terminal could not read the installation token without echoing it.") from None
+        if not re.fullmatch(r"hfl_connect_[a-f0-9]{64}", code):
+            raise Failure("Invalid installation token. Generate a fresh HFL prompt.")
+        result = subprocess.run(enrollment, cwd=str(root), env=env, timeout=60,
+                                input=(code + "\n").encode("ascii"))
+    else:
+        # A caller with a pipe can still hand it directly to the verified CLI.
+        result = subprocess.run(enrollment, cwd=str(root), env=env, timeout=60)
     if result.returncode != 0:
         raise Failure("Could not connect using the copied prompt. Generate a fresh HFL prompt if the code expired or was used.")
     print("The HFL connection is ready. The verified API key was saved to ~/.config/hyperfilelens/.env.")
@@ -393,7 +406,7 @@ def main():
     tls_mode.add_argument("--standalone", action="store_true")
     tls_mode.add_argument("--allow-unverified-tls", action="store_true")
     parser.add_argument("--key-id", help="Public HFL key ID for noninteractive enrollment.")
-    parser.add_argument("--connect-stdin", action="store_true", help="Read the one-time connection code from standard input.")
+    parser.add_argument("--connect-stdin", action="store_true", help="Read the one-time connection code from a pipe or a no-echo terminal prompt.")
     parser.add_argument("origin")
     parser.add_argument("version")
     try:

@@ -10693,7 +10693,7 @@
   "agentIntegration.usageGuide.copied": "5224dd4b2a45dc5b276e61468b2b555ad2f2942e2ec76d721ac1ad97eee19aae",
   "agentIntegration.clientsHeading": "509b6804a83d12049fd8d4a247e6fe0e15182dc809e50ac44b95b6d9463bdcce",
   "agentIntegration.universalPrompt": "76bf6aedcdde7e1566d4b2f8412d36c924758d291bd7124334d7997fa5508699",
-  "agentIntegration.localConnectionPrompt": "c8a1003cfc1a0833f2921b268e31faa9dd2735be7a5fc1e9748377cc66d7b0e5",
+  "agentIntegration.localConnectionPrompt": "aa118a6f7267baf369637b43f552c6f1020c92e1ce82b4e2ce74c98606eff1f2",
   "agentIntegration.keyValidityRemaining": "b9a023c923a0f27508d2c7dd4467343bec455b6bb11bdf188fb8e10849f3bdf5",
   "agentIntegration.keyValidityNoExpiry": "ef7ed96241a6d60ce5910c16995380c6fb93f5c52fe05251bc50526777796a8c",
   "agentIntegration.keyValidityUnknown": "ef71c57df7209675ec535287fc2e3664cba957591084cea5f85744dfdba0921d",
@@ -10740,7 +10740,7 @@
   "agentIntegration.auditActions.key_deleted": "521c5076584487b0a439c702f60510286e49c06e47792c5c4eab00f3df4bb9ff",
   "agentIntegration.auditActions.key_revoked": "6ac1c59135ef61c7952fe45d6d83b5befc4d88cb165fb6e3942976ede3773617",
   "agentIntegration.strictPromptNote": "f2037ebdf898859d8f91d3b21dac048c8fc02b49f11fa098c3e5113219c28ede",
-  "agentIntegration.compatibilityPromptNote": "920f7ef3217c0b8cc379d32c6a35764b359c7440befe363c424e60bff9445348",
+  "agentIntegration.compatibilityPromptNote": "21cb1190230b49ce845afb7f46f55f2aa32aaf4350f227d456d8cde1c4868de5",
   "agentIntegration.usageGuide.topics.onboarding.title": "682a9f5aad4293b61ec6043f7383a2374dc860950a2126576d2d2091db760a3b",
   "agentIntegration.usageGuide.topics.restore.title": "50d972758b517d2407b2f8cc5c12bfeb5278b449400699c1975387f77640273c",
   "agentIntegration.usageGuide.topics.rules.title": "f02ace7bf80081b3498a95d998c48b1fcea8248e71b8d61920616cd866610112",
@@ -10778,5 +10778,5 @@
   "protection.backupsPage.deleteReasonBackupPrepare": "cd5f3d80c3d8989b7628f2046cff3ac276e51d187504e4a5275c0c93eeb9bd67",
   "protection.backupsPage.deleteReasonHostOperation": "eb8de7c321889fcef475c3fba828eb800d6b165145f1d8076b16ead6508b3479",
   "agentIntegration.platformSourceMissing": "76bb93a62c7fd0ad317832c06f4d1a0039c865076b30a2a10f954c063b72ef59",
-  "agentIntegration.platformInstallPrompt": "902b1e3cc610c04c1729f27b31a55c6e2ad90fe41b15d4444148b7cb9eab630f"
+  "agentIntegration.platformInstallPrompt": "cca7e7d53d1a249fd420d05e50d3d6d2d5ab8511e6f56131fc564c2b371f2140"
 }

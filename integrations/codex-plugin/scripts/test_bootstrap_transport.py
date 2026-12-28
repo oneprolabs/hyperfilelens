@@ -73,6 +73,27 @@ class BootstrapTransportTests(unittest.TestCase):
         self.assertNotIn("input", run.call_args[1])
         self.assertNotIn("stdin", run.call_args[1])
 
+    def test_terminal_token_goes_to_verified_cli_through_a_pipe(self):
+        args = SimpleNamespace(origin="https://hfl.example.test", key_id=ID, standalone=False)
+        token = "hfl_connect_" + "a" * 64
+        with patch.object(sys, "stdin", Mock(isatty=lambda: True)), \
+             patch.object(bootstrap.getpass, "getpass", return_value=token) as read, \
+             patch.object(bootstrap.subprocess, "run", return_value=Mock(returncode=0)) as run:
+            self.assertEqual(bootstrap.connect_device(args, ["verified-cli.py"], Path("."), {}), "connected")
+        self.assertIn("HFL_ENROLLMENT_READY", read.call_args[0][0])
+        self.assertNotIn(token, run.call_args[0][0])
+        self.assertEqual(run.call_args[1]["input"], (token + "\n").encode("ascii"))
+        self.assertEqual(run.call_args[1]["env"], {})
+
+    def test_terminal_without_no_echo_support_cannot_redeem_a_token(self):
+        args = SimpleNamespace(origin="https://hfl.example.test", key_id=ID, standalone=False)
+        with patch.object(sys, "stdin", Mock(isatty=lambda: True)), \
+             patch.object(bootstrap.getpass, "getpass", side_effect=bootstrap.getpass.GetPassWarning), \
+             patch.object(bootstrap.subprocess, "run") as run:
+            with self.assertRaisesRegex(bootstrap.Failure, "without echoing"):
+                bootstrap.connect_device(args, ["verified-cli.py"], Path("."), {})
+        run.assert_not_called()
+
     def test_wrong_origin_or_missing_deployment_opt_in_stops_before_codex_or_archive(self):
         origin = "https://192.0.2.10:11443"
         for advertised in (None, "https://another.example.test"):

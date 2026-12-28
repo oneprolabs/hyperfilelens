@@ -208,12 +208,16 @@ class ExtendedWizardTests(APITestCase):
             self.assertEqual(again.status_code, 200, again.data)
             self.assertEqual(again.json()["data"], result)
             self.assertEqual(probe.call_count, 1)
+            self.assertEqual(
+                probe.call_args.kwargs["targets"][0]["source_snapshot_directory_ids"],
+                [self.snapshot_dir.id],
+            )
         self.assertEqual(RestoreRecord.objects.count(), 1)
         self.assertEqual(self.client.get(url, secure=True).json()["data"]["execution"], result)
         self.assertEqual(self.client.delete(url, secure=True).status_code, 409)
 
     def test_restore_plan_save_and_separately_confirmed_run(self):
-        url = self.draft("restore_plan", self.selection)
+        url = self.draft("restore_plan", {key: value for key, value in self.selection.items() if key != "snapshot_id"})
         plan, confirmation = self.confirm(url)
         self.assertFalse(plan["starts_restore"])
         response = self.submit(url, confirmation)

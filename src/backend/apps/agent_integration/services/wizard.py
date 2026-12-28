@@ -46,9 +46,8 @@ class DraftConflict(APIException):
 
 
 def is_backup_configuration_selection(selection):
-    # Named drafts predate automatic naming. An unnamed new configuration
-    # must select both its path and repository (or explicitly request naming).
-    return ("configuration_name" in selection or "configuration_language" in selection
+    # Legacy single-path run requests may refer to an existing configuration.
+    return ("source_paths" in selection or "configuration_name" in selection or "configuration_language" in selection
             or (selection.get("run_now") is False and {"source_path", "repository_id"} <= selection.keys()))
 
 

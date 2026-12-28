@@ -26,10 +26,10 @@ class BackupSettingsCliTests(unittest.TestCase):
 
     def test_create_configuration_requests_automatic_name_without_name_or_language_input(self):
         args = cli.arguments(["wizard", "create", "backup", "--request-id", ID, "--source-id", "52",
-                              "--source-path", "/data", "--repository-id", "8", "--run-now", "no"])
+                              "--source-paths", "/data", "--repository-id", "8", "--run-now", "no"])
         self.client.wizard("fixture-key", args)
         self.client.request.assert_called_once_with("wizard/drafts/", "fixture-key", payload={
-            "request_id": ID, "kind": "backup", "selection": {"source_id": 52, "source_path": "/data",
+            "request_id": ID, "kind": "backup", "selection": {"source_id": 52, "source_paths": ["/data"],
                 "repository_id": 8, "run_now": False},
         })
 

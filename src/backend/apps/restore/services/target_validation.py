@@ -51,7 +51,10 @@ def validate_restore_targets(
                 source_type=str(item["target_type"]),
                 source_ref_id=int(item["target_ref_id"]),
             )
-            directories = _snapshot_directories(snapshot=snapshot)
+            directories = _snapshot_directories(
+                snapshot=snapshot,
+                directory_ids=item.get("source_snapshot_directory_ids"),
+            )
             repositories = _repositories_for_directories(
                 organization_id=organization_id,
                 directories=directories,
@@ -162,20 +165,25 @@ def _restore_snapshot(
 
 
 def _snapshot_directories(
-    *, snapshot: BackupSourceSnapshot
+    *,
+    snapshot: BackupSourceSnapshot,
+    directory_ids: list[int] | None = None,
 ) -> list[BackupSourceSnapshotDirectory]:
-    directories = list(
-        BackupSourceSnapshotDirectory.objects.filter(
-            organization_id=snapshot.organization_id,
-            source_snapshot=snapshot,
-            status=BackupSourceSnapshotDirectory.Status.AVAILABLE,
-        )
-        .exclude(kopia_snapshot_id="")
-        .order_by("id")
-    )
+    rows = BackupSourceSnapshotDirectory.objects.filter(
+        organization_id=snapshot.organization_id,
+        source_snapshot=snapshot,
+        status=BackupSourceSnapshotDirectory.Status.AVAILABLE,
+    ).exclude(kopia_snapshot_id="")
+    if directory_ids is not None:
+        rows = rows.filter(id__in=directory_ids)
+    directories = list(rows.order_by("id"))
     if not directories:
         raise ValidationError(
             {"source_snapshot_id": "Selected source snapshot has no restorable data."}
+        )
+    if directory_ids is not None and {row.id for row in directories} != set(directory_ids):
+        raise ValidationError(
+            {"source_snapshot_directory_ids": "A selected snapshot directory is unavailable."}
         )
     return directories
 

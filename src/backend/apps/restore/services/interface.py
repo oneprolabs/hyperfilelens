@@ -251,6 +251,7 @@ def run_restore_plans_for_source(
     user_id: int | None = None,
     idempotency_key: str | None = None,
     source_snapshot_id: int | None = None,
+    allow_multiple_target_directories: bool = False,
 ) -> list[RestoreRecord]:
     source_type = _choice({"source_type": source_type}, "source_type", SOURCE_TYPES)
     source_ref_id = int(source_ref_id)
@@ -277,13 +278,13 @@ def run_restore_plans_for_source(
     for plan in plans:
         _validate_plan_source_path_absolute(plan)
     records: list[RestoreRecord] = []
-    plan_groups: dict[tuple[int, str, int, str], list[RestorePlan]] = {}
+    plan_groups: dict[tuple[int, str, int, str | None], list[RestorePlan]] = {}
     for plan in plans:
         key = (
             int(plan.backup_config_id),
             str(plan.target_type),
             int(plan.target_ref_id),
-            _normalize_path(plan.restore_dir),
+            None if allow_multiple_target_directories else _normalize_path(plan.restore_dir),
         )
         plan_groups.setdefault(key, []).append(plan)
     if len(plan_groups) > 1:
@@ -311,13 +312,15 @@ def run_restore_plans_for_source(
                     "source_snapshot_id": "No restorable source snapshot found for restore plan."
                 }
             )
+        first_plan = group_plans[0]
+        # The record stores a primary destination. Each item carries its own final path.
+        restore_dir = restore_dir or _normalize_path(first_plan.restore_dir)
         item_inputs = _restore_plan_item_inputs_for_plans(
             organization_id=organization_id,
             snapshot=snapshot,
             plans=group_plans,
             restore_dir=restore_dir,
         )
-        first_plan = group_plans[0]
         records.append(
             _create_restore_record(
                 organization_id=organization_id,
@@ -1424,6 +1427,7 @@ def _restore_plan_raw_item_inputs(
                 "source_path_type": directory.path_type
                 or BackupSourceSnapshotDirectory.PathType.UNKNOWN,
                 "conflict_mode": plan.conflict_mode,
+                "restore_dir": plan.restore_dir,
             }
             for directory in directories
         ]
@@ -1448,9 +1452,10 @@ def _restore_plan_raw_item_inputs(
             }
         )
     _ensure_directory_usable(directory)
-    selected_paths = []
-    if directory.source_path != plan.source_path:
-        selected_paths = [_relative_path(directory.source_path, plan.source_path)]
+    relative_path = _relative_path(directory.source_path, plan.source_path)
+    if relative_path and directory.path_type == BackupSourceSnapshotDirectory.PathType.FILE:
+        raise ValidationError({"source_path": "A backed-up file cannot contain a recovery plan path."})
+    selected_paths = [relative_path] if relative_path else []
     return [
         {
             "source_snapshot_directory_id": directory.id,
@@ -1459,6 +1464,7 @@ def _restore_plan_raw_item_inputs(
             "source_path_type": directory.path_type
             or BackupSourceSnapshotDirectory.PathType.UNKNOWN,
             "conflict_mode": plan.conflict_mode,
+            "restore_dir": plan.restore_dir,
         }
     ]
 

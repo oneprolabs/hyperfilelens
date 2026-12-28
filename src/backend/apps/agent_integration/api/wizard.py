@@ -106,6 +106,7 @@ class Selection(StrictSerializer):
     validate_s3_bucket = validate_repository_name
     validate_s3_region = validate_repository_name
     scope = serializers.ChoiceField(required=False, choices=("snapshot", "paths"))
+    # Accept the old plugin flag without persisting a snapshot policy.
     snapshot_policy = serializers.ChoiceField(required=False, choices=("latest",))
     plan_enabled = serializers.BooleanField(required=False)
     create_missing_target_directories = serializers.BooleanField(required=False)
@@ -118,6 +119,8 @@ class Selection(StrictSerializer):
     configuration_name = serializers.CharField(required=False, max_length=200)
     configuration_language = serializers.ChoiceField(required=False, choices=wizard_configuration.LEGACY_CONFIGURATION_LANGUAGES)
     source_path = serializers.CharField(required=False, max_length=512, trim_whitespace=False)
+    source_paths = serializers.ListField(child=serializers.CharField(max_length=512, trim_whitespace=False),
+                                         required=False, allow_empty=False, max_length=wizard_configuration.MAX_SOURCE_PATHS)
     target_path = serializers.CharField(required=False, max_length=512, trim_whitespace=False)
     beginner = serializers.BooleanField(required=False)
     run_now = serializers.BooleanField(required=False)
@@ -197,17 +200,22 @@ class Selection(StrictSerializer):
     def validate_source_path(self, value):
         return self._path(value)
 
+    def validate_source_paths(self, values):
+        paths = [self._path(value) for value in values]
+        wizard_configuration.validate_configuration_directories(paths)
+        return paths
+
     def validate_target_path(self, value):
         return self._path(value)
 
 
 SELECTION_FIELDS = {
     "repository": wizard_repository.COMMON | set().union(*wizard_repository.TYPE_FIELDS.values()),
-    "backup": {"source_id", "repository_id", "policy_id", "filter_id", "source_path", "run_now", "beginner", "configuration_name", "configuration_language"},
+    "backup": {"source_id", "repository_id", "policy_id", "filter_id", "source_paths", "source_path", "run_now", "beginner", "configuration_name", "configuration_language"},
     "backup_paths": {"source_id", "add_paths", "remove_paths"},
     "backup_settings": {"source_id", "add_paths", "remove_paths", "policy_id", "filter_id", "clear_policy", "clear_filter", "continue_backup"},
     "restore": {"source_id", "snapshot_id", "source_path", "target_path", "target_source_id"},
-    "restore_plan": {"source_id", "snapshot_id", "source_path", "target_path", "target_source_id", "scope", "snapshot_policy", "plan_enabled", "create_missing_target_directories", "mappings"},
+    "restore_plan": {"source_id", "source_path", "target_path", "target_source_id", "scope", "snapshot_policy", "plan_enabled", "create_missing_target_directories", "mappings"},
     "restore_plan_run": {"source_id", "plan_id", "snapshot_id"},
     "host": {"host_name", "platform", "deployment_method", "remote_host", "remote_user", "remote_port"},
     "proxy_host": {"host_name", "platform", "return_draft_id"},
@@ -218,10 +226,14 @@ SELECTION_FIELDS = {
 
 
 def check_kind(kind, selection):
+    if kind == "restore_plan" and "snapshot_id" in selection:
+        raise ValidationError({"snapshot_id": "Choose a snapshot when running the saved plan."})
     if set(selection) - SELECTION_FIELDS[kind]:
         raise ValidationError("The selection contains fields for another wizard operation.")
     if {"configuration_name", "configuration_language"} <= selection.keys():
         raise ValidationError("Select automatic naming or provide a legacy name, not both.")
+    if {"source_path", "source_paths"} <= selection.keys():
+        raise ValidationError("Provide either source_paths or the legacy source_path.")
 
 
 class CreateDraft(StrictSerializer):
@@ -375,8 +387,10 @@ class WizardHelpView(WizardView):
                  "create_repository_types": list(wizard_configuration.SUPPORTED_REPOSITORY_TYPES),
                  "beginner_configuration": {"policy_presets": wizard_rules.beginner_presets(request) if configure else [],
                                             "without_policy": "B4", "compression": "balanced", "file_filter": None,
-                                            "save": "review_binding"},
+                                            "save": "review_binding",
+                                            "save_and_run": "confirmable" if configure and run else "permission_denied"},
                  "automatic_name": True, "configuration_languages": ["en"],
+                 "multiple_source_paths": {"field": "source_paths", "max_items": wizard_configuration.MAX_SOURCE_PATHS},
                  "editable_fields": ["directories", "policy_association", "filter_association"],
                  "shared_rule_edits": {"policy": "3.4", "filter": "3.5"},
                  "backup_after_edit": "fresh_checklist_and_confirmation", "source_types": ["source_host"]},
@@ -387,12 +401,13 @@ class WizardHelpView(WizardView):
                  "source_candidates": "restore_source", "snapshot_candidates": "restore_snapshot", "root_candidates": "restore_root"},
                 {"id": "2.3", "flow": "restore_plan", "availability": "confirmable" if wizard_restore.can(request, "restore_plan") else "permission_denied",
                  "unit": "one_plan_per_source", "scopes": ["snapshot", "paths"], "recommended_scope": "snapshot",
-                 "multiple_mappings": True, "snapshot_policy": "latest", "configuration_read": "restore-source",
+                 "multiple_mappings": True, "snapshot_selection": "at_execution", "configuration_read": "restore-source",
                  "starts_restore": False, "creates_target_directories": True, "directory_creation": "opt_in_when_missing_and_confirmed",
                  "destination_checks": "live", "plan_status": True},
                 {"id": "2.4", "flow": "run_restore_plan", "availability": "confirmable" if wizard_restore.can(request, "restore_plan_run") else "permission_denied",
                  "unit": "one_plan_per_source", "whole_snapshot": True,
-                 "multiple_destination_groups": "unavailable"},
+                 "multiple_destination_groups": "same_target_agent", "snapshot_selection": "explicit",
+                 "snapshot_candidates": "restore-plan-snapshots"},
             ]},
             {"id": "3", "topic": "resources_and_policies", "flows": [
                 {"id": "3.1", "flow": "find_agent", "availability": "permission_scoped_read"},
@@ -636,6 +651,22 @@ class WizardRestoreSourceView(WizardView):
     def get(self, request, source_id):
         from apps.agent_integration.services.wizard_restore_plan import source_state
         return Response(source_state(request, source_id))
+
+
+class RestorePlanSnapshotPage(StrictSerializer):
+    page = serializers.IntegerField(min_value=1, max_value=2**31 - 1, default=1)
+    page_size = serializers.IntegerField(min_value=1, max_value=25, default=20)
+
+
+class WizardRestorePlanSnapshotsView(WizardView):
+    audit_action = "wizard_restore_plan_snapshots_read"
+    audit_endpoint = "/api/v1/agent-integration/wizard/restore-sources/{source_id}/snapshots/"
+
+    def get(self, request, source_id):
+        from apps.agent_integration.services.wizard_restore_plan import snapshot_candidates
+        form = RestorePlanSnapshotPage(data=request.query_params)
+        form.is_valid(raise_exception=True)
+        return Response(snapshot_candidates(request, source_id, **form.validated_data))
 
 
 class WizardRepositoryOptionsView(WizardView):

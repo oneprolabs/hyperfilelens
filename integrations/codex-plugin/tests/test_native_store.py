@@ -62,8 +62,10 @@ class StoreTests(unittest.TestCase):
         with self.assertRaisesRegex(hflctl.Failure, "Enrollment rejected"):
             hflctl.run(args, lambda: self.store, lambda *_: client, stdin=io.StringIO(CODE + "\n"))
         self.assertTrue(self.path.read_bytes() == before)
+        client.redeem.assert_called_once_with(ID, CODE)
         client.context.assert_not_called()
 
+        client.reset_mock()
         client.redeem.side_effect = None
         client.redeem.return_value = new_key
         client.context.side_effect = hflctl.Failure("New connection rejected")
@@ -71,9 +73,15 @@ class StoreTests(unittest.TestCase):
             hflctl.run(args, lambda: self.store, lambda *_: client, stdin=io.StringIO(CODE + "\n"))
         self.assertTrue(self.path.read_bytes() == before)
 
+        client.redeem.assert_called_once_with(ID, CODE)
+        client.context.assert_called_once_with(new_key)
+
+        client.reset_mock()
         client.context.side_effect = None
         client.context.return_value = {"key_id": ID}
         hflctl.run(args, lambda: self.store, lambda *_: client, stdin=io.StringIO(CODE + "\n"))
+        client.redeem.assert_called_once_with(ID, CODE)
+        client.context.assert_called_once_with(new_key)
         self.assertTrue(self.store.load() == dict(self.profile, key=new_key))
         self.assertNotIn(CODE.encode(), self.path.read_bytes())
 

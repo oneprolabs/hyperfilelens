@@ -145,6 +145,7 @@ def execute(request, draft, plan):
     validation = validate_restore_targets(organization_id=org_id, requested_by_id=request.user.pk, targets=[{
         "key": str(draft.pk), "target_type": "agent", "target_ref_id": plan["target"]["id"],
         "source_snapshot_id": plan["snapshot"]["id"],
+        "source_snapshot_directory_ids": [plan["directory"]["id"]],
     }])
     if validation.get("status") != "success":
         raise wizard.DraftConflict("The target Agent cannot access the recovery point repository; no restore was submitted.")
