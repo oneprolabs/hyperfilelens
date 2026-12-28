@@ -1162,6 +1162,34 @@ def _nas_remote_operation_blockers(*, ctx: SourceDeleteContext) -> list[DeleteRe
     ]
 
 
+def _nas_policy_sync_blocker(*, organization_id: int, ctx: SourceDeleteContext) -> DeleteReason | None:
+    from apps.node.services.internal.node_workload import (
+        active_config_repository_policy_tasks,
+        unregister_node_workload_detail,
+    )
+
+    config_ids = BackupConfig.objects.filter(
+        organization_id=organization_id, source_type="nas", source_ref_id=ctx.source_ref_id,
+    ).values_list("id", flat=True)
+    task = active_config_repository_policy_tasks(
+        organization_id=organization_id, backup_config_ids=config_ids,
+    ).order_by("created_at", "id").first()
+    if task is None:
+        return None
+    return DeleteReason(
+        code="node_workload_active",
+        detail=unregister_node_workload_detail(
+            kind=task.kind, transient=True, source_name=ctx.display_name,
+        ),
+        source_id=ctx.selectable_id,
+        source_name=ctx.display_name,
+        reference_type=TaskDependency.ReferenceType.NODE_TASK,
+        reference_id=str(task.id),
+        reference_task_type=task.kind,
+        transient=True,
+    )
+
+
 def _direct_nas_repository_blockers(
     *,
     organization_id: int,
@@ -1532,6 +1560,12 @@ def _prepare_delete_batch(
             allow_terminal_agent_uninstall=owns_terminal_agent_uninstall,
             allow_pending_agent_uninstall=owns_lifecycle,
         )
+        if ctx.nas_resource is not None:
+            policy_blocker = _nas_policy_sync_blocker(organization_id=org.id, ctx=ctx)
+            if policy_blocker is not None:
+                raise BackupSourceDeleteFailed(
+                    message="Backup source was not deleted.", reasons=[policy_blocker],
+                )
         prepared.append((ctx, {}, []))
     return prepared
 
