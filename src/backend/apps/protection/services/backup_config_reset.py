@@ -8,6 +8,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
+from apps.node.services.internal.node_workload import active_config_repository_policy_tasks
 from apps.node.services.interface import run_agent_task_async
 from apps.protection.models import BackupConfig, BackupSourceSnapshot, BackupSourceSnapshotDirectory
 from apps.protection.services.kopia_snapshot_delete import (
@@ -39,6 +40,15 @@ from apps.task.models import Task, TaskEvent, TaskResource, TaskStep
 from apps.task.services.interface import append_task_step_event, complete_task, create_task, start_task
 
 logger = logging.getLogger(__name__)
+
+_RESET_POLICY_SYNC_BUSY = (
+    "Backup configuration is still synchronizing. Wait for it to finish, then retry."
+)
+
+
+class _ResetPolicySyncBusy(ValidationError):
+    def __init__(self) -> None:
+        super().__init__({"source_ref_id": _RESET_POLICY_SYNC_BUSY})
 
 
 def _resume_policy_after_reset(
@@ -240,6 +250,10 @@ def ensure_backup_config_reset_task(
     if not configs:
         return None, False
     config_ids = [config.id for config in configs]
+    if active_config_repository_policy_tasks(
+        organization_id=organization_id, backup_config_ids=config_ids,
+    ).exists():
+        raise _ResetPolicySyncBusy()
     snapshots = list(
         BackupSourceSnapshot.objects.select_for_update()
         .filter(
@@ -417,12 +431,22 @@ def create_reset_tasks_for_sources(
                 "message": block_message,
             })
             continue
-        task, created = create_and_queue_backup_config_reset_task(
-            organization_id=organization_id,
-            source_type=source_type,
-            source_ref_id=source_ref_id,
-            trigger_type=Task.TriggerType.MANUAL,
-        )
+        try:
+            task, created = create_and_queue_backup_config_reset_task(
+                organization_id=organization_id,
+                source_type=source_type,
+                source_ref_id=source_ref_id,
+                trigger_type=Task.TriggerType.MANUAL,
+            )
+        except _ResetPolicySyncBusy:
+            results.append({
+                "source_id": source_id,
+                "source_type": source_type,
+                "source_ref_id": source_ref_id,
+                "status": "blocked",
+                "message": _RESET_POLICY_SYNC_BUSY,
+            })
+            continue
         if task is None:
             results.append({
                 "source_id": source_id,

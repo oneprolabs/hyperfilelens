@@ -304,6 +304,7 @@ def run_agent_task_sync(
     on_stream_message: Callable[[dict[str, Any]], None] | None = None,
     platform: bool = False,
     repository_authority=None,
+    before_create: Callable[[], None] | None = None,
 ) -> AgentTaskSyncResult:
     """
     Short tasks (e.g. browse directory): dispatch then block on ``task_stream``.
@@ -313,6 +314,8 @@ def run_agent_task_sync(
     uses the same encrypted command envelope as async tasks. For summary-bearing
     calls, server-bound repository authority enables recoverable delivery;
     otherwise the original request-scoped delivery semantics are preserved.
+    A before_create callback may check admission in the task creation
+    transaction. It must not perform remote I/O.
     """
     org, node = _resolve_org_and_node(
         organization_id=organization_id,
@@ -346,6 +349,8 @@ def run_agent_task_sync(
             persisted_payload=persisted_payload,
         )
     with transaction.atomic():
+        if before_create is not None:
+            before_create()
         task = create_agent_task(
             org=org,
             node=node,

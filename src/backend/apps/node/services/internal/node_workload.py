@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from apps.node.models import Node
+from django.db.models import Q, QuerySet
+
+from apps.node.models import Node, NodeTask
 from apps.node.models.base import NodeRole
 from apps.node.selectors.internal.node_task_query import active_node_tasks_for_node, node_tasks_queryset
 from apps.node.services.internal.task_offline_reconcile import (
@@ -20,8 +23,34 @@ _LIFECYCLE_NODE_TASK_KINDS = frozenset({"agent.upgrade", "agent.uninstall"})
 _TRANSIENT_UNREGISTER_HELPER_KINDS = frozenset(
     {"path.size", "path.info", "explorer.list", "repo.status"}
 )
-_CONFIG_REPOSITORY_POLICY_CORRELATION = "protection.repository_policy"
+CONFIG_REPOSITORY_POLICY_CORRELATION = "protection.repository_policy"
 _REPOSITORY_POLICY_APPLY_KIND = "repository.policy.apply"
+
+
+def _config_repository_policy_prefix(backup_config_id: int) -> str:
+    return f"backup-config:{backup_config_id}:directory:"
+
+
+def config_repository_policy_correlation_id(*, backup_config_id: int, directory_id: int) -> str:
+    return f"{_config_repository_policy_prefix(backup_config_id)}{directory_id}"
+
+
+def active_config_repository_policy_tasks(
+    *, organization_id: int, backup_config_ids: Iterable[int],
+) -> QuerySet[NodeTask]:
+    """Find policy syncs for these configs, not other work on a shared Proxy."""
+    matches = Q()
+    for config_id in backup_config_ids:
+        matches |= Q(correlation_id__startswith=_config_repository_policy_prefix(config_id))
+    if not matches:
+        return NodeTask.objects.none()
+    return NodeTask.objects.filter(
+        matches,
+        organization_id=organization_id,
+        kind=_REPOSITORY_POLICY_APPLY_KIND,
+        correlation_type=CONFIG_REPOSITORY_POLICY_CORRELATION,
+        status__in=(NodeTask.Status.PENDING, NodeTask.Status.RUNNING),
+    )
 
 
 def is_transient_unregister_node_task(*, kind: str, correlation_type: str = "") -> bool:
@@ -31,7 +60,7 @@ def is_transient_unregister_node_task(*, kind: str, correlation_type: str = "") 
         return True
     return (
         normalized_kind == _REPOSITORY_POLICY_APPLY_KIND
-        and str(correlation_type or "").strip() == _CONFIG_REPOSITORY_POLICY_CORRELATION
+        and str(correlation_type or "").strip() == CONFIG_REPOSITORY_POLICY_CORRELATION
     )
 
 

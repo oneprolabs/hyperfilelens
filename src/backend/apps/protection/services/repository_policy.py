@@ -3,8 +3,13 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
 
+from apps.node.services.internal.node_workload import (
+    CONFIG_REPOSITORY_POLICY_CORRELATION,
+    config_repository_policy_correlation_id,
+)
 from apps.node.services.interface import run_agent_task_sync
 from apps.protection.models import BackupConfig
 from apps.protection.services import backup_task as bt
@@ -16,6 +21,45 @@ from apps.storage.services.internal.repository_access import repository_uses_bou
 from apps.task.models import Task
 
 logger = logging.getLogger(__name__)
+
+
+class _PolicySyncInterrupted(Exception):
+    def __init__(self, status: str, reason: str) -> None:
+        super().__init__(reason)
+        self.status = status
+        self.reason = reason
+
+
+def _source_control_reason(task: Task) -> str:
+    return (
+        "source_unregister_in_progress"
+        if task.task_type == Task.Type.SOURCE_UNREGISTER
+        else "source_reset_in_progress"
+    )
+
+
+def _check_policy_task_admission(config: BackupConfig) -> None:
+    from apps.source.services.internal.source_operation_fence import (
+        active_source_control_task,
+        lock_source_identity,
+    )
+
+    source = {
+        "organization_id": config.organization_id,
+        "source_type": config.source_type,
+        "source_ref_id": config.source_ref_id,
+    }
+    active_config = BackupConfig.objects.filter(pk=config.pk, status=BackupConfig.Status.ACTIVE)
+    try:
+        lock_source_identity(**source)
+    except ValidationError:
+        if not active_config.exists():
+            raise _PolicySyncInterrupted("skipped", "backup_config_inactive") from None
+        raise
+    if control_task := active_source_control_task(**source):
+        raise _PolicySyncInterrupted("deferred", _source_control_reason(control_task))
+    if not active_config.exists():
+        raise _PolicySyncInterrupted("skipped", "backup_config_inactive")
 
 
 def queue_active_backup_config_policy_sync_for_source(
@@ -69,15 +113,10 @@ def sync_backup_config_repository_policy(*, config_id: int) -> dict[str, Any]:
     if control_task is not None:
         # Do not apply or self-requeue while unregister/reset still owns the
         # source. Completion resumes remaining active configs.
-        reason = (
-            "source_unregister_in_progress"
-            if control_task.task_type == Task.Type.SOURCE_UNREGISTER
-            else "source_reset_in_progress"
-        )
         return {
             "config_id": config.id,
             "status": "deferred",
-            "reason": reason,
+            "reason": _source_control_reason(control_task),
         }
     target = bt._resolve_execution_target(source_snapshot=config)
     repository = validate_backup_repository_compatible(
@@ -146,16 +185,22 @@ def sync_backup_config_repository_policy(*, config_id: int) -> dict[str, Any]:
             backup_policy_payload=runtime_policy["backup_policy"],
             compression_payload=runtime_policy["compression"],
         )
-        outcome = run_agent_task_sync(
-            organization_id=config.organization_id,
-            node_id=target.node.id,
-            kind="repository.policy.apply",
-            payload=payload,
-            correlation_type="protection.repository_policy",
-            correlation_id=f"backup-config:{config.id}:directory:{directory.id}",
-            wait_timeout_seconds=300,
-            repository_authority=repository_authority,
-        )
+        try:
+            outcome = run_agent_task_sync(
+                organization_id=config.organization_id,
+                node_id=target.node.id,
+                kind="repository.policy.apply",
+                payload=payload,
+                correlation_type=CONFIG_REPOSITORY_POLICY_CORRELATION,
+                correlation_id=config_repository_policy_correlation_id(
+                    backup_config_id=config.id, directory_id=directory.id,
+                ),
+                wait_timeout_seconds=300,
+                repository_authority=repository_authority,
+                before_create=lambda: _check_policy_task_admission(config),
+            )
+        except _PolicySyncInterrupted as exc:
+            return {"config_id": config.id, "status": exc.status, "reason": exc.reason, "results": results}
         results.append({
             "directory_id": directory.id,
             "status": outcome.task.status,

@@ -146,7 +146,7 @@ _BACKUP_QUOTA_ERROR_CODES = {
 _BACKUP_QUOTA_SUGGESTIONS = {
     "review_personal_backup_storage": (
         "Review Backup Storage usage and free up space, then retry once usage "
-        "drops below the limit. Upgrade if a plan with more storage is available."
+        "drops below the limit."
     ),
     "review_personal_subscription": (
         "Review the personal subscription and restore an active plan before "

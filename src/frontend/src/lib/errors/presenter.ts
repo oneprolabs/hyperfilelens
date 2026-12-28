@@ -39,14 +39,11 @@ function personalQuotaUsageAction(t?: TranslateFn) {
   return { location: '/account/subscription/usage', label: t ? t('errors.codes.personalQuotaViewUsage') : 'View usage' }
 }
 
-function resolveBackupStartQuotaMessage(err: unknown, location: string | undefined, t?: TranslateFn): string | undefined {
+function resolveBackupStartQuotaMessage(err: unknown, t?: TranslateFn): string | undefined {
   const owner = resolvePersonalStorageQuotaOwner(err)
   if (owner === undefined) return undefined
   if (currentUser.value?.id !== owner) {
     return t ? t('errors.codes.personalBackupQuotaContactOwner') : 'The backup did not start because the repository owner’s storage quota is full. Ask the repository owner to resolve the quota issue, then try again.'
-  }
-  if (location === '/account/subscription/plans') {
-    return t ? t('errors.codes.personalBackupQuotaUpgrade') : 'The backup did not start because your storage quota is full. Free up backup storage and retry once the recorded usage drops below your limit, or upgrade to a plan with more storage.'
   }
   return t ? t('errors.codes.personalBackupQuotaFreeSpace') : 'The backup did not start because your storage quota is full. Free up backup storage, then try again once the recorded usage drops below your limit.'
 }
@@ -79,16 +76,14 @@ export function resolveQuotaGuidance(err: unknown, operation: QuotaOperation, t?
   const guidance = (reason: string, actions: Array<typeof usage> = []) => ({ message: `${result} ${reason}`, actions })
 
   if ((operation === 'backup-start' || operation === 'backup-task') && quota.meter === 'max_storage_bytes') {
+    const actions = ownsQuota ? (billing ? [billing] : personal ? [usage] : []) : []
     if (quota.scope === 'personal_subscription' && operation === 'backup-start') {
-      const message = resolveBackupStartQuotaMessage(err, billing?.location, t)
-      if (message) return { message, actions: billing ? [personalQuotaUsageAction(t), ...(upgrade ? [upgrade] : [])] : [] }
+      const message = resolveBackupStartQuotaMessage(err, t)
+      if (message) return { message, actions }
     }
     if (quota.scope !== 'personal_subscription' && !(personal && quota.scope === 'organization_user')) return null
     if (!ownsQuota) return guidance(text('contactOwner', 'The repository owner’s backup storage is full. Ask the owner to free up space before retrying.'))
-    return guidance(text(upgrade ? 'storageWithUpgrade' : 'storage', upgrade
-      ? 'Your backup storage is full. Free up space and retry once usage drops below the limit, or upgrade to a plan with more storage.'
-      : 'Your backup storage is full. Free up space and retry once usage drops below the limit.'), billing
-      ? [personalQuotaUsageAction(t), ...(upgrade ? [upgrade] : [])] : personal ? [usage] : [])
+    return guidance(text('storage', 'Your backup storage is full. Free up space and retry once usage drops below the limit.'), actions)
   }
 
   if ((operation === 'copilot-send' || operation === 'copilot-clarify') && quota.meter === 'ai_tokens' && ownsQuota) {

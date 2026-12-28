@@ -73,33 +73,39 @@ describe('personal storage quota guidance', () => {
     vi.mocked(canAccessPersonalBilling).mockReturnValue(true)
   })
 
-  it.each([
-    [false, 'errors.codes.personalBackupQuotaFreeSpace'],
-    [true, 'errors.codes.personalBackupQuotaUpgrade'],
-  ])('keeps usage available when upgrade availability is %s', async (upgradeAvailable, message) => {
+  it.each([false, true])('only links to usage when the storage upgrade hint is %s', async (upgradeAvailable) => {
     presentError({ ...full, meta: { ...meta, upgrade_available: upgradeAvailable } },
       { kind: 'mutation', operation: 'backup-start' }, translate)
 
     const notification = vi.mocked(notifyError).mock.calls[0]?.[0]
-    expect(notification).toMatchObject({ message, action: { label: 'errors.codes.personalQuotaViewUsage' } })
+    expect(notification).toMatchObject({
+      message: 'errors.codes.personalBackupQuotaFreeSpace', action: { label: 'errors.codes.personalQuotaViewUsage' },
+    })
     if (typeof notification !== 'object' || !notification?.action) throw new Error('Missing quota action')
     await notification.action.onClick()
     expect(router.push).toHaveBeenCalledWith('/account/subscription/usage')
-    if (!upgradeAvailable) {
-      expect(notification.secondaryAction).toBeUndefined()
-      return
-    }
-    expect(notification.secondaryAction?.label).toBe('errors.codes.personalQuotaViewPlans')
-    await notification.secondaryAction?.onClick()
-    expect(router.push).toHaveBeenLastCalledWith('/account/subscription/plans')
+    expect(notification.secondaryAction).toBeUndefined()
   })
 
   it('does not link to billing when the quota belongs to another user or billing is inaccessible', () => {
     const otherOwner = { ...full, meta: { ...meta, user_id: 18, upgrade_available: true } }
     presentError(otherOwner, { kind: 'mutation', operation: 'backup-start' }, translate)
     expect(notifyError).toHaveBeenCalledWith('errors.codes.personalBackupQuotaContactOwner')
+    expect(resolveQuotaGuidance(otherOwner, 'backup-task', translate)).toEqual({
+      message: 'errors.quotaGuidance.backupNotCompleted errors.quotaGuidance.contactOwner',
+      actions: [],
+    })
     vi.mocked(canAccessPersonalBilling).mockReturnValue(false)
     expect(resolvePersonalBillingAction(full, translate)).toBeNull()
+  })
+
+  it.runIf(__HFL_EXTENSIONS_FRONTEND__)('keeps Resource Usage available to the owner when billing is inaccessible', () => {
+    vi.mocked(canAccessPersonalBilling).mockReturnValue(false)
+    const error = { ...full, meta: { ...meta, upgrade_available: true } }
+    for (const operation of ['backup-start', 'backup-task'] as const) {
+      expect(resolveQuotaGuidance(error, operation, translate)?.actions.map(action => action.location))
+        .toEqual(['/account/usage'])
+    }
   })
 
   it('does not say a backup failed to start outside the backup-start operation', () => {
