@@ -164,10 +164,13 @@ export async function listChannels(
 
 export type NotificationChannelOption = Pick<NotificationChannel, 'id' | 'name' | 'type' | 'enabled'>
 
-export async function listChannelOptions(params: { page_size: number; enabled?: 'true' }) {
+export async function listChannelOptions(
+  params: { page_size: number; enabled?: 'true' },
+  options?: { signal?: AbortSignal },
+) {
   const qs = new URLSearchParams({ page_size: String(params.page_size), projection: 'options' })
   if (params.enabled) qs.set('enabled', params.enabled)
-  return paged<NotificationChannelOption>(await api<unknown>(`${base}/channels/?${qs}`))
+  return paged<NotificationChannelOption>(await api<unknown>(`${base}/channels/?${qs}`, { signal: options?.signal }))
 }
 
 export async function createChannel(body: Record<string, unknown>) {
@@ -308,7 +311,10 @@ export async function channelStatistics(
   )
 }
 
-export async function listLogs(params?: Record<string, string | number>) {
+export async function listLogs(
+  params?: Record<string, string | number>,
+  options?: { signal?: AbortSignal },
+) {
   const qs = new URLSearchParams()
   if (params) {
     for (const [k, v] of Object.entries(params)) {
@@ -316,22 +322,23 @@ export async function listLogs(params?: Record<string, string | number>) {
     }
   }
   const path = qs.toString() ? `${base}/logs/?${qs}` : `${base}/logs/`
-  return paged<NotificationLog>(await api<unknown>(path))
+  return paged<NotificationLog>(await api<unknown>(path, { signal: options?.signal }))
 }
 
-export async function logStats(params?: Record<string, string | number>) {
+export type NotificationLogSummary = { total: number; success: number; failed: number; success_rate: number }
+
+export async function logSummary(
+  params?: Record<string, string | number>,
+  options?: { signal?: AbortSignal },
+) {
   const qs = new URLSearchParams()
   if (params) {
     for (const [k, v] of Object.entries(params)) {
       if (v !== '' && v !== undefined) qs.set(k, String(v))
     }
   }
-  const path = qs.toString() ? `${base}/logs/stats/?${qs}` : `${base}/logs/stats/`
-  return unwrapApiPayload<{
-    total: number
-    success: number
-    failed: number
-    success_rate: number
-    channels: number
-  }>(await api<unknown>(path))
+  qs.set('projection', 'summary')
+  return unwrapApiPayload<NotificationLogSummary>(
+    await api<unknown>(`${base}/logs/stats/?${qs}`, { signal: options?.signal }),
+  )
 }

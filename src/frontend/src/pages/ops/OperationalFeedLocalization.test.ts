@@ -16,12 +16,13 @@ import SearchPage from '../Search.vue'
 
 const mocks = vi.hoisted(() => ({
   records: vi.fn(), statistics: vi.fn(), events: vi.fn(), notifications: vi.fn(),
-  channels: vi.fn(), logs: vi.fn(), logStats: vi.fn(),
+  channels: vi.fn(), logs: vi.fn(), logSummary: vi.fn(),
   route: { query: {} as Record<string, string> }, push: vi.fn(), replace: vi.fn(),
 }))
 vi.mock('vue-router', async (importOriginal) => ({
   ...await importOriginal<typeof import('vue-router')>(),
   useRoute: () => mocks.route, useRouter: () => ({ push: mocks.push, replace: mocks.replace }),
+  onBeforeRouteLeave: vi.fn(),
 }))
 vi.mock('../../composables/useOpsMenus', () => ({ useOpsMenus: () => [] }))
 vi.mock('../../composables/useAuth', async () => {
@@ -40,7 +41,7 @@ vi.mock('../../lib/api', async (importOriginal) => ({
 }))
 vi.mock('../../lib/notificationApi', () => ({
   listUserNotifications: mocks.notifications, markAllUserNotificationsRead: vi.fn(), markUserNotificationRead: vi.fn(),
-  listChannelOptions: mocks.channels, listLogs: mocks.logs, logStats: mocks.logStats,
+  listChannelOptions: mocks.channels, listLogs: mocks.logs, logSummary: mocks.logSummary,
 }))
 
 const id = '68b61992-8307-4cb9-a9a0-89d5bbb58ce5'
@@ -55,8 +56,12 @@ const wrappers: ReturnType<typeof mount>[] = []
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>(resolvePromise => { resolve = resolvePromise })
-  return { promise, resolve }
+  let reject!: (reason: Error) => void
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise
+    reject = rejectPromise
+  })
+  return { promise, resolve, reject }
 }
 
 function render(component: typeof AlertIncidents | typeof Events | typeof Notifications | typeof NotificationRecords | typeof SearchPage) {
@@ -89,7 +94,7 @@ describe('operational feed rendered localization', () => {
     mocks.route.query = {}
     mocks.statistics.mockResolvedValue({ critical: 0, warning: 1, firing: 1, acknowledged: 0 })
     mocks.channels.mockResolvedValue({ results: [] })
-    mocks.logStats.mockResolvedValue({ total: 1, success: 1, failed: 0, success_rate: 100 })
+    mocks.logSummary.mockResolvedValue({ total: 1, success: 1, failed: 0, success_rate: 100 })
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
   })
@@ -120,6 +125,63 @@ describe('operational feed rendered localization', () => {
     expect(mocks.logs).toHaveBeenCalledOnce()
   })
 
+  it('shows delivery rows before the channels and statistics finish, and keeps them on statistics failure', async () => {
+    const channels = deferred<{ results: object[] }>()
+    const stats = deferred<never>()
+    mocks.channels.mockReturnValueOnce(channels.promise)
+    mocks.logSummary.mockReturnValueOnce(stats.promise)
+    mocks.logs.mockResolvedValue({ count: 1, results: [{ id: '1', alert: { title: 'Visible delivery' } }] })
+    const { wrapper } = render(NotificationRecords)
+    await flushPromises()
+    expect(wrapper.get('.hfl-table-name-link').text()).toBe('Visible delivery')
+    const cards = wrapper.get('.hfl-ops-stats-grid')
+    expect(cards.attributes('aria-busy')).toBe('true')
+    stats.reject(new Error('Stats unavailable'))
+    await flushPromises()
+    expect(cards.attributes('aria-busy')).toBe('false')
+    expect(cards.text()).toContain('Failed to load')
+    expect(cards.findAll('.hfl-ops-stat-card__value').map(card => card.text())).toEqual(['—', '—', '—', '—'])
+    expect(wrapper.get('.hfl-table-name-link').text()).toBe('Visible delivery')
+    channels.resolve({ results: [] })
+  })
+
+  it('paginates deliveries without fetching the summary again', async () => {
+    mocks.logs.mockResolvedValue({ count: 93, results: [] })
+    const { wrapper } = render(NotificationRecords)
+    await flushPromises()
+    const pagination = wrapper.getComponent({ name: 'HflPagination' })
+    pagination.vm.$emit('update:currentPage', 2)
+    await flushPromises()
+    pagination.vm.$emit('update:pageSize', 30)
+    await flushPromises()
+    expect(mocks.logs.mock.calls.map(([params]) => [params.page, params.page_size])).toEqual([
+      [1, 20], [2, 20], [1, 30],
+    ])
+    expect(mocks.logSummary).toHaveBeenCalledOnce()
+    expect(mocks.logSummary.mock.calls[0]![0]).not.toHaveProperty('page')
+  })
+
+  it('discards old delivery rows and statistics after a search changes', async () => {
+    vi.useFakeTimers()
+    const oldList = deferred<{ count: number; results: object[] }>()
+    const oldStats = deferred<{ total: number; success: number; failed: number; success_rate: number }>()
+    mocks.logs
+      .mockReturnValueOnce(oldList.promise)
+      .mockResolvedValueOnce({ count: 1, results: [{ id: '2', alert: { title: 'New delivery' } }] })
+    mocks.logSummary.mockReturnValueOnce(oldStats.promise)
+    const { wrapper } = render(NotificationRecords)
+    await wrapper.get('.hfl-list-search input').setValue('new')
+    await vi.advanceTimersByTimeAsync(950)
+    await flushPromises()
+    oldList.resolve({ count: 1, results: [{ id: '1', alert: { title: 'Stale delivery' } }] })
+    oldStats.resolve({ total: 97, success: 97, failed: 0, success_rate: 100 })
+    await flushPromises()
+    expect(mocks.logs.mock.calls[0]![1].signal.aborted).toBe(true)
+    expect(mocks.logSummary.mock.calls[0]![1].signal.aborted).toBe(true)
+    expect(wrapper.get('.hfl-table-name-link').text()).toBe('New delivery')
+    expect(wrapper.get('.hfl-ops-stat-card__value').text()).toBe('1')
+  })
+
   it.each([
     ['alert', AlertIncidents], ['delivery', NotificationRecords],
   ])('sends translated %s search aliases to both the list and statistics endpoints', async (_surface, component) => {
@@ -133,7 +195,7 @@ describe('operational feed rendered localization', () => {
     await wrapper.get('input.hfl-list-search__input, .hfl-list-search input').setValue(query)
     await vi.advanceTimersByTimeAsync(950)
     await flushPromises()
-    const requests = component === AlertIncidents ? [mocks.records, mocks.statistics] : [mocks.logs, mocks.logStats]
+    const requests = component === AlertIncidents ? [mocks.records, mocks.statistics] : [mocks.logs, mocks.logSummary]
     for (const request of requests) {
       const params = request.mock.calls.at(-1)![0]
       expect(params.search).toBe(query)
