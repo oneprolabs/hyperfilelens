@@ -63,6 +63,10 @@ class Failure(Exception):
     """A diagnostic safe to print without including user or server input."""
 
 
+class UnconfirmedResponse(Failure):
+    """The request did not return a definitive HFL response."""
+
+
 class InvalidConfigurationConfirmation(Failure):
     """A definitive rejection of a backup configuration confirmation token."""
 
@@ -139,6 +143,7 @@ def unauthorized_failure(response):
 
 
 DESTINATION_FAILURES = {
+    "RESTORE_REPOSITORY_ADMISSION_FAILED": "Repository admission failed; no restore was submitted.",
     "TARGET_UNAVAILABLE": "The target Agent must be active and online.",
     "TARGET_CHECK_TIMEOUT": "HFL timed out checking a restore destination; directory existence is unverified.",
     "TARGET_ACCESS_DENIED": "The target Agent cannot access or create the requested directory.",
@@ -198,13 +203,13 @@ def wizard_conflict(response, *, problem=None):
         errors = problem.get("errors")
         if isinstance(errors, list):
             for error in errors:
-                if not isinstance(error, dict) or error.get("field") != "target_path":
+                if not isinstance(error, dict) or error.get("field") not in ("target_path", "source_path"):
                     continue
                 path = error.get("message")
                 if (isinstance(path, str) and 0 < len(path) <= 1000 and path.isprintable()
                         and (path.startswith("/") or re.match(r"^[A-Za-z]:\\", path)) and not SECRET.search(path)):
-                    message += " Target directory: {}.".format(path)
-                    break
+                    label = "Source path" if error["field"] == "source_path" else "Target directory"
+                    message += " {}: {}.".format(label, path)
         return Failure(message)
     return Failure("The HFL draft changed, expired, or cannot be created; reload its current state.")
 
@@ -381,10 +386,12 @@ class Client:
                         raise unauthorized_failure(response)
                     if status == 403:
                         raise Failure("HFL denied access for the current connection (HTTP 403). Check the organization and permissions for this operation. This response does not identify an expired or disabled key.")
-                    raise Failure("HFL request failed (HTTP {}). Redirects are not followed.".format(status))
+                    failure = UnconfirmedResponse if status >= 500 else Failure
+                    raise failure("HFL request failed (HTTP {}). Redirects are not followed.".format(status))
                 restore_submission = payload is not None and endpoint.endswith("/submit/") and payload.get(
-                    "confirmed") in ("create_restore_plan", "run_restore_plan")
-                path_list_draft = payload is not None and "source_paths" in payload.get("selection", {})
+                    "confirmed") in ("restore_once", "create_restore_plan", "run_restore_plan")
+                path_list_draft = payload is not None and any(
+                    field in payload.get("selection", {}) for field in ("source_paths", "mappings"))
                 limit = (16384 if endpoint in ("wizard/windows-install-command/", "wizard/linux-onboarding/") else
                          8192 if payload is not None and not restore_submission and not path_list_draft
                          and endpoint != "wizard/path-inventory/" else MAX_RESPONSE)
@@ -392,7 +399,7 @@ class Client:
             finally:
                 conn.close()
         except (OSError, ValueError, http.client.HTTPException):
-            raise Failure("Could not reach the configured HFL instance over HTTPS.") from None
+            raise UnconfirmedResponse("Could not reach the configured HFL instance over HTTPS.") from None
         try:
             envelope = json.loads(raw.decode("utf-8")) if len(raw) <= limit else None
             if not isinstance(envelope, dict) or type(envelope.get("code")) is not int or envelope["code"] != 0:
@@ -400,7 +407,7 @@ class Client:
             if not isinstance(envelope.get("data"), dict):
                 raise ValueError
         except (ValueError, RecursionError):
-            raise Failure("Invalid response from HFL.") from None
+            raise UnconfirmedResponse("Invalid response from HFL.") from None
         return envelope["data"]
 
     def redeem(self, key_id, code):
@@ -857,6 +864,11 @@ class Client:
                 payload["nas_credentials"] = read_private_nas_credentials(credential_file)
             if repository_file:
                 payload["repository_credentials"] = read_private_repository_credentials(repository_file)
+            if args.confirmed == "restore_once":
+                try:
+                    return self.request(endpoint + "submit/", key, payload=payload, timeout=120)
+                except UnconfirmedResponse:
+                    return self._reconcile_restore_once(key, endpoint, args)
             if args.confirmed in ("create_repository", "update_backup_directories", "update_backup_configuration", "create_restore_plan", "run_restore_plan",
                                   "save_backup_configuration", "create_and_run_backup"):
                 result = self.request(endpoint + "submit/", key, payload=payload, timeout=120)
@@ -868,6 +880,23 @@ class Client:
         if operation == "cancel":
             return self.request(endpoint, key, method="DELETE")
         return self.request(endpoint, key, payload={"version": args.version, "selection": wizard_selection(args)}, method="PATCH")
+
+
+    def _reconcile_restore_once(self, key, endpoint, args):
+        try:
+            draft = self.request(endpoint, key)
+        except Failure:
+            draft = {}
+        receipt = draft.get("execution")
+        if (draft.get("kind") == "restore" and isinstance(receipt, dict)
+                and receipt.get("draft_id") == args.draft_id and receipt.get("version") == args.version
+                and receipt.get("operation") == "restore_once"):
+            if receipt.get("state") == "submitted" and matches(UUID, receipt.get("task_uuid")):
+                return receipt
+            if (receipt.get("state") == "restore_not_submitted" and receipt.get("starts_restore") is False
+                    and isinstance(receipt.get("directories"), list) and isinstance(receipt.get("error"), dict)):
+                return receipt
+        raise Failure("Restore submission is unconfirmed. Check the same draft with wizard show before retrying. No write was retried.")
 
 
 def restore_mapping(value):

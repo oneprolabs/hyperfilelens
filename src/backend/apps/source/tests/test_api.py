@@ -2123,6 +2123,27 @@ class SourceResourceApiTests(TestCase):
         )
 
     @patch("apps.source.services.internal.backup_source_directory.run_agent_task_sync")
+    def test_restore_destination_checks_and_creates_with_protected_paths_enforced(self, mock_run_task):
+        from apps.source.services.internal.backup_source_directory import (
+            create_backup_source_directory,
+            get_backup_source_path_info,
+        )
+
+        agent = Node.objects.create(organization=self.org, name="agent-protected-restore", role=Node.Role.AGENT,
+            status=Node.Status.ACTIVE, availability=Node.Availability.ONLINE,
+            metadata={"inventory": {"capabilities": ["restore_target_directory_create_v1"]}})
+        mock_run_task.return_value = SimpleNamespace(timed_out=False, ok=True, task_id="fixture-task",
+            result={"path": "/data/restore", "exists": True, "is_dir": True, "path_type": "directory"},
+            task=SimpleNamespace(id="fixture-task", status="success", last_error=""))
+        target = {"organization_id": self.org.pk, "source_id": f"agent:{agent.pk}", "enforce_protected_paths": True}
+        get_backup_source_path_info(**target, path="/data/restore", restore_target=True, include_metadata=False)
+        create_backup_source_directory(**target, parent_path="/data", name="restore")
+        self.assertEqual([(call.kwargs["kind"], call.kwargs["payload"]) for call in mock_run_task.call_args_list], [
+            ("path.info", {"path": "/data/restore", "include_metadata": False}),
+            ("path.mkdir", {"path": "/data/restore"}),
+        ])
+
+    @patch("apps.source.services.internal.backup_source_directory.run_agent_task_sync")
     def test_backup_selectable_directory_create_rejects_nested_or_empty_name(
         self, mock_run_task
     ):

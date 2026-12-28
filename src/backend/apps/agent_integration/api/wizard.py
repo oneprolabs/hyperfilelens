@@ -214,7 +214,8 @@ SELECTION_FIELDS = {
     "backup": {"source_id", "repository_id", "policy_id", "filter_id", "source_paths", "source_path", "run_now", "beginner", "configuration_name", "configuration_language"},
     "backup_paths": {"source_id", "add_paths", "remove_paths"},
     "backup_settings": {"source_id", "add_paths", "remove_paths", "policy_id", "filter_id", "clear_policy", "clear_filter", "continue_backup"},
-    "restore": {"source_id", "snapshot_id", "source_path", "target_path", "target_source_id"},
+    "restore": {"source_id", "snapshot_id", "source_path", "target_path", "target_source_id", "scope",
+                "mappings", "create_missing_target_directories"},
     "restore_plan": {"source_id", "source_path", "target_path", "target_source_id", "scope", "snapshot_policy", "plan_enabled", "create_missing_target_directories", "mappings"},
     "restore_plan_run": {"source_id", "plan_id", "snapshot_id"},
     "host": {"host_name", "platform", "deployment_method", "remote_host", "remote_user", "remote_port"},
@@ -398,7 +399,9 @@ class WizardHelpView(WizardView):
             {"id": "2", "topic": "restore", "flows": [
                 {"id": "2.1", "flow": "find_snapshot", "availability": "permission_scoped_read"},
                 {"id": "2.2", "flow": "restore_once", "availability": "confirmable" if wizard_restore.can(request, "restore") else "permission_denied",
-                 "source_candidates": "restore_source", "snapshot_candidates": "restore_snapshot", "root_candidates": "restore_root"},
+                 "source_candidates": "restore_source", "snapshot_candidates": "restore_snapshot", "root_candidates": "restore_root",
+                 "scopes": ["snapshot", "paths"], "multiple_mappings": True,
+                 "directory_creation": "opt_in_when_missing_and_confirmed", "nested_target_directories": True},
                 {"id": "2.3", "flow": "restore_plan", "availability": "confirmable" if wizard_restore.can(request, "restore_plan") else "permission_denied",
                  "unit": "one_plan_per_source", "scopes": ["snapshot", "paths"], "recommended_scope": "snapshot",
                  "multiple_mappings": True, "snapshot_selection": "at_execution", "configuration_read": "restore-source",
@@ -506,6 +509,9 @@ class WizardSubmitView(WizardView):
             from apps.agent_integration.services import wizard_restore_plan
             self.audit_action = "wizard_operation_submitted"
             result = wizard_restore_plan.submit(request, draft_id, **data)
+        elif data["confirmed"] == "restore_once":
+            self.audit_action = "wizard_operation_submitted"
+            result = wizard_restore.submit(request, draft_id, **data)
         elif data["confirmed"] in wizard_extended.OPERATIONS:
             self.audit_action = "wizard_operation_submitted"
             result = wizard_extended.submit(request, draft_id, **data)

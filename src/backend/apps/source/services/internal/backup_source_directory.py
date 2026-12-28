@@ -152,6 +152,7 @@ def create_backup_source_directory(
     parent_path: str,
     name: str,
     wait_timeout_seconds: int = 20,
+    enforce_protected_paths: bool = False,
 ) -> dict[str, Any]:
     """Create exactly one child under an existing restore target directory."""
 
@@ -180,7 +181,9 @@ def create_backup_source_directory(
         folder_name,
         windows=windows,
     )
-    payload: dict[str, Any] = {"path": requested_path, "restore_target": True}
+    payload: dict[str, Any] = {"path": requested_path}
+    if not enforce_protected_paths:
+        payload["restore_target"] = True
     if target.nas_payload:
         payload["nas"] = target.nas_payload
     outcome = run_agent_task_sync(
@@ -867,6 +870,7 @@ def get_backup_source_path_info(
     wait_timeout_seconds: int = 10,
     include_metadata: bool | None = None,
     restore_target: bool = False,
+    enforce_protected_paths: bool = False,
 ) -> dict[str, Any]:
     """Validate one source path and return file/folder metadata."""
 
@@ -886,7 +890,7 @@ def get_backup_source_path_info(
         payload["include_metadata"] = bool(include_metadata)
     if target.nas_payload:
         payload["nas"] = target.nas_payload
-    if restore_target:
+    if restore_target and not enforce_protected_paths:
         payload["restore_target"] = True
 
     logger.info(

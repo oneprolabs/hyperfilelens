@@ -57,9 +57,28 @@ def adapter(kind):
 
 
 def _binding(draft, plan):
+    directory_depths = plan.get("directory_depths")
+    if draft.kind == "restore" and "directory_roots" in plan:
+        # The destination roots remain bound. The depths authorize only the
+        # exact missing components beneath each inspected ancestor.
+        observations = {"directory_depths", "target_directories", "reused_ancestors", "creates_target_directories"}
+        plan = {key: value for key, value in plan.items() if key not in observations}
     digest = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return {"id": str(draft.pk), "key": draft.checklist_owner, "device": draft.device_id,
-            "version": draft.version, "digest": digest}
+    binding = {"id": str(draft.pk), "key": draft.checklist_owner, "device": draft.device_id,
+               "version": draft.version, "digest": digest}
+    if directory_depths is not None:
+        binding["restore_depths"] = directory_depths
+    return binding
+
+
+def _matches_binding(bound, current):
+    if "restore_depths" not in current:
+        return bound == current
+    approved = bound.get("restore_depths")
+    depths = current["restore_depths"]
+    return (isinstance(approved, list) and len(approved) == len(depths)
+            and all(type(old) is int and 0 <= new <= old for new, old in zip(depths, approved, strict=True))
+            and {**bound, "restore_depths": depths} == current)
 
 
 def preview(request, draft):

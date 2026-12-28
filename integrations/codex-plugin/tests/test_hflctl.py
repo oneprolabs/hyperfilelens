@@ -271,6 +271,27 @@ class ClientTests(unittest.TestCase):
                                                                 "confirmed": "run_existing_backup"})
         self.assertNotIn("test-checklist-token", request_args[1])
 
+    def test_one_time_restore_reconciles_a_lost_response_without_another_write(self):
+        args = hflctl.arguments(["wizard", "submit", ID, "--version", "7", "--confirmed", "restore_once"])
+        receipt = {"draft_id": ID, "version": 7, "operation": "restore_once", "state": "submitted", "task_uuid": ID}
+        partial = {"draft_id": ID, "version": 7, "operation": "restore_once", "state": "restore_not_submitted",
+                   "starts_restore": False, "directories": [{"path": "/restore", "status": "created"}],
+                   "error": {"code": "TARGET_CREATE_TIMEOUT"}}
+        for execution in (receipt, partial, None, {**receipt, "version": 8}):
+            with self.subTest(execution=execution):
+                with patch.object(self.client, "request", side_effect=[
+                    hflctl.UnconfirmedResponse("connection interrupted"),
+                    {"kind": "restore", "id": ID, "version": 7, "execution": execution},
+                ]) as request:
+                    if execution in (receipt, partial):
+                        self.assertEqual(self.client.wizard(KEY, args, confirmation_token="fixture"), execution)
+                    else:
+                        with self.assertRaisesRegex(hflctl.Failure, "submission is unconfirmed"):
+                            self.client.wizard(KEY, args, confirmation_token="fixture")
+                endpoint = "wizard/drafts/" + ID + "/"
+                self.assertEqual([call[0][0] for call in request.call_args_list], [endpoint + "submit/", endpoint])
+                self.assertNotIn("payload", request.call_args_list[1][1])
+
     def test_wizard_configuration_keeps_save_only_distinct_from_first_run(self):
         args = hflctl.arguments(["wizard", "create", "backup", "--request-id", ID, "--source-id", "17",
                                  "--repository-id", "23", "--source-paths", "/data/music", "--configuration-name",

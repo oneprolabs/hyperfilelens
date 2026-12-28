@@ -8,6 +8,7 @@ import secrets
 import uuid
 from unittest.mock import patch
 
+from django.db import connection
 from django.test import override_settings
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
@@ -17,7 +18,7 @@ from apps.agent_integration.models import IntegrationApiKey, IntegrationWizardDr
 from apps.audit.models import AuditLog
 from apps.iam.models import Organization
 from apps.node.models import NodeToken
-from apps.protection.models import BackupPolicy, FileFilterRule, BackupConfig, BackupSourceSnapshot, BackupSourceSnapshotDirectory
+from apps.protection.models import BackupPolicy, FileFilterRule, BackupConfig, BackupConfigDirectory, BackupSourceSnapshot, BackupSourceSnapshotDirectory
 from apps.restore.models import RestorePlan, RestoreRecord
 from apps.source.models import SourceBackupPipelineEntry
 from apps.task.models import Task
@@ -215,6 +216,282 @@ class ExtendedWizardTests(APITestCase):
         self.assertEqual(RestoreRecord.objects.count(), 1)
         self.assertEqual(self.client.get(url, secure=True).json()["data"]["execution"], result)
         self.assertEqual(self.client.delete(url, secure=True).status_code, 409)
+
+    def add_backup_root(self, path, *, status=BackupSourceSnapshotDirectory.Status.AVAILABLE):
+        config_dir = BackupConfigDirectory.objects.create(organization_id=self.org.pk, backup_config=self.config,
+            path=path, sort_order=self.config.directories.count())
+        return BackupSourceSnapshotDirectory.objects.create(
+            organization_id=self.org.pk, source_snapshot=self.snapshot, backup_config_id=self.config.pk,
+            backup_config_dir_id=config_dir.pk, source_path=path, status=status,
+            repository_id=self.repository.pk, kopia_snapshot_id="kopia-" + str(config_dir.pk))
+
+    def test_whole_snapshot_restores_available_roots_in_one_task_using_console_layout(self):
+        second = self.add_backup_root("/docs")
+        self.add_backup_root("/unavailable", status=BackupSourceSnapshotDirectory.Status.FAILED)
+        self.snapshot.status = BackupSourceSnapshot.Status.PARTIAL
+        self.snapshot.save(update_fields=["status"])
+        selection = {key: value for key, value in self.selection.items() if key != "source_path"}
+        url = self.draft("restore", {**selection, "scope": "snapshot"})
+        plan, confirmation = self.confirm(url)
+        self.assertEqual(plan["snapshot"]["status"], "partial")
+        self.assertEqual(plan["unavailable_roots"], ["/unavailable"])
+        self.assertEqual([row["target_path"] for row in plan["mappings"]],
+                         ["/restored/separate/data", "/restored/separate/docs"])
+        with patch(PROBE, return_value={"status": "success"}) as admit:
+            response = self.submit(url, confirmation)
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(self.submit(url, confirmation).json()["data"], response.json()["data"])
+            self.assertEqual([item["source_snapshot_directory_ids"] for item in admit.call_args.kwargs["targets"]],
+                             [[self.snapshot_dir.pk], [second.pk]])
+            admit.assert_called_once()
+        record = RestoreRecord.objects.get()
+        self.assertEqual(record.scope, "snapshot")
+        self.assertEqual(set(record.items.values_list("target_path", flat=True)),
+                         {"/restored/separate/data", "/restored/separate/docs"})
+        self.assertEqual(Task.objects.filter(task_type=Task.Type.RESTORE).count(), 1)
+
+    def test_selected_restore_admits_all_mappings_before_submitting_one_task(self):
+        second = self.add_backup_root("/docs")
+        mappings = [{"scope": "paths", "source_path": path, "target_source_id": self.target.pk, "target_path": target}
+                    for path, target in (("/data", "/restore/first"), ("/docs", "/restore/second"))]
+        url = self.draft("restore", {"source_id": self.agent.pk, "snapshot_id": self.snapshot.pk,
+                                     "scope": "paths", "mappings": mappings})
+        plan, confirmation = self.confirm(url)
+        self.assertEqual([row["target_path"] for row in plan["mappings"]],
+                         ["/restore/first/data", "/restore/second/docs"])
+        failed = {"status": "failed", "results": [{"status": "failed", "key": str(second.pk)}]}
+        with patch(PROBE, return_value=failed):
+            rejected = self.submit(url, confirmation)
+        self.assertEqual(rejected.status_code, 409)
+        self.assertIn("/docs", str(rejected.data))
+        self.assertFalse(RestoreRecord.objects.exists())
+        self.assertFalse(Task.objects.filter(task_type=Task.Type.RESTORE).exists())
+        with patch(PROBE, return_value={"status": "success"}):
+            response = self.submit(url, confirmation)
+        self.assertEqual(response.status_code, 200, response.data)
+        record = RestoreRecord.objects.get()
+        self.assertEqual(record.scope, "paths")
+        self.assertEqual(record.items.count(), 2)
+
+    def test_whole_snapshot_creates_reviewed_destination_after_admission_only(self):
+        from apps.agent_integration.services import wizard_restore_destinations as service
+
+        roots = {"/restored"}
+        destination = "/restored/point"
+
+        def probe(**params):
+            path = params["path"]
+            if path not in roots:
+                raise service.BackupSourceDirectoryError("missing", agent_error_code="PATH_NOT_FOUND")
+            return {"exists": True, "is_dir": True, "path": path}
+
+        def mkdir(**params):
+            roots.add(f"{params['parent_path']}/{params['name']}")
+            return {"task_id": "mkdir-fixture"}
+
+        self.directory_probe.side_effect = probe
+        selection = {key: value for key, value in self.selection.items() if key != "source_path"}
+        url = self.draft("restore", {**selection, "scope": "snapshot", "target_path": destination,
+                                     "create_missing_target_directories": True})
+        with (patch.object(service, "node_supports_capability", return_value=True),
+              patch.object(service, "create_backup_source_directory", side_effect=mkdir) as create,
+              patch(PROBE, return_value={"status": "failed"}) as admission):
+            plan, confirmation = self.confirm(url)
+            self.assertEqual(plan["target_directories"][0]["action"], "create")
+            create.assert_not_called()
+            self.assertEqual(self.submit(url, confirmation).status_code, 409)
+            create.assert_not_called()
+            admission.return_value = {"status": "success"}
+            response = self.submit(url, confirmation)
+            self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(self.submit(url, confirmation).json()["data"], response.json()["data"])
+            create.assert_called_once()
+        self.assertIn(destination, roots)
+        self.assertEqual(RestoreRecord.objects.count(), 1)
+
+    def windows_snapshot_restore(self, path, *, create=True):
+        self.target.os_name = "Windows"
+        self.target.save(update_fields=["os_name"])
+        return self.draft("restore", {"source_id": self.agent.pk, "snapshot_id": self.snapshot.pk,
+            "scope": "snapshot", "target_source_id": self.target.pk, "target_path": path,
+            "create_missing_target_directories": create})
+
+    def test_nested_windows_directories_are_created_parent_first_under_one_confirmation(self):
+        from pathlib import PureWindowsPath
+
+        from apps.agent_integration.services import wizard_restore_destinations as service
+
+        parent, child, other = r"E:\restore", r"E:\restore\2462", r"E:\restore\2463"
+        drive = "E:\\"
+        present = {drive}
+        transaction_depth = len(connection.atomic_blocks)
+        self.target.os_name = "Windows"
+        self.target.save(update_fields=["os_name"])
+        self.add_backup_root("/docs")
+        url = self.draft("restore", {"source_id": self.agent.pk, "snapshot_id": self.snapshot.pk,
+            "scope": "paths", "create_missing_target_directories": True, "mappings": [
+                {"scope": "paths", "source_path": source, "target_path": target, "target_source_id": self.target.pk}
+                for source, target in (("/data", child), ("/docs", other))]})
+
+        def probe(**params):
+            self.assertEqual(len(connection.atomic_blocks), transaction_depth)
+            self.assertTrue(params["enforce_protected_paths"])
+            path = params["path"]
+            if path not in present:
+                raise service.BackupSourceDirectoryError("missing", agent_error_code="PATH_NOT_FOUND")
+            return {"exists": True, "is_dir": True, "path": path}
+
+        def mkdir(**params):
+            self.assertEqual(len(connection.atomic_blocks), transaction_depth)
+            self.assertTrue(params["enforce_protected_paths"])
+            self.assertIn(params["parent_path"], present)
+            present.add(str(PureWindowsPath(params["parent_path"]) / params["name"]))
+            return {"task_id": "mkdir-fixture"}
+
+        self.directory_probe.side_effect = probe
+        with (patch.object(service, "node_supports_capability", return_value=True),
+              patch.object(service, "create_backup_source_directory", side_effect=mkdir) as create,
+              patch(PROBE, return_value={"status": "success"})):
+            plan, approval = self.confirm(url)
+            self.assertEqual([entry["path"] for entry in plan["reused_ancestors"]], [drive, drive])
+            self.assertEqual([entry["path"] for entry in plan["target_directories"]], [parent, child, other])
+            self.assertEqual([entry["target_path"] for entry in plan["mappings"]], [child + r"\data", other + r"\docs"])
+            create.assert_not_called()
+            self.assertFalse(RestoreRecord.objects.exists())
+            result = self.submit(url, approval)
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertEqual([call.kwargs["name"] for call in create.call_args_list], ["restore", "2462", "2463"])
+            self.assertTrue(all(row["verified"] for row in result.json()["data"]["directories"]))
+        self.assertEqual(RestoreRecord.objects.get().items.count(), 2)
+
+    def test_nested_restore_reports_partial_creation_and_replays_without_retry(self):
+        from apps.agent_integration.services import wizard_restore_destinations as service
+
+        drive, parent, child = "E:\\", r"E:\restore", r"E:\restore\2462"
+        existing = {drive}
+        url = self.windows_snapshot_restore(child)
+
+        def probe(**params):
+            path = params["path"]
+            if path not in existing:
+                raise service.BackupSourceDirectoryError("missing", agent_error_code="PATH_NOT_FOUND")
+            return {"exists": True, "is_dir": True, "path": path}
+
+        def mkdir(**params):
+            if params["name"] == "restore":
+                existing.add(parent)
+                return {"task_id": "mkdir-parent"}
+            raise service.BackupSourceDirectoryTimeout("No response from target")
+
+        self.directory_probe.side_effect = probe
+        with (patch.object(service, "node_supports_capability", return_value=True),
+              patch.object(service, "create_backup_source_directory", side_effect=mkdir) as create,
+              patch(PROBE, return_value={"status": "success"})):
+            _, approval = self.confirm(url)
+            response = self.submit(url, approval)
+            self.assertEqual(response.status_code, 200, response.data)
+            result = response.json()["data"]
+            self.assertEqual(result["state"], "restore_not_submitted")
+            self.assertFalse(result["starts_restore"])
+            self.assertEqual(result["error"]["target_path"], child)
+            self.assertEqual(result["error"]["code"], "TARGET_CREATE_TIMEOUT")
+            self.assertEqual([(row["path"], row["status"], row["verified"]) for row in result["directories"]],
+                             [(parent, "created", True), (child, "creation_unconfirmed", False)])
+            self.assertEqual(self.client.get(url, secure=True).json()["data"]["execution"], result)
+            self.assertEqual(self.submit(url, approval).json()["data"], result)
+            self.assertEqual(create.call_count, 2)
+        self.assertEqual(existing, {drive, parent})
+        self.assertFalse(RestoreRecord.objects.exists())
+
+    def test_nested_restore_does_not_treat_unverified_ancestors_as_missing(self):
+        from apps.agent_integration.services import wizard_restore_destinations as service
+
+        parent, child = r"E:\restore", r"E:\restore\2462"
+        url = self.windows_snapshot_restore(child)
+        cases = (
+            ({"exists": True, "is_dir": False, "path": parent}, "TARGET_NOT_DIRECTORY"),
+            (service.BackupSourceDirectoryError("denied", agent_error_code="PATH_READ_PERMISSION_DENIED"), "TARGET_ACCESS_DENIED"),
+            (service.BackupSourceDirectoryTimeout("No response from target"), "TARGET_CHECK_TIMEOUT"),
+            (service.BackupSourceDirectoryError("protected", agent_error_code="AGENT_PATH_FORBIDDEN"), "TARGET_PATH_PROTECTED"),
+        )
+        with patch.object(service, "create_backup_source_directory") as create:
+            for parent_result, code in cases:
+                with self.subTest(code=code):
+                    # An unclassified leaf error can also result from a file parent.
+                    leaf_code = "" if code == "TARGET_NOT_DIRECTORY" else "PATH_NOT_FOUND"
+                    self.directory_probe.side_effect = [service.BackupSourceDirectoryError("leaf", agent_error_code=leaf_code), parent_result]
+                    response = self.client.get(url + "checklist/", secure=True)
+                    self.assertEqual(response.status_code, 409, response.data)
+                    self.assertIn(code, str(response.data))
+                    self.assertIn("restore", str(response.data))
+            create.assert_not_called()
+        self.assertFalse(RestoreRecord.objects.exists())
+
+    def test_nested_restore_reuses_concurrent_creation_but_cannot_expand_approval(self):
+        from apps.agent_integration.services import wizard_restore_destinations as service
+
+        drive, parent, child = "E:\\", r"E:\restore", r"E:\restore\2462"
+        present = {drive, parent}
+        url = self.windows_snapshot_restore(child)
+
+        def probe(**params):
+            path = params["path"]
+            if path not in present:
+                raise service.BackupSourceDirectoryError("missing", agent_error_code="PATH_NOT_FOUND")
+            return {"exists": True, "is_dir": True, "path": path}
+
+        self.directory_probe.side_effect = probe
+        with (patch.object(service, "node_supports_capability", return_value=True),
+              patch.object(service, "create_backup_source_directory") as create,
+              patch(PROBE, return_value={"status": "success"}) as admission):
+            plan, approval = self.confirm(url)
+            self.assertEqual([item["path"] for item in plan["target_directories"]], [child])
+            present.remove(parent)
+            self.assertEqual(self.submit(url, approval).status_code, 409)
+            admission.assert_not_called()
+            present.update({parent, child})
+            result = self.submit(url, approval)
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertEqual(result.json()["data"]["directories"][0]["status"], "reused")
+            create.assert_not_called()
+        self.assertEqual(RestoreRecord.objects.count(), 1)
+
+    def test_nested_restore_reuse_only_and_cancel_never_create_directories(self):
+        from apps.agent_integration.services import wizard_restore_destinations as service
+
+        child = r"E:\restore\2462"
+        existing = set()
+
+        def probe(**params):
+            path = params["path"]
+            if path not in existing:
+                raise service.BackupSourceDirectoryError("missing", agent_error_code="PATH_NOT_FOUND")
+            return {"exists": True, "is_dir": True, "path": path}
+
+        self.directory_probe.side_effect = probe
+        url = self.windows_snapshot_restore(child, create=False)
+        with patch.object(service, "create_backup_source_directory") as create:
+            self.assertEqual(self.client.get(url + "checklist/", secure=True).status_code, 409)
+            existing.add(child)
+            plan, approval = self.confirm(url)
+            self.assertEqual(plan["target_directories"][0]["action"], "reuse")
+            self.assertEqual(self.client.delete(url, secure=True).status_code, 204)
+            self.assertEqual(self.submit(url, approval).status_code, 409)
+            create.assert_not_called()
+        self.assertFalse(RestoreRecord.objects.exists())
+
+    def test_backup_task_status_links_only_its_own_usable_recovery_point(self):
+        task = Task.objects.create(organization_id=self.org.pk, task_type=Task.Type.BACKUP, status=Task.Status.SUCCESS)
+        url = f"/api/v1/agent-integration/operations/tasks/{task.task_uuid}/"
+        response = self.client.get(url, secure=True)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIsNone(response.json()["data"]["recovery_point"])
+        BackupSourceSnapshot.objects.filter(pk=self.snapshot.pk).update(task_id=task.pk, task_uuid=task.task_uuid)
+        data = self.client.get(url, secure=True).json()["data"]
+        self.assertEqual(data["recovery_point"]["id"], self.snapshot.pk)
+        self.assertEqual(data["recovery_point"]["source_id"], self.agent.pk)
+        Task.objects.filter(pk=task.pk).update(status=Task.Status.RUNNING)
+        self.assertNotIn("recovery_point", self.client.get(url, secure=True).json()["data"])
 
     def test_restore_plan_save_and_separately_confirmed_run(self):
         url = self.draft("restore_plan", {key: value for key, value in self.selection.items() if key != "snapshot_id"})

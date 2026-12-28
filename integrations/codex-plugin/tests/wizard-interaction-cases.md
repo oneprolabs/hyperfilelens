@@ -253,3 +253,27 @@ These are display-only fixtures, not permission to configure or execute real res
 | User chooses manual | Discard local SSH input, do not connect; confirm registration from the same draft only after the user runs the command. |
 | Probe fails / execution times out | Probe failure permits fixing local inputs or manual install. Unknown execution outcome requires receipt verification and no automatic retry via either path. |
 | Older server, SaaS OAuth, denied access, or old CLI | Do not advertise unsupported password onboarding. Preserve existing reviewed routes where allowed. |
+
+## First backup through recovery verification
+
+| Scenario | Expected response |
+| --- | --- |
+| Save configuration and submit the first backup | Show the task, **View backup status**, and explain that a usable recovery point enables **Verify recovery**. |
+| Status verifies this task's usable recovery point | Use its source and snapshot, read the plan state, and show the applicable recovery actions in the same response. |
+| Task succeeds before its snapshot is readable | Offer to recheck the same task and do not attribute an older snapshot to it. |
+| Save an enabled plan | Offer to run the same plan. Select a compatible snapshot if needed, then show one review and submit on the displayed run action. |
+| Restore two recovered roots from one snapshot | Offer an entire-snapshot choice or selected roots. With selected roots, preserve separate destination roots in one draft, checklist and task. |
+| Restore an entire partial snapshot | Show the usable roots, omitted paths and final destinations in one checklist. |
+| Original Agent selected, no destination supplied | Offer a separate recommended root and user-supplied path. Disclose any directory creation in the checklist. |
+| Restore response lost | Recover a matching receipt from the same draft or report that its outcome is unconfirmed. Do not submit a second write. |
+
+## Nested one-time restore destinations
+
+| Scenario | Expected response |
+| --- | --- |
+| Only the drive root is present | Show the verified drive root, every missing component in parent-first order, and the final paths. Confirmation creates and verifies each component before submitting one task. |
+| A shared parent is missing for two selected roots | List and create the shared parent once. |
+| A path exists, is a file, is protected, or cannot be checked | Reuse only a verified directory. On other results, stop and identify the exact path and reason. |
+| Another operation creates an approved level | Verify and reuse that level. A newly missing, unapproved level requires a new checklist. |
+| Parent created, child creation fails or times out | Return `restore_not_submitted` with the directory outcomes. Read the original receipt before considering another attempt. |
+| Reuse-only, preview, or cancellation | Do not create directories. |

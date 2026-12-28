@@ -262,7 +262,7 @@ def plan(request, draft, *, lock=False):
         target = source if target_id == source.pk else _node(request, target_id, action, lock)
         if running and (target.status != target.Status.ACTIVE or target.availability != target.Availability.ONLINE):
             raise wizard.DraftConflict("The target Agent must be active and online.")
-        wizard_restore._safe_target(request, target, target_path, source, [row.source_path for row in directories.values()])
+        wizard_restore._safe_targets(request, target.pk, [target_path], source.pk, [row.source_path for row in directories.values()])
         for previous in mappings:
             if (previous["target"]["id"] == target.pk
                     and not wizard_restore._separate_path(previous["target_path"], target_path)):

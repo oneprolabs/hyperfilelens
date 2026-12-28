@@ -48,10 +48,11 @@ def _target(request, item):
     return target
 
 
-def _inspect(request, item, path):
+def _inspect(request, item, path, *, enforce_protected_paths=False):
     try:
         found = get_backup_source_path_info(organization_id=request.auth.organization_id,
-            source_id=f"agent:{item['target']['id']}", path=path, include_metadata=False, restore_target=True)
+            source_id=f"agent:{item['target']['id']}", path=path, include_metadata=False, restore_target=True,
+            **({"enforce_protected_paths": True} if enforce_protected_paths else {}))
     except BackupSourceDirectoryError as exc:
         if exc.agent_error_code == "PATH_NOT_FOUND":
             return False
@@ -91,16 +92,88 @@ def authorize_creations(request, items, mask):
             _assert_create(request, item["target"]["id"])
 
 
+def _check_platform(node, item, path):
+    os_name = node.os_name.lower()
+    windows = isinstance(path, PureWindowsPath)
+    if (("windows" in os_name and not windows)
+            or (any(name in os_name for name in ("linux", "darwin", "macos")) and windows)):
+        raise DestinationConflict("TARGET_PATH_PLATFORM_MISMATCH", item, "Use an absolute path for the target Agent's OS.")
+
+
+def _check_name(item, path):
+    try:
+        validate_restore_directory_name(path.name, windows=isinstance(path, PureWindowsPath))
+    except BackupSourceDirectoryInvalid:
+        raise DestinationConflict("TARGET_NAME_INVALID", item, "Select a valid folder name.") from None
+
+
+def _inspect_hierarchy_level(request, level, path):
+    try:
+        return _inspect(request, level, str(path), enforce_protected_paths=True)
+    except DestinationConflict as exc:
+        if exc.reason == "TARGET_UNVERIFIED":
+            # An OS can return an unclassified error for a child of a file.
+            # Diagnose the ancestor without interpreting the child as absent.
+            for parent in path.parents:
+                try:
+                    if _inspect(request, {**level, "path": str(parent)}, str(parent), enforce_protected_paths=True):
+                        break
+                except DestinationConflict as parent_error:
+                    if parent_error.reason != "TARGET_UNVERIFIED":
+                        raise parent_error from None
+        raise
+
+
+def hierarchy(request, items, *, allow_create):
+    """Read each destination up to an existing ancestor, without issuing any mkdir."""
+    inspected = {}
+    depths, ancestors = [], []
+    for item in items:
+        node = _target(request, item)
+        path = _path(item["path"])
+        _check_platform(node, item, path)
+        depth = 0
+        while True:
+            level = {**item, "path": str(path)}
+            key = (node.pk, path)
+            if key not in inspected:
+                inspected[key] = _inspect_hierarchy_level(request, level, path)
+            if inspected[key]:
+                depths.append(depth)
+                ancestors.append({**level, "destination": item["path"]})
+                break
+            if not allow_create:
+                raise DestinationConflict("TARGET_MISSING", level, "Select an existing target directory or allow creation in a new checklist.")
+            if path == path.parent:
+                raise DestinationConflict("TARGET_PARENT_MISSING", level, "No existing ancestor directory could be verified.")
+            _check_name(level, path)
+            depth += 1
+            path = path.parent
+        if depth:
+            _assert_create(request, node.pk)
+            if not node_supports_capability(node, RESTORE_TARGET_DIRECTORY_CREATE_CAPABILITY):
+                raise DestinationConflict("TARGET_AGENT_UPGRADE_REQUIRED", item, "The target Agent is too old to create this directory.")
+    return depths, ancestors
+
+
+def creation_steps(items, depths):
+    """Expand reviewed per-root depths into unique, parent-first directory actions."""
+    steps = {}
+    for item, depth in zip(items, depths, strict=True):
+        path = _path(item["path"])
+        missing = [path, *path.parents][:depth] if depth else []
+        for level in reversed(missing):
+            steps.setdefault((item["target"]["id"], level), {**item, "path": str(level)})
+    return steps
+
+
 def checks(request, items, *, allow_create, approved=None):
     """Fully check every destination before issuing any mkdir. Return missing bits."""
     mask = 0
     for index, item in enumerate(items):
         node = _target(request, item)
         path = _path(item["path"])
-        os_name = node.os_name.lower()
-        if (("windows" in os_name and not isinstance(path, PureWindowsPath))
-                or (any(name in os_name for name in ("linux", "darwin", "macos")) and isinstance(path, PureWindowsPath))):
-            raise DestinationConflict("TARGET_PATH_PLATFORM_MISMATCH", item, "Use an absolute path for the target Agent's OS.")
+        _check_platform(node, item, path)
         if _inspect(request, item, str(path)):
             continue
         if not allow_create or (approved is not None and not approved & (1 << index)):
@@ -108,24 +181,22 @@ def checks(request, items, *, allow_create, approved=None):
         _assert_create(request, node.pk)
         if not node_supports_capability(node, RESTORE_TARGET_DIRECTORY_CREATE_CAPABILITY):
             raise DestinationConflict("TARGET_AGENT_UPGRADE_REQUIRED", item, "The target Agent is too old to create this directory.")
-        try:
-            validate_restore_directory_name(path.name, windows=isinstance(path, PureWindowsPath))
-        except BackupSourceDirectoryInvalid:
-            raise DestinationConflict("TARGET_NAME_INVALID", item, "Select a valid folder name.") from None
+        _check_name(item, path)
         if not _inspect(request, item, str(path.parent)):
             raise DestinationConflict("TARGET_PARENT_MISSING", item, "Select an existing parent directory; nested creation is not supported.")
         mask |= 1 << index
     return mask
 
 
-def create(request, item, outcome):
+def create(request, item, outcome, *, enforce_protected_paths=False):
     """Record even irreversible or uncertain outcomes before the final read-back."""
     target = item["target"]["id"]
     path = _path(item["path"])
     _assert_create(request, target)
     try:
         result = create_backup_source_directory(organization_id=request.auth.organization_id,
-            source_id=f"agent:{target}", parent_path=str(path.parent), name=path.name)
+            source_id=f"agent:{target}", parent_path=str(path.parent), name=path.name,
+            **({"enforce_protected_paths": True} if enforce_protected_paths else {}))
     except BackupSourceDirectoryTimeout:
         outcome["status"] = "creation_unconfirmed"
         raise DestinationConflict("TARGET_CREATE_TIMEOUT", item, "Directory creation timed out; check the target before retrying.") from None
@@ -136,6 +207,11 @@ def create(request, item, outcome):
                 raise DestinationConflict("TARGET_PARENT_MISSING", item, "The parent directory no longer exists.") from None
             if exc.agent_error_code == "PATH_PERMISSION_DENIED":
                 raise DestinationConflict("TARGET_ACCESS_DENIED", item, "The Agent cannot create the requested directory.") from None
+            if exc.agent_error_code == "AGENT_PATH_FORBIDDEN":
+                raise DestinationConflict("TARGET_PATH_PROTECTED", item, "Select a directory outside protected paths.") from None
+            if exc.agent_error_code == "PATH_PARENT_INVALID":
+                raise DestinationConflict("TARGET_NOT_DIRECTORY", {**item, "path": str(path.parent)},
+                                          "The parent path is not a directory.") from None
             raise DestinationConflict("TARGET_CREATE_FAILED", item, "The Agent could not create the target directory.") from None
         outcome["status"] = "reused"
     except (BackupSourceDirectoryError, BackupSourceDirectoryForbidden,
@@ -143,6 +219,6 @@ def create(request, item, outcome):
         raise _probe_conflict(item, exc) from None
     else:
         outcome.update(status="created", task_id=result.get("task_id"))
-    if not _inspect(request, item, str(path)):
+    if not _inspect(request, item, str(path), enforce_protected_paths=enforce_protected_paths):
         raise DestinationConflict("TARGET_MISSING_AFTER_CREATE", item, "The target directory could not be verified after creation.")
     outcome["verified"] = True

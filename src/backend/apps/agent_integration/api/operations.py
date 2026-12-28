@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
+from django.db.models import Exists, OuterRef
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.response import Response
@@ -17,6 +18,7 @@ from apps.audit.selectors.interface import list_audit_logs
 from apps.iam.activity_access import filter_activity_queryset
 from apps.iam.permissions_org import IsOrgReader
 from apps.iam.resource_access import filter_task_queryset
+from apps.protection.models import BackupSourceSnapshotDirectory
 from apps.task.models import Task, TaskStep
 from common.extension_spi import get_authz_provider
 
@@ -69,6 +71,25 @@ class OperationsTaskListView(IntegrationReadView):
         return Response(_page(queryset.order_by("-created_at", "-pk"), ("task_uuid", "task_type", "status", "created_at", "finished_at")))
 
 
+def _task_recovery_point(request, task):
+    roots = BackupSourceSnapshotDirectory.objects.filter(
+        source_snapshot_id=OuterRef("pk"), organization_id=request.auth.organization_id,
+        status=BackupSourceSnapshotDirectory.Status.AVAILABLE, kopia_snapshot_id__isnull=False,
+        backup_config_id=OuterRef("backup_config_id"),
+        repository_id__in=wizard.visible(request, "repository").order_by().values("pk"),
+    ).exclude(kopia_snapshot_id="")
+    snapshots = wizard.visible(request, "restore_snapshot").filter(
+        task_id=task.pk, task_uuid=task.task_uuid, source_type="agent",
+        source_ref_id__in=wizard.visible(request, "source").order_by().values("pk"),
+    ).filter(Exists(roots)).order_by("pk")
+    rows = list(snapshots.values("id", "source_ref_id", "backup_config_id", "status", "created_at")[:2])
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    return {"id": row["id"], "source_id": row["source_ref_id"], "backup_config_id": row["backup_config_id"],
+            "status": row["status"], "created_at": row["created_at"]}
+
+
 class OperationsTaskView(IntegrationReadView):
     audit_action = "operations_task_read"
     audit_endpoint = "/api/v1/agent-integration/operations/tasks/{task_id}/"
@@ -88,12 +109,15 @@ class OperationsTaskView(IntegrationReadView):
                          .order_by("step_index", "id").values_list("step_name", flat=True)[:LIMIT])
             category = next((kind for kind, codes in reports.ERROR_CATEGORIES.items() if is_backup and task.error_code in codes),
                             "timeout" if task.status == Task.Status.TIMEOUT else "unknown")
-        return Response({
+        data = {
             "task_uuid": str(task.task_uuid), "task_type": task.task_type, "status": task.status,
             "created_at": task.created_at, "started_at": task.started_at, "finished_at": task.finished_at,
             "diagnosis": {"category": category, "failed_steps": list(dict.fromkeys(steps)), "raw_error_included": False},
             "detail_path": f"/ops/tasks?{urlencode({'taskUuid': task.task_uuid})}",
-        })
+        }
+        if is_backup and task.status == Task.Status.SUCCESS:
+            data["recovery_point"] = _task_recovery_point(request, task)
+        return Response(data)
 
 
 class HealthQuery(serializers.Serializer):
