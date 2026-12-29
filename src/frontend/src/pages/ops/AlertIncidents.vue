@@ -15,6 +15,7 @@ import { useResponsiveDrawerWidth } from '../../composables/useResponsiveDrawerW
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { formatLocalDateTime } from '../../lib/dateTime'
 import { apiErrorMessage } from '../../lib/api'
+import { toApiError } from '../../lib/errors/normalizer'
 import { currentUser, getEffectiveOrgKey } from '../../composables/useAuth'
 import { alertStatusTagAttrs, severityStatusTagAttrs } from '../../lib/statusTag'
 import { operationalSearchAliases, taskAlertDisplay } from '../../lib/operationalEventDisplay'
@@ -202,12 +203,18 @@ async function fetchAlerts() {
 
   if (currentUser.value?.access_profile?.organization_mode === 'personal') {
     try {
-      const response = await listRecords({ ...pageParams, include_stats: true }, init)
+      const params = { ...pageParams, include_stats: true }
+      const response = await listRecords(params, init).catch((error: unknown) => {
+        if (params.page <= 1 || !current() || toApiError(error).status !== 404) throw error
+        // A status change can remove the last filtered page. Retry once with the same filters.
+        pagination.page = 1
+        return listRecords({ ...params, page: 1 }, init)
+      })
       if (!current()) return
       applyPage(response)
       loading.value = false
       // During a rolling upgrade an older API can successfully return only the
-      // list. Do not retry the list, or fall back after an API error.
+      // list. Fetch only the missing statistics in that case.
       if (response.stats) applyStats(response.stats)
       else await loadStats()
     } catch (err) {
@@ -351,6 +358,18 @@ function closeDetail() {
 function applyFilters() {
   pagination.page = 1
   fetchAlerts()
+}
+
+function changePage(page: number) {
+  if (pagination.page === page) return
+  pagination.page = page
+  void fetchAlerts()
+}
+
+function changePageSize(pageSize: number) {
+  if (pagination.pageSize === pageSize) return
+  pagination.pageSize = pageSize
+  applyFilters()
 }
 
 function runSearchImmediately() {
@@ -671,14 +690,14 @@ watch(
             {{ t('ops.alertsCenter.common.selectedCount', { n: selectedAlerts.length }) }}
           </span>
           <HflPagination
-            v-model:current-page="pagination.page"
-            v-model:page-size="pagination.pageSize"
+            :current-page="pagination.page"
+            :page-size="pagination.pageSize"
             class="hfl-list-footer__pagination"
             layout="total, sizes, prev, pager, next"
             :total="pagination.count"
             :page-sizes="[20, 30, 50, 100]"
-            @current-change="fetchAlerts"
-            @size-change="() => { pagination.page = 1; fetchAlerts() }"
+            @update:current-page="changePage"
+            @update:page-size="changePageSize"
           />
         </template>
       </HflTablePanel>
