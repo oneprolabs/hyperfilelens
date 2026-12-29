@@ -88,7 +88,9 @@ def filter_activity_queryset(request, queryset, *, actor_field=None, action=None
 
 def _filter_activity_sql(request, queryset, context, actor_field, action):
     """Derived records authorize their referenced live resource before paging."""
-    from django.db.models import BigIntegerField, Case, CharField, Exists, F, OuterRef, Q, Value, When
+    from django.db.models import (
+        BigIntegerField, Case, CharField, Exists, F, OuterRef, Q, UUIDField, Value, When,
+    )
     from django.db.models.functions import Cast
 
     if not context.has_action("backup_config", action):
@@ -104,6 +106,15 @@ def _filter_activity_sql(request, queryset, context, actor_field, action):
     queryset = queryset.annotate(_hfl_record_ref=Case(
         When(numeric, then=Cast(F("resource_id"), BigIntegerField())),
         default=Value(None), output_field=BigIntegerField(),
+    ))
+    # Match only the canonical text accepted by the old task_uuid::text
+    # comparison. Cast the activity reference, not the indexed task column.
+    queryset = queryset.alias(_hfl_task_uuid_ref=Case(
+        When(
+            resource_id__regex=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            then=Cast(F("resource_id"), UUIDField()),
+        ),
+        output_field=UUIDField(),
     ))
     task_condition = _task_activity_condition(context, action)
     if context.has_org_action(action) and context.has_organization_resource_scope():
@@ -136,8 +147,7 @@ def _filter_activity_sql(request, queryset, context, actor_field, action):
 
 def _task_activity_condition(context, action):
     """Authorize raw Task-derived content, including organization-wide reads."""
-    from django.db.models import CharField, Exists, OuterRef, Q
-    from django.db.models.functions import Cast
+    from django.db.models import Exists, OuterRef, Q
 
     from apps.iam.resource_access import _filter_task_sql
     from apps.iam.task_projection import filter_task_detail_queryset
@@ -148,9 +158,7 @@ def _task_activity_condition(context, action):
     tasks = filter_task_detail_queryset(
         _filter_task_sql(Task.objects.all(), context, action=action),
         context, action=action,
-    ).annotate(
-        _hfl_task_uuid=Cast("task_uuid", CharField()),
     )
     return Q(resource_type="task") & Q(Exists(tasks.filter(
-        Q(pk=OuterRef("_hfl_record_ref")) | Q(_hfl_task_uuid=OuterRef("resource_id")),
+        Q(pk=OuterRef("_hfl_record_ref")) | Q(task_uuid=OuterRef("_hfl_task_uuid_ref")),
     )))
