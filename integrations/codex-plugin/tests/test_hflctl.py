@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
 MODULE = Path(__file__).resolve().parents[1] / "package/skills/hfl-backup-ops/scripts/hflctl.py"
 SPEC = importlib.util.spec_from_file_location("hflctl", str(MODULE))
@@ -241,8 +242,11 @@ class ClientTests(unittest.TestCase):
         self.serve({"kind": "repository", "items": [], "truncated": False})
         args = hflctl.arguments(["wizard", "candidates", "repository", "--source-id", "65"])
         self.assertEqual(self.client.wizard(KEY, args)["items"], [])
-        self.assertEqual(self.connection.return_value.request.call_args.args,
-                         ("GET", "/api/v1/agent-integration/wizard/candidates/?kind=repository&source_id=65"))
+        method, url = self.connection.return_value.request.call_args[0]
+        self.assertEqual(method, "GET")
+        target = urlsplit(url)
+        self.assertEqual(target.path, "/api/v1/agent-integration/wizard/candidates/")
+        self.assertEqual(parse_qs(target.query), {"kind": ["repository"], "source_id": ["65"]})
 
     def test_server_error_emits_only_a_safe_request_id(self):
         self.response.status = 500
