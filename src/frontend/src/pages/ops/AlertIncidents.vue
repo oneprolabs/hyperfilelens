@@ -204,13 +204,15 @@ async function fetchAlerts() {
   if (currentUser.value?.access_profile?.organization_mode === 'personal') {
     try {
       const params = { ...pageParams, include_stats: true }
+      let responsePage = params.page
       const response = await listRecords(params, init).catch((error: unknown) => {
         if (params.page <= 1 || !current() || toApiError(error).status !== 404) throw error
         // A status change can remove the last filtered page. Retry once with the same filters.
-        pagination.page = 1
-        return listRecords({ ...params, page: 1 }, init)
+        responsePage = 1
+        return listRecords({ ...params, page: responsePage }, init)
       })
       if (!current()) return
+      pagination.page = responsePage
       applyPage(response)
       loading.value = false
       // During a rolling upgrade an older API can successfully return only the

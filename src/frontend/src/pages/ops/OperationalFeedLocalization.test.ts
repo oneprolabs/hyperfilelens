@@ -388,6 +388,39 @@ describe('operational feed rendered localization', () => {
     expect(wrapper.get('.hfl-ops-stats-grid').attributes('aria-busy')).toBe('false')
   })
 
+  it('keeps the displayed personal alert page and statistics when the recovery request fails', async () => {
+    selectPersonalOrganization('test-org')
+    const retry = deferred<never>()
+    const stats = { critical: 21, warning: 0, firing: 21, acknowledged: 0 }
+    mocks.records
+      .mockResolvedValueOnce({ count: 21, results: [], stats })
+      .mockResolvedValueOnce({
+        count: 21, stats,
+        results: [{ id, title: 'Only on page two', severity: 'critical', status: 'firing', type: 'event' }],
+      })
+      .mockRejectedValueOnce({ status: 404, message: 'Invalid page.' })
+      .mockReturnValueOnce(retry.promise)
+    const { wrapper } = render(AlertIncidents, { realPagination: true })
+    await flushPromises()
+    await wrapper.get('button.btn-next').trigger('click')
+    await flushPromises()
+    const pager = wrapper.getComponent(HflPagination)
+    await wrapper.get('.hfl-refresh-button').trigger('click')
+    await flushPromises()
+
+    expect(mocks.records.mock.calls.map(([params]) => params.page)).toEqual([1, 2, 2, 1])
+    expect(pager.props('currentPage')).toBe(2)
+    expect(wrapper.get('.hfl-ops-stats-grid').attributes('aria-busy')).toBe('true')
+    retry.reject(Object.assign(new Error('Unavailable'), { status: 503 }))
+    await flushPromises()
+
+    expect(mocks.records).toHaveBeenCalledTimes(4)
+    expect(pager.props('currentPage')).toBe(2)
+    expect(wrapper.get('.hfl-table-name-link').text()).toBe('Only on page two')
+    expect(wrapper.get('.hfl-ops-stat-card__value').text()).toBe('21')
+    expect(wrapper.get('.hfl-ops-stats-grid').attributes('aria-busy')).toBe('false')
+  })
+
   it.each([
     { page: 1, status: 404, expected: [1] },
     { page: 2, status: 503, expected: [1, 2] },
