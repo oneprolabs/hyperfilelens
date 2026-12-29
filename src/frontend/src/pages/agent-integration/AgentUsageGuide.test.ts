@@ -4,6 +4,8 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ElButton, ElTabPane, ElTabs } from 'element-plus'
 import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import es from '../../../../../language-packs/packs/es/frontend/messages.json'
+import zhHans from '../../../../../language-packs/packs/zh-hans/frontend/messages.json'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { en } from '../../locales/en'
 import AgentUsageGuide from './AgentUsageGuide.vue'
@@ -13,83 +15,128 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.mocked(copyTextToClipboard).mockReset()
 })
+afterEach(() => {
+  vi.useRealTimers()
+})
 
-function mountGuide() {
+function mountGuide(locale = 'en') {
   return mount(AgentUsageGuide, {
     global: {
       components: { ElButton, ElTabPane, ElTabs },
-      plugins: [createI18n({ legacy: false, locale: 'en', messages: { en } })],
+      plugins: [createI18n({ legacy: false, locale, messages: { en, es, 'zh-hans': zhHans } })],
     },
   })
 }
 
 const copy = en.agentIntegration.usageGuide
 
-it('shows only copyable examples and opens the selected topic', async () => {
+it('starts on installation and shows help, examples and advanced help in the usage tab', async () => {
   const wrapper = mountGuide()
   expect(wrapper.get('h2').text()).toBe(copy.title)
-  expect(wrapper.find('ol').exists()).toBe(false)
-  expect(wrapper.find('h3').exists()).toBe(false)
-  const tabs = wrapper.findAll('[role="tab"]')
-  expect(tabs.map(tab => tab.text())).toEqual(Object.values(copy.topics).map(topic => topic.title))
-  expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe(copy.topics.setup.title)
-  expect(wrapper.get('[role="tabpanel"]').text()).toContain(copy.prompts.install)
+  expect(wrapper.findAll('[role="tab"]').map(tab => tab.text())).toEqual([
+    copy.install.title, copy.use.title,
+  ])
+  expect(wrapper.get('#tab-install').attributes('aria-selected')).toBe('true')
+  const installation = wrapper.get('#pane-install')
+  expect(installation.findAll('h3').map(title => title.text())).toEqual([
+    copy.install.howTo, copy.install.capabilitiesTitle,
+  ])
+  expect(installation.findAll('ol li').map(step => step.text())).toEqual(Object.values(copy.install.steps))
+  expect(installation.findAll('ul li').map(capability => capability.text())).toEqual(Object.values(copy.install.capabilities))
+  expect(installation.text()).toContain(copy.install.availability)
 
-  await tabs[2].trigger('click')
-  expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe(copy.topics.backups.title)
-  expect(wrapper.get('#pane-backups').isVisible()).toBe(true)
-  expect(wrapper.get('#pane-backups').text()).toContain(copy.prompts.successful)
-  expect(wrapper.get('#pane-setup').isVisible()).toBe(false)
+  await wrapper.get('#tab-use').trigger('click')
+  expect(wrapper.get('#pane-install').isVisible()).toBe(false)
+  const usage = wrapper.get('#pane-use')
+  expect(usage.isVisible()).toBe(true)
+  expect(usage.findAll('p').map(paragraph => paragraph.text())).toEqual([copy.use.description])
+  const rows = usage.findAll('.agent-usage__prompt')
+  expect(rows.map(row => {
+    const prompt = row.get('.agent-usage__prompt-text')
+    expect(row.get('button').attributes('aria-describedby')).toBe(prompt.attributes('id'))
+    return [row.get('.agent-usage__prompt-title').text(), prompt.text()]
+  })).toEqual(Object.entries(copy.prompts).map(([key, prompt]) => [
+    copy.promptTitles[key as keyof typeof copy.promptTitles], prompt,
+  ]))
+  expect(copyTextToClipboard).not.toHaveBeenCalled()
 })
 
-it('copies only the selected question and announces success', async () => {
+it.each([
+  ['zh-hans', zhHans.agentIntegration.usageGuide],
+  ['es', es.agentIntegration.usageGuide],
+] as const)('uses the localized headings and copies the localized guide request in %s', async (locale, guide) => {
+  vi.mocked(copyTextToClipboard).mockResolvedValue(undefined)
+  const wrapper = mountGuide(locale)
+  expect(wrapper.get('h2').text()).toBe(guide.title)
+  expect(wrapper.findAll('[role="tab"]').map(tab => tab.text())).toEqual([
+    guide.install.title, guide.use.title,
+  ])
+  expect(wrapper.get('#pane-install').findAll('h3').map(title => title.text())).toEqual([
+    guide.install.howTo, guide.install.capabilitiesTitle,
+  ])
+  await wrapper.get('#tab-use').trigger('click')
+  await wrapper.get('#pane-use button').trigger('click')
+  expect(copyTextToClipboard).toHaveBeenCalledExactlyOnceWith(guide.prompts.help)
+})
+
+it('copies only the chosen prompt and announces success for that row', async () => {
   vi.mocked(copyTextToClipboard).mockResolvedValue(undefined)
   const wrapper = mountGuide()
-  const buttons = wrapper.get('[role="tabpanel"]').findAll('button')
+  await wrapper.get('#tab-use').trigger('click')
+  const buttons = wrapper.get('#pane-use').findAll('button')
+  await buttons[buttons.length - 1].trigger('click')
+  await flushPromises()
+
+  expect(copyTextToClipboard).toHaveBeenCalledExactlyOnceWith(copy.prompts.advanced)
+  expect(buttons[0].text()).toBe(copy.copy)
+  expect(buttons[buttons.length - 1].text()).toBe(en.agentIntegration.copied)
+  expect(wrapper.get('[role="status"]').text()).toBe(copy.copied)
+
+  await wrapper.get('#tab-install').trigger('click')
+  expect(wrapper.get('[role="status"]').text()).toBe('')
+  await wrapper.get('#tab-use').trigger('click')
+  expect(buttons[buttons.length - 1].text()).toBe(copy.copy)
+})
+
+it('shows clipboard errors and clears them after another copy succeeds', async () => {
+  vi.mocked(copyTextToClipboard)
+    .mockRejectedValueOnce(new Error('Clipboard unavailable'))
+    .mockResolvedValueOnce(undefined)
+  const wrapper = mountGuide()
+  await wrapper.get('#tab-use').trigger('click')
+  const buttons = wrapper.get('#pane-use').findAll('button')
+
+  await buttons[0].trigger('click')
+  await flushPromises()
+  expect(wrapper.get('[role="alert"]').text()).toBe(en.agentIntegration.copyFailed)
+  expect(wrapper.get('[role="status"]').text()).toBe('')
+
   await buttons[1].trigger('click')
   await flushPromises()
-  expect(copyTextToClipboard).toHaveBeenCalledExactlyOnceWith(copy.prompts.connect)
-  expect(buttons[0].text()).toBe(copy.copy)
-  expect(buttons[1].text()).toBe(en.agentIntegration.copied)
+  expect(copyTextToClipboard).toHaveBeenLastCalledWith(copy.prompts.recentBackups)
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false)
   expect(wrapper.get('[role="status"]').text()).toBe(copy.copied)
 })
 
-it('shows clipboard errors and clears feedback when switching topics', async () => {
-  vi.mocked(copyTextToClipboard).mockRejectedValue(new Error('Clipboard unavailable'))
+it('restores Copy two seconds after the latest successful copy', async () => {
+  vi.useFakeTimers()
+  vi.mocked(copyTextToClipboard).mockResolvedValue(undefined)
   const wrapper = mountGuide()
-  await wrapper.get('[role="tabpanel"] button').trigger('click')
+  await wrapper.get('#tab-use').trigger('click')
+  const [first, second] = wrapper.get('#pane-use').findAll('button')
+
+  await first.trigger('click')
   await flushPromises()
-  expect(wrapper.findAll('[role="alert"]').map(alert => alert.text())).toContain(en.agentIntegration.copyFailed)
-  await wrapper.findAll('[role="tab"]')[3].trigger('click')
-  expect(wrapper.text()).not.toContain(en.agentIntegration.copyFailed)
-})
+  await vi.advanceTimersByTimeAsync(1_999)
+  expect(first.text()).toBe(en.agentIntegration.copied)
 
+  await second.trigger('click')
+  await flushPromises()
+  expect(first.text()).toBe(copy.copy)
+  await vi.advanceTimersByTimeAsync(1_999)
+  expect(second.text()).toBe(en.agentIntegration.copied)
 
-it('offers confirmed onboarding, non-overwriting restores and shared-rule edits as examples only', async () => {
-  const wrapper = mountGuide()
-  const topics = [
-    ['onboarding', copy.prompts.newHost, 'confirmation'],
-    ['restore', copy.prompts.restoreOnce, 'without overwriting'],
-    ['rules', copy.prompts.editPolicy, 'affected configuration'],
-  ] as const
-  for (const [topic, prompt, boundary] of topics) {
-    await wrapper.get(`#tab-${topic}`).trigger('click')
-    const panel = wrapper.get(`#pane-${topic}`)
-    expect(panel.text()).toContain(prompt)
-    expect(panel.text()).toContain(boundary)
-    expect(panel.findAll('button').every(button => button.text() === copy.copy)).toBe(true)
-  }
-  expect(copyTextToClipboard).not.toHaveBeenCalled()
-})
-
-
-it('separates an immediate configured-source backup from optional path analysis and edits', async () => {
-  const wrapper = mountGuide()
-  await wrapper.get('#tab-backups').trigger('click')
-  const panel = wrapper.get('#pane-backups')
-  expect(panel.text()).toContain(copy.prompts.runConfigured)
-  expect(panel.text()).toContain(copy.prompts.configuredPaths)
-  expect(panel.text()).toContain(copy.prompts.editPaths)
-  expect(panel.findAll('button')).toHaveLength(5)
-  expect(copyTextToClipboard).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(second.text()).toBe(copy.copy)
+  expect(wrapper.get('[role="status"]').text()).toBe('')
 })

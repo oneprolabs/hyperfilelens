@@ -71,14 +71,25 @@ class ExtendedWizardTests(APITestCase):
     def submit(self, url, confirmation):
         return self.client.post(url + "submit/", confirmation, format="json", secure=True)
 
-    def test_help_exposes_implemented_flows_without_claiming_destructive_support(self):
+    def test_help_advertises_reviewed_deletion_at_the_matching_resource_entry(self):
         response = self.client.get(BASE + "help/", secure=True)
         flows = {row["id"]: row for topic in response.json()["data"]["topics"] for row in topic["flows"]}
         for identifier in ("1.2", "2.2", "2.3", "2.4"):
             self.assertEqual(flows[identifier]["availability"], "confirmable")
         for identifier in ("3.4", "3.5"):
             self.assertEqual(flows[identifier]["edit"], "confirmable")
-        self.assertEqual(response.json()["data"]["destructive_operations"], "forbidden")
+        self.assertEqual(response.json()["data"]["destructive_operations"], "review_and_confirm")
+        self.assertNotIn("3.6", flows)
+        self.assertEqual(flows["1.5"]["flow"], "deregister_backup_source")
+        self.assertEqual(flows["1.5"]["operations"], ["deregister_agent", "deregister_nas"])
+        self.assertEqual(flows["1.5"]["operations"], flows["3.1"]["actions"]["deregister"]["operations"])
+        self.assertEqual(flows["3.1"]["actions"]["add"]["shortcut"], "1.2")
+        self.assertEqual(flows["3.2"]["actions"]["delete"]["operations"], ["delete_repository"])
+        self.assertEqual(flows["3.3"]["actions"]["remove"]["operations"], ["remove_proxy"])
+        self.assertEqual(flows["3.4"]["actions"]["delete"]["operations"], ["delete_backup_policy"])
+        self.assertEqual(flows["3.5"]["actions"]["delete"]["operations"], ["delete_file_filter"])
+        self.assertIn("delete_snapshot", response.json()["data"]["deletion_operations"])
+        self.assertIn("delete_backup_policy", response.json()["data"]["deletion_operations"])
         self.assertEqual(flows["2.2"]["source_candidates"], "restore_source")
         self.assertEqual(flows["2.2"]["snapshot_candidates"], "restore_snapshot")
         self.assertEqual(flows["2.2"]["root_candidates"], "restore_root")

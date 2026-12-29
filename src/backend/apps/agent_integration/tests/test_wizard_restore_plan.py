@@ -491,6 +491,96 @@ class RecoveryPlanConfigurationTests(APITestCase):
             self.assertEqual(create.call_count, 1)
         self.assertFalse(RestoreRecord.objects.exists())
 
+    def test_recovery_plan_creates_nested_destination_parent_first(self):
+        from pathlib import PureWindowsPath
+
+        from apps.agent_integration.services import wizard_restore_destinations as service
+        from apps.node.services.capabilities import RESTORE_TARGET_DIRECTORY_CREATE_CAPABILITY
+
+        self.target.os_name = "Windows Server"
+        self.target.metadata = {"capabilities": [RESTORE_TARGET_DIRECTORY_CREATE_CAPABILITY]}
+        self.target.save(update_fields=["os_name", "metadata"])
+        drive = "E:\\"
+        target = r"E:\restore\ttt\kk\2469"
+        present = {drive}
+
+        def probe(**params):
+            path = params["path"]
+            if path not in present:
+                raise service.BackupSourceDirectoryError("missing", agent_error_code="PATH_NOT_FOUND")
+            return {"path": path, "exists": True, "is_dir": True}
+
+        def mkdir(**params):
+            self.assertIn(params["parent_path"], present)
+            present.add(str(PureWindowsPath(params["parent_path"]) / params["name"]))
+            return {"task_id": "mkdir-plan-nested"}
+
+        self.directory_probe.side_effect = probe
+        url = self.plan_draft([self.mapping("paths", "/data", target)], create_missing_target_directories=True)
+        with patch.object(service, "create_backup_source_directory", side_effect=mkdir) as create:
+            checklist, approval = self.confirm(url)
+            self.assertEqual(
+                [item["path"] for item in checklist["display"]["target_directories"]],
+                [r"E:\restore", r"E:\restore\ttt", r"E:\restore\ttt\kk", target],
+            )
+            response = self.submit(url, approval)
+            self.assertEqual(response.status_code, 200, response.data)
+            result = response.json()["data"]
+            self.assertEqual([row["path"] for row in result["directories"]],
+                             [r"E:\restore", r"E:\restore\ttt", r"E:\restore\ttt\kk", target])
+            self.assertTrue(all(row["status"] == "created" and row["verified"] for row in result["directories"]))
+            self.assertEqual(create.call_count, 4)
+        self.assertEqual(RestorePlan.objects.count(), 1)
+        self.assertFalse(RestoreRecord.objects.exists())
+
+    def test_running_recovery_plan_can_create_missing_nested_destination_after_confirmation(self):
+        from pathlib import PurePosixPath
+
+        from apps.agent_integration.services import wizard_restore_destinations as service
+        from apps.node.services.capabilities import RESTORE_TARGET_DIRECTORY_CREATE_CAPABILITY
+
+        target = "/restored/ttt/2469"
+        plan_url = self.plan_draft([self.mapping("paths", "/data", target)])
+        _, plan_approval = self.confirm(plan_url)
+        self.assertEqual(self.submit(plan_url, plan_approval).status_code, 200)
+
+        self.target.metadata = {"capabilities": [RESTORE_TARGET_DIRECTORY_CREATE_CAPABILITY]}
+        self.target.save(update_fields=["metadata"])
+        present = {"/"}
+
+        def probe(**params):
+            path = params["path"]
+            if path not in present:
+                raise service.BackupSourceDirectoryError("missing", agent_error_code="PATH_NOT_FOUND")
+            return {"path": path, "exists": True, "is_dir": True}
+
+        def mkdir(**params):
+            self.assertIn(params["parent_path"], present)
+            present.add(str(PurePosixPath(params["parent_path"]) / params["name"]))
+            return {"task_id": "mkdir-run-plan-nested"}
+
+        self.directory_probe.side_effect = probe
+        run = self.draft("restore_plan_run", {
+            "source_id": self.agent.pk, "snapshot_id": self.snapshot.pk,
+            "create_missing_target_directories": True,
+        })
+        with patch.object(service, "create_backup_source_directory", side_effect=mkdir) as create, \
+             patch(PROBE, return_value={"status": "success"}):
+            checklist, approval = self.confirm(run)
+            self.assertEqual(
+                [item["path"] for item in checklist["display"]["target_directories"]],
+                ["/restored", "/restored/ttt", target],
+            )
+            response = self.submit(run, approval)
+            self.assertEqual(response.status_code, 200, response.data)
+            result = response.json()["data"]
+            self.assertEqual(result["state"], "submitted")
+            self.assertEqual([row["path"] for row in result["directories"]],
+                             ["/restored", "/restored/ttt", target])
+            self.assertTrue(all(row["status"] == "created" and row["verified"] for row in result["directories"]))
+            self.assertEqual(create.call_count, 3)
+        self.assertEqual(RestoreRecord.objects.count(), 1)
+
     def test_reuse_approval_does_not_authorize_creating_a_now_missing_directory(self):
         from apps.agent_integration.services import wizard_restore_destinations as service
 

@@ -351,7 +351,7 @@ def plan(request, draft, *, lock=False):
     }
     return {"operation": "run_restore_plan" if running else "create_restore_plan", "draft_id": str(draft.pk), "version": draft.version,
             "organization": request.auth.organization.key, "source": _node_summary(source), "display": display,
-            "create_missing_target_directories": not running and selection.get("create_missing_target_directories", False),
+            "create_missing_target_directories": selection.get("create_missing_target_directories", False),
             "backup_config": {"id": config.pk, "revision": config.updated_at.isoformat(),
                 "directories": [{"id": row.pk, "path": row.path, "path_type": row.path_type} for row in config_dirs]},
             "plan_count": 1, "mapping_count": len(mappings),
@@ -444,10 +444,10 @@ def preview(request, draft):
     wizard.assert_editable(draft)
     current = plan(request, draft)
     items = destinations.destinations(current)
-    mask = destinations.checks(request, items, allow_create=current["create_missing_target_directories"])
+    review = destinations.review(request, items, allow_create=current["create_missing_target_directories"])
+    mask = review["mask"]
     binding = {**wizard_extended._binding(draft, current), "create_mask": mask}
-    actions = [{**item, "action": "create" if mask & (1 << index) else "reuse"}
-               for index, item in enumerate(items)]
+    actions = review["actions"]
     current["display"].update(target_directories=actions, creates_target_directories=bool(mask))
     current.update(target_directories=actions, creates_target_directories=bool(mask))
     current["save_effects"].update(plan_records_only=not current["starts_restore"] and not mask,
@@ -513,13 +513,16 @@ def _commit(request, draft_id, directory_outcomes, **confirmation):
         if subscription_error is not None:
             raise subscription_error from None
         raise wizard.DraftConflict("HFL rejected the recovery plan operation; no plan changes or restore were accepted.") from None
-    if draft.kind == "restore_plan":
+    if draft.kind in ("restore_plan", "restore_plan_run"):
         # Read back the saved rows (not the input flags) in the same transaction.
-        enabled = list(RestorePlan.objects.filter(organization_id=request.auth.organization_id,
-                                                   pk__in=result["mapping_ids"]).values_list("enabled", flat=True))
-        result.update(plan_status=_status(enabled), enabled_mapping_count=sum(enabled),
-                      directories=directory_outcomes,
-                      creates_target_directories=any(row["status"] == "created" for row in directory_outcomes))
+        if draft.kind == "restore_plan":
+            enabled = list(RestorePlan.objects.filter(organization_id=request.auth.organization_id,
+                                                       pk__in=result["mapping_ids"]).values_list("enabled", flat=True))
+            result.update(plan_status=_status(enabled), enabled_mapping_count=sum(enabled))
+        result.update(
+            directories=directory_outcomes,
+            creates_target_directories=any(row["status"] == "created" for row in directory_outcomes),
+        )
     return _store_receipt(draft, current["operation"], result)
 
 
@@ -533,8 +536,10 @@ def _partial_receipt(request, draft_id, current, outcome, error, *, version, con
     if draft.version != version or draft.cancelled_at:
         raise wizard.DraftConflict("The draft changed; no plan was saved. Verify previously confirmed directories before retrying.")
     subscription_error = wizard_extended.restore_subscription_error(error, user_id=request.user.pk)
-    return _store_receipt(draft, confirmed, {
-        "state": "plan_not_saved", "source_id": current["source"]["id"],
+    running = draft.kind == "restore_plan_run"
+    result = {
+        "state": "restore_not_submitted" if running else "plan_not_saved",
+        "source_id": current["source"]["id"],
         "directories": outcome, "starts_restore": False, "automatic_execution": False,
         "error": {
             "code": getattr(error, "reason", "PLAN_SAVE_REJECTED"),
@@ -543,7 +548,14 @@ def _partial_receipt(request, draft_id, current, outcome, error, *, version, con
             **({"code": subscription_error.code, "detail": subscription_error.title,
                 "next_action": subscription_error.meta["next_action"]} if subscription_error is not None else {}),
         },
-    })
+    }
+    if running:
+        result.update(
+            backup_config_id=current["backup_config"]["id"],
+            target_source_id=current["mappings"][0]["target"]["id"],
+            source_snapshot_id=current["snapshot"]["id"],
+        )
+    return _store_receipt(draft, confirmed, result)
 
 
 def submit(request, draft_id, **confirmation):
@@ -552,23 +564,23 @@ def submit(request, draft_id, **confirmation):
         return replay
     items = destinations.destinations(current)
     running = draft.kind == "restore_plan_run"
-    missing = destinations.checks(request, items, allow_create=current["create_missing_target_directories"], approved=approved)
-    outcomes = [{**item, "status": "pending" if missing & (1 << index) else "reused",
-                 "verified": not bool(missing & (1 << index))} for index, item in enumerate(items)]
+    review = destinations.review(request, items, allow_create=current["create_missing_target_directories"],
+                                 approved=approved)
+    missing = review["mask"]
+    outcomes = [{**item, "status": "pending" if item["action"] == "create" else "reused",
+                 "verified": item["action"] != "create"} for item in review["actions"]]
     try:
         if running:
             _check_repository(request, draft, current)
+        for index, item in enumerate(review["actions"]):
+            if item["action"] == "create":
+                # Recheck reviewed resources and identity before each remote write.
+                _, _, _, replay = _prepare(request, draft_id, **confirmation)
+                if replay is not None:
+                    return replay
+                destinations.create(request, item, outcomes[index])
+        if missing:
             destinations.checks(request, items, allow_create=False)
-        else:
-            for index, item in enumerate(items):
-                if missing & (1 << index):
-                    # Recheck reviewed resources and identity before each remote write.
-                    _, _, _, replay = _prepare(request, draft_id, **confirmation)
-                    if replay is not None:
-                        return replay
-                    destinations.create(request, item, outcomes[index])
-            if missing:
-                destinations.checks(request, items, allow_create=False)
         return _commit(request, draft_id, outcomes, **confirmation)
     except (APIException, AppError, DjangoValidationError) as exc:
         if not any(row["status"] in ("created", "creation_unconfirmed") for row in outcomes):

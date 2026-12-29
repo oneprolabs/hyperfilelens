@@ -96,16 +96,21 @@ def candidates(request, kind, *, name=None, source_id=None, snapshot_id=None, so
         if kind == "restore_root":
             return wizard_restore_inventory.roots(request, source_id=source_id, snapshot_id=snapshot_id, source_path=source_path)
         return wizard_restore_inventory.snapshots(request, source_id=source_id, source_path=source_path, window=window)
-    queryset = visible(request, kind)
+    if kind == "repository" and source_id is not None:
+        from apps.agent_integration.services import wizard_configuration
+
+        queryset = wizard_configuration.repository_candidates(request, source_id)
+    else:
+        queryset = visible(request, kind)
     if name is not None:
         if kind == "snapshot":
             raise ValidationError("Filter snapshots by source ID, not name.")
         queryset = queryset.filter(name__iexact=name)
     if source_id is not None and kind == "configured_source":
         queryset = queryset.filter(pk=source_id)
-    elif source_id is not None:
+    elif source_id is not None and kind != "repository":
         if kind != "snapshot":
-            raise ValidationError("Source ID is only a snapshot inventory filter.")
+            raise ValidationError("Source ID is not supported for this candidate kind.")
         if not visible(request, "source").filter(pk=source_id).exists():
             raise NotFound("Source is unavailable.")
         queryset = queryset.filter(source_type="agent", source_ref_id=source_id)
@@ -164,6 +169,11 @@ def validate_selection(request, kind, selection):
             raise NotFound("The selected proxy is unavailable.")
         if selection.get("proxy_draft_id") and get(request, selection["proxy_draft_id"]).kind != "proxy_host":
             raise ValidationError("Select a proxy-host enrollment draft.")
+        return
+    if kind == "deletion":
+        from apps.agent_integration.services import wizard_deletion
+
+        wizard_deletion.validate_choice(selection)
         return
     if kind in ("backup_policy", "file_filter_rule", "host", "restore_plan_run"):
         return

@@ -75,8 +75,13 @@ class RepositoryWizardTests(APITestCase):
         self.assertEqual(response.status_code, 200, response.data)
         flows = {flow["id"]: flow for topic in response.json()["data"]["topics"] for flow in topic["flows"]}
         self.assertEqual([flows[f"3.{i}"]["flow"] for i in range(1, 6)],
-                         ["find_agent", "add_repository", "find_repository", "manage_backup_policy", "manage_file_filter"])
-        self.assertEqual(flows["3.2"]["availability"], "confirmable")
+                         ["manage_backup_sources", "manage_backup_repositories", "manage_proxy_hosts",
+                          "manage_backup_policy", "manage_file_filter"])
+        self.assertEqual(response.json()["data"]["navigation_version"], 2)
+        self.assertEqual(flows["3.2"]["actions"]["add"], {"availability": "confirmable", "operation": "add_repository"})
+        self.assertEqual(flows["3.2"]["actions"]["find"]["candidate_kinds"], ["repository"])
+        self.assertEqual(flows["3.3"]["actions"]["find"]["candidate_kinds"], ["proxy"])
+        self.assertEqual(flows["3.3"]["actions"]["add"]["shortcut"], "1.3")
         self.assertEqual(flows["1.4"]["shared_rule_edits"], {"policy": "3.4", "filter": "3.5"})
         response = self.client.get(BASE + "repository-options/", secure=True)
         self.assertEqual(response.status_code, 200, response.data)

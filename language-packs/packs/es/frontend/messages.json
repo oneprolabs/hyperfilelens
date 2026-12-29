@@ -106,51 +106,41 @@
     "generate": "Generar mensaje de instalación",
     "promptEmpty": "Selecciona una clave para generar las instrucciones.",
     "usageGuide": {
-      "title": "Preguntas para empezar",
-      "topics": {
-        "setup": {
-          "title": "Instalación y conexión"
+      "title": "Inicio rápido",
+      "install": {
+        "title": "Instalar el complemento",
+        "howTo": "Cómo instalar",
+        "steps": {
+          "generate": "Selecciona una clave de API activa arriba y genera el mensaje de instalación.",
+          "send": "Copia el mensaje de instalación. Pégalo y envíalo en una conversación con un agente de confianza.",
+          "verify": "Espera a que el agente confirme que el complemento está instalado y conectado a HyperFileLens. Después, abre la pestaña Usar el complemento."
         },
-        "access": {
-          "title": "Organización y permisos"
+        "capabilitiesTitle": "Qué puede hacer el complemento",
+        "capabilities": {
+          "checkBackups": "Consultar las tareas de copia de seguridad y sus resultados, e investigar errores.",
+          "configureBackups": "Recibir ayuda para configurar y ejecutar copias de seguridad.",
+          "restoreFiles": "Buscar una instantánea y restaurar archivos sin sobrescribir los existentes."
         },
-        "backups": {
-          "title": "Copias y tareas"
-        },
-        "troubleshoot": {
-          "title": "Solución de problemas"
-        },
-        "onboarding": {
-          "title": "Nuevo host y copias"
-        },
-        "restore": {
-          "title": "Restauración y planes"
-        },
-        "rules": {
-          "title": "Políticas y filtros"
-        }
+        "availability": "Las acciones disponibles dependen de la instancia de HFL conectada y de los permisos de tu cuenta."
+      },
+      "use": {
+        "title": "Usar el complemento",
+        "description": "En la conversación con el agente conectado, describe con tus propias palabras lo que quieres hacer. No necesitas usar comandos."
+      },
+      "promptTitles": {
+        "help": "Obtener la guía de uso",
+        "recentBackups": "Consultar tareas de copia",
+        "firstBackup": "Crear la primera copia",
+        "advanced": "Ver la ayuda avanzada"
       },
       "prompts": {
-        "install": "¿Cómo instalo el complemento de HyperFileLens y lo conecto a HFL?",
-        "connect": "¿Puede comprobar si el complemento de HyperFileLens está conectado a HFL?",
-        "verify": "¿A qué instancia y organización de HFL estoy conectado?",
-        "scope": "¿Qué puede ayudarme a hacer HyperFileLens? Empieza con la guía para principiantes y muestra la opción del menú avanzado.",
-        "recent": "Resuma el estado de las tareas recientes de copia de seguridad de mi organización.",
-        "successful": "¿Qué tareas recientes de copia de seguridad de mi organización se completaron correctamente?",
-        "failed": "¿Qué tareas recientes de copia de seguridad fallaron? Muestre su estado y enlaces a los detalles en HFL.",
-        "cannotConnect": "No puedo conectarme a HFL. ¿Qué debo comprobar sin compartir mi clave de API?",
-        "newHost": "Ayúdame a registrar un nuevo host de origen. Muestra primero la lista de instalación; no instales ni inicies copias sin mi confirmación.",
-        "configure": "Crea una configuración de copia con recursos registrados. Muestra el origen, repositorio, programación y primera ejecución antes de enviar.",
-        "restoreOnce": "Ayúdame a restaurar un punto seleccionado en un directorio separado sin sobrescribir archivos. Muestra la lista completa antes de enviar.",
-        "restorePlan": "Crea o ejecuta un plan reutilizable omitiendo conflictos. Confirma el punto de recuperación y destino exactos antes de ejecutar.",
-        "editPolicy": "Ayúdame a editar una política existente. Muestra los valores anteriores y nuevos y todas las configuraciones afectadas antes de enviar.",
-        "editFilter": "Ayúdame a editar un filtro de archivos. Muestra los cambios, las configuraciones afectadas y los límites de la vista previa antes de enviar.",
-        "runConfigured": "Ejecuta una copia inmediata de un origen ya configurado. Lee todas las rutas configuradas y muestra la lista de ejecución; no cambies directorios, política ni filtro.",
-        "configuredPaths": "Muestra las rutas configuradas actualmente de este origen. No quiero modificarlas ni iniciar una copia.",
-        "editPaths": "Ayúdame a revisar los directorios de copia de este host. Consulta varios listados limitados de metadatos, sugiere candidatos valiosos y déjame seleccionar o introducir rutas absolutas. Muestra las adiciones y eliminaciones antes de pedir confirmación; no inicies copias."
+        "help": "Dame una guía breve para usar el complemento de HyperFileLens.",
+        "recentBackups": "Muéstrame las tareas de copia de seguridad recientes e indica cuáles se completaron correctamente y cuáles fallaron.",
+        "firstBackup": "Guíame para crear mi primera copia de seguridad. Muéstrame la lista de comprobación de la configuración y espera mi confirmación antes de guardar o ejecutar nada.",
+        "advanced": "Ayuda avanzada"
       },
       "copy": "Copiar",
-      "copied": "Se copió la pregunta de ejemplo."
+      "copied": "Mensaje copiado."
     },
     "clientsHeading": "Plataformas compatibles",
     "universalPrompt": "Instalación y conexión del complemento HyperFileLens\n\nInstala o actualiza el complemento en el equipo local donde se ejecuta el agente, no por SSH ni en la nube. Requiere Python 3.6+; no necesita pip.\n\n1. Descarga el instalador desde esta URL HTTPS a un archivo temporal e inspecciónalo. Acepta solo HTTP 200; no sigas redirecciones.\n{installer}\n{certificateNote}\n\n2. Tras la inspección, ejecuta este comando sustituyendo PYTHON e INSTALLER_PATH por sus rutas reales:\nPYTHON -I -S INSTALLER_PATH {args}\n\n{connection}\n\n3. Usa el recibo HFL_INSTALL_RESULT para informar por separado de la versión del complemento, el estado de instalación y el estado de conexión. Indica la organización solo tras verificar la conexión. Si la instalación o actualización funciona pero la conexión falla, distínguelas claramente. Tras verificar la conexión, sigue la guía incluida para explicar brevemente el uso en el idioma del usuario y muestra esta página compacta de inicio rápido:\n1. Iniciar la guía para principiantes: crear la primera copia de seguridad\n2. Comprobar si las copias de seguridad están sanas\n3. Ejecutar una copia de seguridad existente\n4. Buscar y restaurar archivos\n5. Añadir un ordenador, servidor o NAS\n6. Diagnosticar tareas fallidas y problemas de estado\n7. Ver informes y riesgos de protección\n8. Todas las funciones (usuarios avanzados)\nPide al usuario que responda con un número o describa un objetivo. No añadas preguntas de ejemplo por defecto; muéstralas solo si el usuario las solicita explícitamente. Nunca ejecutes ejemplos. Los cambios requieren mostrar la lista de acciones y confirmarla explícitamente.\n\nClave de API: {keyValidity}",

@@ -11,7 +11,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 
 from apps.agent_integration.services import wizard, wizard_backup
 from apps.agent_integration.services.access import drafts_ready
-from apps.iam.backup_repository_selection import validate_backup_repository_choice
+from apps.iam.backup_repository_selection import new_backup_repository_choices, validate_backup_repository_choice
 from apps.iam.permissions_org import IsOrgOperator
 from apps.iam.query_authorization import request_authorization
 from apps.iam.resource_access import assert_resource_access
@@ -87,7 +87,7 @@ def _already_configured(stage):
 
 def _repository_unavailable(stage):
     return ConfigurationConflict("CONFIG_REPOSITORY_UNAVAILABLE", stage,
-        "The selected S3 repository or its external route is not ready for backups.")
+        "The selected S3 repository is not eligible for this backup source or its external route is not ready.")
 
 
 def _repository_destination_digest(repository, *, lock, stage):
@@ -147,29 +147,57 @@ def _assert_configure(request):
         raise PermissionDenied("The connected account is not authorized to create backup configurations.")
 
 
+def _visible_repositories(request):
+    return wizard.visible(request, "repository").filter(repo_type__in=SUPPORTED_REPOSITORY_TYPES)
+
+
+def _repository_choices(request, source_id):
+    return new_backup_repository_choices(request, _visible_repositories(request), source_ref=f"agent:{source_id}")
+
+
 def _repository_for_source(request, source_id, repository_id, *, stage, lock=False, require_online=False):
-    repository = wizard_backup._one(wizard.visible(request, "repository").filter(pk=repository_id), lock=lock)
-    if not repository or repository.status != repository.Status.CREATED or repository.repo_type not in SUPPORTED_REPOSITORY_TYPES:
+    if lock:
+        choices, owner_id = _visible_repositories(request), None
+    else:
+        choices, owner_id = _repository_choices(request, source_id)
+    repository = wizard_backup._one(choices.filter(pk=repository_id), lock=lock)
+    if not repository or repository.status != repository.Status.CREATED:
         raise _repository_unavailable(stage)
     if require_online and repository.health != Repository.Health.ONLINE:
         raise _repository_unavailable(stage)
     binding = _repository_destination_digest(repository, lock=lock, stage=stage)
-    owner_id = validate_backup_repository_choice(request, {
-        "source_type": "agent", "source_ref_id": source_id, "repository_id": repository.pk,
-        "repository_endpoint_type": BackupConfig.RepositoryEndpointType.EXTERNAL,
-    })
+    if lock:
+        try:
+            owner_id = validate_backup_repository_choice(request, {
+                "source_type": "agent", "source_ref_id": source_id, "repository_id": repository.pk,
+                "repository_endpoint_type": BackupConfig.RepositoryEndpointType.EXTERNAL,
+            })
+        except ValidationError:
+            raise _repository_unavailable(stage) from None
+    if owner_id is not None:
+        # Even a transfer that leaves this binding eligible changes who will own the configuration.
+        binding = _digest("personal-repository-binding", {"destination": binding, "owner_id": owner_id})
     return repository, binding, owner_id
 
 
-def repository_preflight(request, source_id, repository_id):
+def _assert_new_source(request, source_id):
     _assert_configure(request)
     source = wizard.visible(request, "source").filter(pk=source_id).first()
     if not source or source.availability != source.Availability.ONLINE or source.status != source.Status.ACTIVE:
         raise ConfigurationConflict("CONFIG_SOURCE_UNAVAILABLE", "checklist", "The selected Agent must be active and online.")
     if _existing_configuration(request.auth.organization_id, source.pk):
         raise _already_configured("checklist")
-    repository = wizard.visible(request, "repository").filter(pk=repository_id).first()
-    if not repository or repository.repo_type not in SUPPORTED_REPOSITORY_TYPES:
+
+
+def repository_candidates(request, source_id):
+    _assert_new_source(request, source_id)
+    choices, _ = _repository_choices(request, source_id)
+    return choices
+
+
+def repository_preflight(request, source_id, repository_id):
+    repository = repository_candidates(request, source_id).filter(pk=repository_id).first()
+    if not repository:
         raise _repository_unavailable("checklist")
     if repository.status != repository.Status.CREATED:
         return {"source_id": source_id, "repository_id": repository.pk, "repository_name": repository.name,
@@ -179,7 +207,7 @@ def repository_preflight(request, source_id, repository_id):
         return {"source_id": source_id, "repository_id": repository.pk, "repository_name": repository.name,
                 "status": repository.status, "health": repository.health, "ready": False,
                 "validation": "repository_health_not_online", "live_probe_performed": False, "starts_backup": False}
-    repository, _, _ = _repository_for_source(request, source_id, repository_id, stage="checklist", require_online=True)
+    _repository_destination_digest(repository, lock=False, stage="checklist")
     return {"source_id": source_id, "repository_id": repository.pk, "repository_name": repository.name,
             "status": repository.status, "health": repository.health, "ready": True,
             "validation": "server_backup_admission", "live_probe_performed": False, "starts_backup": False}

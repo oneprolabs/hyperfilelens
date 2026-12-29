@@ -310,7 +310,11 @@ class WizardPreparationTests(APITestCase):
         with override_settings(HFL_INTEGRATION_WIZARD_KEY_IDS={str(self.key.pk)}, HFL_INTEGRATION_WIZARD_BACKUP_RUN_KEY_IDS=set()):
             help_data = self.client.get(BASE + "help/", secure=True).json()["data"]
             self.assertEqual(help_data["topics"][0]["flows"][0]["availability"], "draft_only")
-            self.assertEqual(help_data["destructive_operations"], "forbidden")
+            self.assertNotIn("delete_backup_policy", help_data["deletion_operations"])
+            flows = {flow["id"]: flow for topic in help_data["topics"] for flow in topic["flows"]}
+            self.assertEqual(flows["1.5"]["operations"], [])
+            self.assertEqual(flows["3.3"]["actions"]["remove"]["availability"], "permission_denied")
+            self.assertNotIn("3.6", flows)
             draft = self.create(selection).json()["data"]
             url = BASE + "drafts/" + draft["id"] + "/"
             self.assertEqual(self.client.get(url + "checklist/", secure=True).status_code, 403)

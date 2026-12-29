@@ -167,6 +167,12 @@ class AuthzProvider(Protocol):
         """Optional Personal selector scope; general inventory is unchanged."""
         ...
 
+    def new_backup_repository_choices(
+        self, *, request: Any, queryset: Any, source_ref: str,
+    ) -> tuple[Any, int | None]:
+        """Read-only Personal target choices and canonical Owner for a new binding."""
+        ...
+
     def validate_backup_repository_choice(
         self, *, request: Any, repository_id: int, config: Any = None, data: Any = None,
     ) -> int:

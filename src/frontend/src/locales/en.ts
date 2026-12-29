@@ -112,51 +112,41 @@ export const en = {
     "generate": "Generate installation prompt",
     "promptEmpty": "Select a key to generate a prompt.",
     "usageGuide": {
-      "title": "Quick start questions",
-      "topics": {
-        "setup": {
-          "title": "Installation & setup"
+      "title": "Quick start",
+      "install": {
+        "title": "Install the plugin",
+        "howTo": "How to install",
+        "steps": {
+          "generate": "Select an active API key above and generate the installation prompt.",
+          "send": "Copy the installation prompt, then paste and send it in a conversation with a trusted agent.",
+          "verify": "Wait for the agent to confirm that the plugin is installed and connected to HyperFileLens. Then open the Use the plugin tab."
         },
-        "access": {
-          "title": "Organization & permissions"
+        "capabilitiesTitle": "What the plugin can do",
+        "capabilities": {
+          "checkBackups": "Check backup tasks and their results, and investigate failures.",
+          "configureBackups": "Get help configuring and running backups.",
+          "restoreFiles": "Find a backup snapshot and restore files without overwriting existing files."
         },
-        "backups": {
-          "title": "Backups & tasks"
-        },
-        "troubleshoot": {
-          "title": "Troubleshooting"
-        },
-        "onboarding": {
-          "title": "New host & backup"
-        },
-        "restore": {
-          "title": "Restore & recovery plans"
-        },
-        "rules": {
-          "title": "Policies & file filters"
-        }
+        "availability": "Available actions depend on the connected HFL instance and your account permissions."
+      },
+      "use": {
+        "title": "Use the plugin",
+        "description": "In the connected agent conversation, describe what you want to do in your own words. No commands are required."
+      },
+      "promptTitles": {
+        "help": "Get the usage guide",
+        "recentBackups": "Check backup tasks",
+        "firstBackup": "Create your first backup",
+        "advanced": "View advanced help"
       },
       "prompts": {
-        "install": "How do I install the HyperFileLens plugin and connect it to HFL?",
-        "connect": "Can you check whether the HyperFileLens plugin is connected to HFL?",
-        "verify": "Which HFL instance and organization am I connected to?",
-        "scope": "What can HyperFileLens help me do? Start with the beginner guide and show me the advanced menu option.",
-        "recent": "Summarize the status of recent backup tasks in my organization.",
-        "successful": "Which of my organization’s recent backup tasks succeeded?",
-        "failed": "Which recent backup tasks failed? Show their status and link to their details in HFL.",
-        "cannotConnect": "I can’t connect to HFL. What should I check without sharing my API key?",
-        "newHost": "Help me enroll a new source host. Show the installation checklist first; do not install or start a backup without my confirmation.",
-        "configure": "Create a backup configuration using registered resources. Show the source, repository, schedule and first-run checklist before submitting.",
-        "restoreOnce": "Help me restore a selected recovery point into a separate directory without overwriting files. Show the full checklist before submitting.",
-        "restorePlan": "Create or run a reusable restore plan with skip-only conflicts. Confirm the exact recovery point and destination before execution.",
-        "editPolicy": "Help me edit an existing backup policy. Show before and after values and every affected configuration before submitting.",
-        "editFilter": "Help me edit a file filter rule. Show the changes, affected configurations and filter preview limits before submitting.",
-        "runConfigured": "Run an immediate backup of an already configured backup source. Read all configured paths and show the execution checklist; do not change its directories, policy or filter.",
-        "configuredPaths": "Show this backup source’s currently configured paths. I do not want to modify them or start a backup.",
-        "editPaths": "Help me review this host’s backup directories. Fetch several bounded directory metadata listings, suggest valuable candidates, and let me select paths or enter absolute paths. Show additions and removals before asking for confirmation; do not start a backup."
+        "help": "Give me a short guide to using the HyperFileLens plugin.",
+        "recentBackups": "Show me recent backup tasks and tell me which succeeded and which failed.",
+        "firstBackup": "Guide me through creating my first backup. Show the configuration checklist before saving or running anything, and wait for my confirmation.",
+        "advanced": "Advanced help"
       },
       "copy": "Copy",
-      "copied": "Example question copied."
+      "copied": "Prompt copied."
     },
     "clientsHeading": "Supported platforms",
     "universalPrompt": "HyperFileLens plugin installation and connection\n\nInstall or upgrade the plugin on the local computer running the agent, not over SSH or in a cloud environment. Requires Python 3.6+; no pip needed.\n\n1. Download the installer from this HTTPS URL to a temporary file and inspect it. Accept only HTTP 200; do not follow redirects.\n{installer}\n{certificateNote}\n\n2. After inspection, run this command, replacing PYTHON and INSTALLER_PATH with their actual paths:\nPYTHON -I -S INSTALLER_PATH {args}\n\n{connection}\n\n3. Use HFL_INSTALL_RESULT to report the plugin version, installation status and connection status separately. Report the connected organization only after connection verification. If installation or upgrade succeeds but connection fails, clearly distinguish them. After a verified connection, follow the bundled guide to briefly explain usage in the user's language and show this compact Quick start home page:\n1. Start the beginner guide: create the first backup\n2. Check whether backups are healthy\n3. Run an existing backup\n4. Find and restore files\n5. Add a computer, server or NAS\n6. Diagnose failed tasks and health issues\n7. View reports and protection risks\n8. All features (advanced users)\nTell the user to reply with a number or describe a goal. Do not append example questions by default; show examples only when the user explicitly asks for them. Never execute examples. Business changes require a reviewed checklist and explicit confirmation.\n\nAPI key: {keyValidity}",
