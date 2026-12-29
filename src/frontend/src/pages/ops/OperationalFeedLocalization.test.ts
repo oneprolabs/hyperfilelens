@@ -65,6 +65,16 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+function selectPersonalOrganization(orgKey: string) {
+  currentUser.value = {
+    id: 1, email: 'test@example.com', username: 'test',
+    access_profile: {
+      organization_mode: 'personal', org_key: orgKey, role: 'operator',
+      visible_features: [], available_platforms: [], landing_path: '/',
+    },
+  }
+}
+
 function render(
   component: typeof AlertIncidents | typeof Events | typeof Notifications | typeof NotificationRecords | typeof SearchPage | typeof RouterView,
   { router, realPagination = false }: { router?: Router; realPagination?: boolean } = {},
@@ -316,6 +326,67 @@ describe('operational feed rendered localization', () => {
     pending.resolve({ critical: 0, warning: 1, firing: 1, acknowledged: 0 })
     await flushPromises()
     expect(wrapper.get('.hfl-ops-stats-grid').attributes('aria-busy')).toBe('false')
+  })
+
+  it('co-loads personal alert rows and statistics without a second request', async () => {
+    selectPersonalOrganization('test-org')
+    mocks.records.mockResolvedValueOnce({
+      count: 1, results: [{ id, title: 'Personal alert', severity: 'warning', status: 'firing', type: 'event' }],
+      stats: { critical: 2, warning: 1, firing: 1, acknowledged: 0 },
+    })
+    const { wrapper } = render(AlertIncidents)
+    await flushPromises()
+    expect(mocks.records).toHaveBeenCalledOnce()
+    expect(mocks.records.mock.calls[0]![0]).toMatchObject({ include_stats: true })
+    expect(mocks.statistics).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('Personal alert')
+    expect(wrapper.get('.hfl-ops-stat-card__value').text()).toBe('2')
+    expect(wrapper.get('.hfl-ops-stats-grid').attributes('aria-busy')).toBe('false')
+  })
+
+  it('only fetches missing statistics when the personal alert API is older', async () => {
+    selectPersonalOrganization('test-org')
+    const pending = deferred<{ critical: number; warning: number; firing: number; acknowledged: number }>()
+    mocks.statistics.mockReturnValueOnce(pending.promise)
+    mocks.records.mockResolvedValueOnce({
+      count: 1, results: [{ id, title: 'Existing alert', severity: 'warning', status: 'firing', type: 'event' }],
+    })
+    const { wrapper } = render(AlertIncidents)
+    await flushPromises()
+    expect(wrapper.text()).toContain('Existing alert')
+    expect(wrapper.get('.hfl-ops-stats-grid').attributes('aria-busy')).toBe('true')
+    expect(mocks.statistics).toHaveBeenCalledOnce()
+    expect(mocks.statistics.mock.calls[0]![1]).toBe(mocks.records.mock.calls[0]![1])
+    pending.resolve({ critical: 3, warning: 1, firing: 1, acknowledged: 0 })
+    await flushPromises()
+    expect(mocks.records).toHaveBeenCalledOnce()
+    expect(wrapper.get('.hfl-ops-stat-card__value').text()).toBe('3')
+  })
+
+  it.each(['organization', 'search'])('discards a stale combined alert response after changing %s', async (change) => {
+    vi.useFakeTimers()
+    selectPersonalOrganization('test-org')
+    const pending = deferred<{ count: number; results: object[]; stats: object }>()
+    mocks.records.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({
+      count: 1, results: [{ id, title: 'Latest alert', severity: 'warning', status: 'firing', type: 'event' }],
+      stats: { critical: 4, warning: 1, firing: 1, acknowledged: 0 },
+    })
+    const { wrapper } = render(AlertIncidents)
+    if (change === 'organization') selectPersonalOrganization('new-org')
+    else await wrapper.get('input.hfl-list-search__input, .hfl-list-search input').setValue('latest')
+    await vi.advanceTimersByTimeAsync(950)
+    await flushPromises()
+    pending.resolve({
+      count: 1, results: [{ id, title: 'Stale alert', severity: 'warning', status: 'firing', type: 'event' }],
+      stats: { critical: 99, warning: 9, firing: 9, acknowledged: 9 },
+    })
+    await flushPromises()
+    expect(mocks.records).toHaveBeenCalledTimes(2)
+    expect(mocks.records.mock.calls[0]![1].signal.aborted).toBe(true)
+    expect(mocks.statistics).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('Latest alert')
+    expect(wrapper.text()).not.toContain('Stale alert')
+    expect(wrapper.get('.hfl-ops-stat-card__value').text()).toBe('4')
   })
 
   it('sends translated event aliases to the server rather than filtering the current page', async () => {
