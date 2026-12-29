@@ -205,7 +205,20 @@ export async function restoreDefaultPolicy(id: string) {
   )
 }
 
-export async function listRecords(params?: Record<string, string | number | boolean>, init?: RequestInit) {
+type AlertRecordStatistics = {
+  total: number
+  firing: number
+  acknowledged: number
+  resolved: number
+  critical: number
+  warning: number
+  info: number
+}
+
+export async function listRecords(
+  params?: Record<string, string | number | boolean>,
+  init?: RequestInit,
+): Promise<Paged<AlertRecord> & { stats?: AlertRecordStatistics }> {
   const qs = new URLSearchParams()
   if (params) {
     for (const [k, v] of Object.entries(params)) {
@@ -213,7 +226,11 @@ export async function listRecords(params?: Record<string, string | number | bool
     }
   }
   const path = qs.toString() ? `${base}/records/?${qs}` : `${base}/records/`
-  return paged<AlertRecord>(await api<unknown>(path, init))
+  const response = await api<unknown>(path, init)
+  const rows = paged<AlertRecord>(response)
+  if (params?.include_stats !== true) return rows
+  const payload = unwrapApiPayload<{ stats?: AlertRecordStatistics }>(response)
+  return { ...rows, stats: payload.stats }
 }
 
 export async function acknowledgeRecord(id: string, note = '') {
@@ -243,15 +260,7 @@ export async function recordStatistics(params?: Record<string, string | number |
   }
   const path = qs.toString() ? `${base}/records/stats/?${qs}` : `${base}/records/stats/`
   const response = init ? await api<unknown>(path, init) : await api<unknown>(path)
-  return unwrapApiPayload<{
-    total: number
-    firing: number
-    acknowledged: number
-    resolved: number
-    critical: number
-    warning: number
-    info: number
-  }>(response)
+  return unwrapApiPayload<AlertRecordStatistics>(response)
 }
 
 export async function policyStatistics(params?: Record<string, string | number | boolean>) {

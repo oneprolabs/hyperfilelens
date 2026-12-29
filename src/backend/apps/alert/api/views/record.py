@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from apps.audit.services.interface import write_audit_log
 from apps.iam.permissions_org import IsOrgReader, IsOrgWriter
 from apps.iam.activity_access import filter_activity_queryset
+from apps.iam.organization_policy import resolve_organization_policy
 from apps.notification.channel_push import push_to_org
 
 from apps.alert.api.pagination import AlertPagination
@@ -17,6 +18,7 @@ from apps.alert.api.serializers import (
 from apps.alert.api.views._org import require_org
 from apps.alert.constants import AlertStatus
 from apps.alert.selectors.interface import filter_records, records_for_org
+from apps.alert.selectors.overview import alert_page_with_stats
 from apps.alert.selectors.stats import record_statistics
 from apps.alert.services.internal.lifecycle import resolve_alert
 from common.drf.search import parse_search_aliases
@@ -33,12 +35,16 @@ class AlertRecordViewSet(viewsets.ReadOnlyModelViewSet):
         return super().get_permissions()
 
     def get_queryset(self):
-        org = require_org(self.request)
+        return self._record_queryset(
+            require_org(self.request), status=self.request.query_params.get("status", ""),
+        )
+
+    def _record_queryset(self, org, *, status: str):
         qs = records_for_org(organization_id=org.id)
         params = self.request.query_params
         queryset = filter_records(
             qs,
-            status=params.get("status", ""),
+            status=status,
             alert_type=params.get("type", ""),
             severity=params.get("severity", ""),
             resource_type=params.get("resource_type", ""),
@@ -53,6 +59,34 @@ class AlertRecordViewSet(viewsets.ReadOnlyModelViewSet):
         return filter_activity_queryset(
             self.request, queryset, action=f"operations.alerts.{action_key}"
         )
+
+    def list(self, request, *args, **kwargs):
+        if request.query_params.get("include_stats") != "true":
+            return super().list(request, *args, **kwargs)
+        org = require_org(request)
+        if resolve_organization_policy(org.id, request=request).mode != "personal":
+            return super().list(request, *args, **kwargs)
+        # Ordinary numeric pages can share the SQL snapshot. Keep the legacy
+        # paginator path for special inputs such as page=last.
+        try:
+            page_number = int(request.query_params.get("page") or "1")
+        except ValueError:
+            return super().list(request, *args, **kwargs)
+        page_size = self.paginator.get_page_size(request)
+        if not page_size or page_size < 1 or page_number < 1 or (page_number - 1) * page_size > 2**63 - 1:
+            return super().list(request, *args, **kwargs)
+
+        visible = self.filter_queryset(self._record_queryset(org, status=""))
+        rows, count, stats = alert_page_with_stats(
+            visible, status=request.query_params.get("status", ""),
+            page=page_number, page_size=page_size,
+        )
+        # Preserve DRF pagination links, empty first pages and out-of-range 404s
+        # without running another count or ever materializing the range.
+        self.paginate_queryset(range(count))
+        response = self.get_paginated_response(self.get_serializer(rows, many=True).data)
+        response.data["stats"] = stats
+        return response
 
     @action(detail=True, methods=["post"])
     def acknowledge(self, request, pk=None):
