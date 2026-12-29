@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
 MODULE = Path(__file__).resolve().parents[1] / "package/skills/hfl-backup-ops/scripts/hflctl.py"
 SPEC = importlib.util.spec_from_file_location("hflctl", str(MODULE))
@@ -236,6 +237,38 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(hflctl.Failure) as error:
             self.client.request("wizard/drafts/" + ID + "/submit/", KEY, payload={})
         self.assertNotIn(KEY, str(error.exception))
+
+    def test_repository_candidates_can_be_source_scoped(self):
+        self.serve({"kind": "repository", "items": [], "truncated": False})
+        args = hflctl.arguments(["wizard", "candidates", "repository", "--source-id", "65"])
+        self.assertEqual(self.client.wizard(KEY, args)["items"], [])
+        method, url = self.connection.return_value.request.call_args[0]
+        self.assertEqual(method, "GET")
+        target = urlsplit(url)
+        self.assertEqual(target.path, "/api/v1/agent-integration/wizard/candidates/")
+        self.assertEqual(parse_qs(target.query), {"kind": ["repository"], "source_id": ["65"]})
+
+    def test_server_error_emits_only_a_safe_request_id(self):
+        self.response.status = 500
+        for request_id, visible in (("ab" * 16, True), (ID, True), (KEY, False), (None, False)):
+            self.response.getheader.return_value = request_id
+            with self.assertRaises(hflctl.UnconfirmedResponse) as result:
+                self.client.request("wizard/configuration-sources/65/repositories/57/", KEY)
+            message = str(result.exception)
+            self.assertEqual("Request ID:" in message, visible)
+            self.assertNotIn(KEY, message)
+            self.assertNotIn("Redirects", message)
+        self.response.getheader.assert_called_with("X-Request-ID")
+        self.response.read.assert_not_called()
+
+    def test_personal_extension_upgrade_rejection_is_actionable(self):
+        self.response.status = 503
+        self.response.read.return_value = json.dumps({"data": {
+            "code": "AGENT_INTEGRATION.CONFIG_PERSONAL_EXTENSION_REQUIRED", "title": KEY,
+        }}).encode()
+        with self.assertRaisesRegex(hflctl.Failure, "upgrade its Personal Edition extension") as result:
+            self.client.request("wizard/configuration-sources/65/repositories/57/", KEY)
+        self.assertNotIn(KEY, str(result.exception))
 
     def test_wizard_uses_fixed_routes_and_sends_only_nonsecret_selection(self):
         self.serve({"id": ID, "version": 1, "ready_to_submit": False})

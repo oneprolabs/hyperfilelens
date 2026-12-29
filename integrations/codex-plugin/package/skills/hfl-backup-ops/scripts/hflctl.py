@@ -44,6 +44,13 @@ PREVIEW_CA = None
 SAAS_CLIENT = "hyperfilelens-chatgpt-desktop"
 SAAS_SCOPE = "hfl.integration.read hfl.integration.write"
 SAAS_RESULT_PATH = "/auth/hfl-integration/result"
+DELETION_OPERATIONS = (
+    "deregister_agent", "deregister_nas", "remove_agent", "remove_proxy", "delete_repository",
+    "delete_backup_policy", "delete_file_filter", "delete_snapshot", "reset_agent_backup", "reset_nas_backup",
+    "discard_failed_configuration", "delete_restore_plan", "delete_source_tag", "delete_alert_policy",
+    "delete_notification_channel",
+)
+
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 HOST = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?\Z")
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
@@ -133,6 +140,12 @@ def integration_error_code(response, *, problem=None):
     return code[len(prefix):] if code.startswith(prefix) else None
 
 
+def request_id_suffix(value):
+    if isinstance(value, str) and (re.fullmatch(r"[a-fA-F0-9]{32}", value) or UUID.fullmatch(value)):
+        return " Request ID: {}.".format(value)
+    return ""
+
+
 def unauthorized_failure(response):
     code = integration_error_code(response)
     if code == "IDENTITY_UNAVAILABLE":
@@ -165,7 +178,8 @@ CONFIGURATION_FAILURES = {
     "CONFIG_RESOURCE_CHANGED": "A reviewed setting or linked resource changed. Review and confirm a fresh checklist.",
     "CONFIG_DIRECTORY_VERIFICATION_TIMEOUT": "Directory verification did not finish in time. No configuration was created.",
     "CONFIG_DIRECTORY_UNVERIFIED": "The Agent could not verify the selected directory. Check the exact path and Agent access.",
-    "CONFIG_REPOSITORY_UNAVAILABLE": "The selected repository or external route is not ready. Inspect the repository before proceeding.",
+    "CONFIG_REPOSITORY_UNAVAILABLE": "The selected repository is not eligible or its external route is not ready. Inspect the repository before proceeding.",
+    "CONFIG_PERSONAL_EXTENSION_REQUIRED": "HFL must upgrade its Personal Edition extension before verifying backup configuration targets.",
     "CONFIG_ALREADY_EXISTS": "A backup configuration already exists for this Agent. Check its current configuration in flow 1.4; do not create a duplicate.",
     "CONFIG_SOURCE_UNAVAILABLE": "The selected Agent is unavailable. Verify it is active and online.",
     "CONFIG_SELECTION_INCOMPLETE": "The draft is missing a required backup configuration selection. Check the source, directory, repository and run intent.",
@@ -194,9 +208,7 @@ def wizard_conflict(response, *, problem=None):
                 sections = [name for name in ("configuration", "source", "repository", "policy", "filter") if name in changed]
                 if sections:
                     message += " Changed sections: {}.".format(", ".join(sections))
-        request_id = problem.get("request_id")
-        if isinstance(request_id, str) and (re.fullmatch(r"[a-fA-F0-9]{32}", request_id) or UUID.fullmatch(request_id)):
-            message += " Request ID: {}.".format(request_id)
+        message += request_id_suffix(problem.get("request_id"))
         return (InvalidConfigurationConfirmation if code == "CONFIG_CONFIRMATION_INVALID" else Failure)(message)
     if code in DESTINATION_FAILURES:
         message = "[AGENT_INTEGRATION.{}] {}".format(code, DESTINATION_FAILURES[code])
@@ -347,8 +359,11 @@ class Client:
                         raise Failure("HFL could not issue this Windows enrollment (HTTP 409); inspect any existing enrollment before requesting a new one.")
                     if endpoint == "wizard/windows-install-command/" and status == 404:
                         raise Failure("This HFL instance does not provide direct Windows installation commands (HTTP 404); use the HFL console or upgrade the instance.")
+                    unavailable = response_problem(response) if status == 503 and endpoint.startswith("wizard/") else None
+                    if unavailable and integration_error_code(response, problem=unavailable) == "CONFIG_PERSONAL_EXTENSION_REQUIRED":
+                        raise wizard_conflict(response, problem=unavailable)
                     if status in (403, 409, 503) and endpoint.startswith("wizard/drafts/") and endpoint.endswith("/submit/"):
-                        body = response_problem(response)
+                        body = response_problem(response) if unavailable is None else unavailable
                         quota_failure = wizard_backup_quota_failure(body)
                         if quota_failure is not None:
                             raise quota_failure
@@ -386,8 +401,10 @@ class Client:
                         raise unauthorized_failure(response)
                     if status == 403:
                         raise Failure("HFL denied access for the current connection (HTTP 403). Check the organization and permissions for this operation. This response does not identify an expired or disabled key.")
-                    failure = UnconfirmedResponse if status >= 500 else Failure
-                    raise failure("HFL request failed (HTTP {}). Redirects are not followed.".format(status))
+                    if status >= 500:
+                        raise UnconfirmedResponse("HFL request failed (HTTP {}).{}".format(
+                            status, request_id_suffix(response.getheader("X-Request-ID"))))
+                    raise Failure("HFL request failed (HTTP {}). Redirects are not followed.".format(status))
                 restore_submission = payload is not None and endpoint.endswith("/submit/") and payload.get(
                     "confirmed") in ("restore_once", "create_restore_plan", "run_restore_plan")
                 path_list_draft = payload is not None and any(
@@ -781,6 +798,13 @@ class Client:
             if any(SECRET.search(query["path"]) or SECRET.search(query["cursor"]) for query in queries):
                 raise Failure("Do not put credentials in directory requests.")
             return self.directory_inventory_with_path_recovery(key, queries)
+        if operation == "deletion-candidates":
+            query = {"operation": args.operation, "offset": args.offset}
+            if args.name is not None:
+                if SECRET.search(args.name):
+                    raise Failure("Do not put credentials in resource searches.")
+                query["name"] = args.name
+            return self.request("wizard/deletion-candidates/", key, query)
         if operation == "candidates":
             if args.kind == "restore_snapshot" and (args.source_id is None or args.name is not None):
                 raise Failure("Select a configured restore source ID before listing one-time restore snapshots.")
@@ -869,6 +893,17 @@ class Client:
                     return self.request(endpoint + "submit/", key, payload=payload, timeout=120)
                 except UnconfirmedResponse:
                     return self._reconcile_restore_once(key, endpoint, args)
+            if args.confirmed == "execute_deletion":
+                try:
+                    return self.request(endpoint + "submit/", key, payload=payload, timeout=120)
+                except UnconfirmedResponse:
+                    try:
+                        result = self.request(endpoint, key).get("execution")
+                    except Failure:
+                        result = None
+                    if isinstance(result, dict) and result.get("draft_id") == args.draft_id:
+                        return result
+                    raise Failure("Deletion outcome is unknown. Check the same draft with wizard show; no deletion was retried.") from None
             if args.confirmed in ("create_repository", "update_backup_directories", "update_backup_configuration", "create_restore_plan", "run_restore_plan",
                                   "save_backup_configuration", "create_and_run_backup"):
                 result = self.request(endpoint + "submit/", key, payload=payload, timeout=120)
@@ -911,6 +946,16 @@ def restore_mapping(value):
 
 
 def wizard_selection(args):
+    deletion = getattr(args, "deletion_operation", None)
+    target_ids = getattr(args, "target_ids", None)
+    force = getattr(args, "force", False)
+    if getattr(args, "kind", None) == "deletion" or deletion or target_ids or force:
+        if not deletion or not target_ids or len(target_ids) > 200 or len(target_ids) != len(set(target_ids)):
+            raise Failure("Choose a deletion operation and 1-200 distinct, exact target IDs.")
+        pattern = UUID if deletion == "delete_alert_policy" else re.compile(r"[1-9][0-9]{0,18}")
+        if not all(matches(pattern, target_id) for target_id in target_ids):
+            raise Failure("Use the exact IDs returned by the server.")
+        return {"deletion_operation": deletion, "target_ids": target_ids, "force": force}
     fields = ("repository_name", "repo_type", "s3_platform", "s3_bucket", "s3_bucket_mode", "s3_endpoint", "s3_region", "s3_prefix", "s3_url_style", "use_tls", "repository_path", "clear_policy", "clear_filter", "continue_backup", "scope", "snapshot_policy", "plan_enabled", "create_missing_target_directories", "mappings", "source_id", "repository_id", "policy_id", "filter_id", "snapshot_id", "source_path", "source_paths", "target_path", "run_now", "beginner", "configuration_name", "configuration_language",
               "rule_name", "daily_time", "schedule_timezone", "retention_days", "recent_points", "ignore_patterns",
               "ignore_cache_directories", "current_filesystem_only", "large_file_bytes_max",
@@ -2227,6 +2272,12 @@ def saas_wizard(store, client, args):
             result = dict(client.wizard(value["access"], args))
             token = result.pop("confirmation_token", None)
             plan = result.get("checklist", {})
+            if (plan.get("operation") == "execute_deletion" and plan.get("draft_id") == args.draft_id
+                    and plan.get("display", {}).get("can_submit") is False and token is None):
+                checklists.pop(args.draft_id, None)
+                value["checklists"] = checklists
+                store.save(value)
+                return result
             if (not isinstance(token, str) or not 1 <= len(token) <= 1024 or plan.get("draft_id") != args.draft_id
                     or not isinstance(plan.get("operation"), str) or type(plan.get("version")) is not int):
                 raise Failure("HFL did not return a private, reviewable checklist.")
@@ -2446,11 +2497,15 @@ def arguments(argv):
     paths.add_argument("--path", action="append", help="Exact parent path; repeat for a bounded batch. Omit to list roots.")
     paths.add_argument("--limit", type=int, default=100)
     paths.add_argument("--cursor", default="")
+    deletion_candidates = actions.add_parser("deletion-candidates", allow_abbrev=False)
+    deletion_candidates.add_argument("operation", choices=DELETION_OPERATIONS)
+    deletion_candidates.add_argument("--name", help="Exact visible resource name; do not supply credentials.")
+    deletion_candidates.add_argument("--offset", type=int, default=0)
     candidates = actions.add_parser("candidates", allow_abbrev=False)
     candidates.add_argument("kind", choices=("source", "configured_source", "proxy", "nas", "repository", "policy", "filter", "snapshot", "restore_plan",
                                              "restore_source", "restore_snapshot", "restore_root"))
     candidates.add_argument("--name", help="Exact visible resource name; do not supply credentials.")
-    candidates.add_argument("--source-id", type=int)
+    candidates.add_argument("--source-id", type=int, help="Source for configuration repository candidates or source-scoped inventory.")
     candidates.add_argument("--snapshot-id", type=int)
     candidates.add_argument("--source-path")
     candidates.add_argument("--start")
@@ -2478,7 +2533,7 @@ def arguments(argv):
     for operation in ("create", "show", "revise", "cancel", "checklist", "submit", "export-host", "install-command", "install-host"):
         draft = actions.add_parser(operation, allow_abbrev=False)
         if operation == "create":
-            draft.add_argument("kind", choices=("repository", "backup", "backup_paths", "backup_settings", "restore", "restore_plan", "restore_plan_run", "host", "proxy_host", "source_nas", "backup_policy", "file_filter_rule"))
+            draft.add_argument("kind", choices=("repository", "backup", "backup_paths", "backup_settings", "restore", "restore_plan", "restore_plan_run", "host", "proxy_host", "source_nas", "backup_policy", "file_filter_rule", "deletion"))
             draft.add_argument("--request-id", required=True)
         else:
             draft.add_argument("draft_id")
@@ -2492,11 +2547,14 @@ def arguments(argv):
             draft.add_argument("--version", type=int, required=True)
         if operation == "submit":
             draft.add_argument("--confirmed", choices=("run_existing_backup", "save_backup_configuration", "create_and_run_backup",
-                                                   "create_backup_policy", "create_file_filter_rule", "update_backup_policy", "update_file_filter_rule",
+                                                   "create_backup_policy", "create_file_filter_rule", "update_backup_policy", "update_file_filter_rule", "execute_deletion",
                                                    "restore_once", "create_restore_plan", "run_restore_plan", "prepare_host_enrollment", "prepare_proxy_enrollment", "create_source_nas", "create_repository", "update_backup_directories", "update_backup_configuration"), required=True)
             draft.add_argument("--repository-credentials-file", help="Private S3/SMB credentials JSON file; never put its contents in chat or arguments.")
             draft.add_argument("--nas-credentials-file", help="Private SMB credentials JSON file; never put its contents in chat or arguments.")
         if operation in ("create", "revise"):
+            draft.add_argument("--deletion-operation", choices=DELETION_OPERATIONS)
+            draft.add_argument("--target-id", dest="target_ids", action="append")
+            draft.add_argument("--force", action="store_true")
             draft.add_argument("--repo-type", choices=("s3", "nas", "proxy_fs"))
             draft.add_argument("--s3-bucket-mode", choices=("new", "existing"))
             draft.add_argument("--s3-url-style", choices=("auto", "path", "virtual_hosted"))

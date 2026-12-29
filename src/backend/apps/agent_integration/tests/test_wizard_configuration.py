@@ -117,6 +117,12 @@ class WizardConfigurationTests(APITestCase):
             self.assertEqual(config.compression_level, "balanced")
             run.assert_not_called()
 
+    def test_standard_configuration_supports_source_scoped_repository_inventory(self):
+        with self.grants():
+            response = self.client.get(BASE + "candidates/", {"kind": "repository", "source_id": self.source.pk}, secure=True)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual([item["id"] for item in response.json()["data"]["items"]], [self.repo.pk])
+
     def test_save_does_not_start_or_modify_an_existing_configuration(self):
         with self.grants(), patch(PROBE, return_value=self.probe_result) as probe, patch(START) as run:
             url = self.draft()

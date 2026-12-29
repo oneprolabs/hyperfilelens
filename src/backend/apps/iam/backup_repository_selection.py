@@ -8,6 +8,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from apps.iam.org_context import require_org
 from apps.iam.organization_policy import resolve_organization_policy
+from common.errors.app_error import AppError
 from common.extension_spi import get_authz_provider
 
 
@@ -20,6 +21,22 @@ def filter_backup_repository_choices(request, queryset):
     if not callable(hook):
         raise PermissionDenied("Personal backup repository selection is unavailable.")
     return hook(request=request, queryset=queryset)
+
+
+def new_backup_repository_choices(request, queryset, *, source_ref: str):
+    """Inspect a new target binding without write locks or a live storage probe."""
+    if resolve_organization_policy(require_org(request).pk, request=request).mode != "personal":
+        return queryset, None
+    hook = getattr(get_authz_provider(), "new_backup_repository_choices", None)
+    if not callable(hook):
+        raise AppError(
+            code="AGENT_INTEGRATION.CONFIG_PERSONAL_EXTENSION_REQUIRED", status=503,
+            title="The Personal Edition extension must be upgraded to validate integration backup targets.",
+        )
+    choices, owner_id = hook(request=request, queryset=queryset, source_ref=source_ref)
+    if type(owner_id) is not int or owner_id <= 0:
+        raise PermissionDenied("Personal backup configuration ownership is unavailable.")
+    return choices, owner_id
 
 
 def _source_changed(data: dict, config) -> bool:

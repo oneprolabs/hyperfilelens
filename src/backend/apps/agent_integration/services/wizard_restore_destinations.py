@@ -107,16 +107,17 @@ def _check_name(item, path):
         raise DestinationConflict("TARGET_NAME_INVALID", item, "Select a valid folder name.") from None
 
 
-def _inspect_hierarchy_level(request, level, path):
+def _inspect_hierarchy_level(request, level, path, *, enforce_protected_paths=True):
     try:
-        return _inspect(request, level, str(path), enforce_protected_paths=True)
+        return _inspect(request, level, str(path), enforce_protected_paths=enforce_protected_paths)
     except DestinationConflict as exc:
         if exc.reason == "TARGET_UNVERIFIED":
             # An OS can return an unclassified error for a child of a file.
             # Diagnose the ancestor without interpreting the child as absent.
             for parent in path.parents:
                 try:
-                    if _inspect(request, {**level, "path": str(parent)}, str(parent), enforce_protected_paths=True):
+                    if _inspect(request, {**level, "path": str(parent)}, str(parent),
+                                enforce_protected_paths=enforce_protected_paths):
                         break
                 except DestinationConflict as parent_error:
                     if parent_error.reason != "TARGET_UNVERIFIED":
@@ -124,7 +125,7 @@ def _inspect_hierarchy_level(request, level, path):
         raise
 
 
-def hierarchy(request, items, *, allow_create):
+def hierarchy(request, items, *, allow_create, enforce_protected_paths=True):
     """Read each destination up to an existing ancestor, without issuing any mkdir."""
     inspected = {}
     depths, ancestors = [], []
@@ -137,7 +138,9 @@ def hierarchy(request, items, *, allow_create):
             level = {**item, "path": str(path)}
             key = (node.pk, path)
             if key not in inspected:
-                inspected[key] = _inspect_hierarchy_level(request, level, path)
+                inspected[key] = _inspect_hierarchy_level(
+                    request, level, path, enforce_protected_paths=enforce_protected_paths,
+                )
             if inspected[key]:
                 depths.append(depth)
                 ancestors.append({**level, "destination": item["path"]})
@@ -167,25 +170,55 @@ def creation_steps(items, depths):
     return steps
 
 
+def review(request, items, *, allow_create, approved=None, enforce_protected_paths=False):
+    """Inspect destinations and return a parent-first creation review.
+
+    ``approved`` remains a bit mask over the user-facing destination roots. A
+    root bit authorizes every missing component below that root; the concrete
+    creation steps are derived from the fresh hierarchy inspection and are
+    always executed in parent-to-child order.
+    """
+    # A previously reviewed/reused root is not allowed to silently become a
+    # creation authorization. Check unapproved roots first so a later missing
+    # parent does not mask the intended TARGET_MISSING conflict.
+    if approved is not None:
+        for index, item in enumerate(items):
+            if approved & (1 << index):
+                continue
+            node = _target(request, item)
+            path = _path(item["path"])
+            _check_platform(node, item, path)
+            if not _inspect(request, item, str(path), enforce_protected_paths=enforce_protected_paths):
+                raise DestinationConflict(
+                    "TARGET_MISSING", item,
+                    "The directory is missing. Review a new checklist before creating it.",
+                )
+    depths, ancestors = hierarchy(
+        request, items, allow_create=allow_create,
+        enforce_protected_paths=enforce_protected_paths,
+    )
+    mask = 0
+    for index, depth in enumerate(depths):
+        if not depth:
+            continue
+        if approved is not None and not approved & (1 << index):
+            raise DestinationConflict(
+                "TARGET_MISSING", items[index],
+                "The destination changed and now requires directory creation approval.",
+            )
+        mask |= 1 << index
+    steps = list(creation_steps(items, depths).values())
+    actions = [
+        {**item, "action": "reuse"}
+        for item, depth in zip(items, depths, strict=True) if not depth
+    ]
+    actions.extend({**step, "action": "create"} for step in steps)
+    return {"depths": depths, "ancestors": ancestors, "mask": mask, "actions": actions}
+
+
 def checks(request, items, *, allow_create, approved=None):
     """Fully check every destination before issuing any mkdir. Return missing bits."""
-    mask = 0
-    for index, item in enumerate(items):
-        node = _target(request, item)
-        path = _path(item["path"])
-        _check_platform(node, item, path)
-        if _inspect(request, item, str(path)):
-            continue
-        if not allow_create or (approved is not None and not approved & (1 << index)):
-            raise DestinationConflict("TARGET_MISSING", item, "The directory is missing. Review a new checklist before creating it.")
-        _assert_create(request, node.pk)
-        if not node_supports_capability(node, RESTORE_TARGET_DIRECTORY_CREATE_CAPABILITY):
-            raise DestinationConflict("TARGET_AGENT_UPGRADE_REQUIRED", item, "The target Agent is too old to create this directory.")
-        _check_name(item, path)
-        if not _inspect(request, item, str(path.parent)):
-            raise DestinationConflict("TARGET_PARENT_MISSING", item, "Select an existing parent directory; nested creation is not supported.")
-        mask |= 1 << index
-    return mask
+    return review(request, items, allow_create=allow_create, approved=approved)["mask"]
 
 
 def create(request, item, outcome, *, enforce_protected_paths=False):

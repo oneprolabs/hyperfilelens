@@ -225,7 +225,9 @@ class RepositoryOnboardingCliTests(unittest.TestCase):
 
     def test_skill_menu_and_safety_contracts(self):
         skill = (Path(__file__).resolve().parents[1] / "package/skills/hfl-backup-ops/SKILL.md").read_text()
-        self.assertIn("3.2 Add a backup target repository; 3.3 Find backup repositories; 3.4 Manage backup policies; 3.5 Manage file filters", skill)
+        self.assertIn("3.2 Manage backup repositories; 3.3 Manage proxy hosts; 3.4 Manage backup policies; 3.5 Manage file filters", skill)
+        self.assertIn("A0 goes directly to the Add backup target repository workflow", skill)
+        self.assertIn("manage_backup_repositories.actions.add.availability", skill)
         self.assertNotIn("Repository enrollment remains unavailable", skill)
         for contract in ("wizard repository-options", "wizard create repository", "--confirmed create_repository",
                          "--repository-credentials-file", "repository-credentials-template",

@@ -14,6 +14,7 @@ from apps.agent_integration.api.operations import allowed as operations_allowed
 from apps.agent_integration.api.reports import ReportWindowSerializer
 from apps.agent_integration.api.views import IntegrationReadView
 from apps.agent_integration.services import wizard, wizard_backup, wizard_configuration, wizard_rules, wizard_extended, wizard_host, wizard_restore, wizard_paths, wizard_backup_paths, wizard_source_nas, wizard_repository
+from apps.agent_integration.services import wizard_deletion, wizard_navigation
 from apps.agent_integration.models import IntegrationOAuthGrant
 from apps.agent_integration.services.access import MigrationRequired, drafts_ready
 from apps.agent_integration.services.windows_console_installation import COMMAND_FORMAT as WINDOWS_COMMAND_FORMAT
@@ -73,6 +74,10 @@ class RestoreMapping(StrictSerializer):
 
 
 class Selection(StrictSerializer):
+    deletion_operation = serializers.ChoiceField(choices=tuple(wizard_deletion.SPECS), required=False)
+    target_ids = serializers.ListField(child=serializers.CharField(max_length=36), allow_empty=False,
+                                      max_length=wizard_deletion.MAX_TARGETS, required=False)
+    force = serializers.BooleanField(required=False)
     repository_name = serializers.CharField(required=False, max_length=200)
     repo_type = serializers.ChoiceField(required=False, choices=("s3", "nas", "proxy_fs"))
     s3_platform = serializers.CharField(required=False, max_length=64)
@@ -210,6 +215,7 @@ class Selection(StrictSerializer):
 
 
 SELECTION_FIELDS = {
+    wizard_deletion.KIND: {"deletion_operation", "target_ids", "force"},
     "repository": wizard_repository.COMMON | set().union(*wizard_repository.TYPE_FIELDS.values()),
     "backup": {"source_id", "repository_id", "policy_id", "filter_id", "source_paths", "source_path", "run_now", "beginner", "configuration_name", "configuration_language"},
     "backup_paths": {"source_id", "add_paths", "remove_paths"},
@@ -217,7 +223,7 @@ SELECTION_FIELDS = {
     "restore": {"source_id", "snapshot_id", "source_path", "target_path", "target_source_id", "scope",
                 "mappings", "create_missing_target_directories"},
     "restore_plan": {"source_id", "source_path", "target_path", "target_source_id", "scope", "snapshot_policy", "plan_enabled", "create_missing_target_directories", "mappings"},
-    "restore_plan_run": {"source_id", "plan_id", "snapshot_id"},
+    "restore_plan_run": {"source_id", "plan_id", "snapshot_id", "create_missing_target_directories"},
     "host": {"host_name", "platform", "deployment_method", "remote_host", "remote_user", "remote_port"},
     "proxy_host": {"host_name", "platform", "return_draft_id"},
     "source_nas": {"source_name", "nas_protocol", "nas_server", "nas_path", "proxy_choice", "proxy_id", "proxy_draft_id"},
@@ -227,6 +233,8 @@ SELECTION_FIELDS = {
 
 
 def check_kind(kind, selection):
+    if kind == wizard_deletion.KIND:
+        wizard_deletion.validate_choice(selection)
     if kind == "restore_plan" and "snapshot_id" in selection:
         raise ValidationError({"snapshot_id": "Choose a snapshot when running the saved plan."})
     if set(selection) - SELECTION_FIELDS[kind]:
@@ -318,7 +326,10 @@ class WizardDraftDetailView(WizardView):
         if data["state"] == "draft":
             wizard.validate_selection(request, draft.kind, draft.selection)
         if draft.execution_receipt:
-            if draft.kind in wizard_extended.KINDS:
+            if draft.kind == wizard_deletion.KIND:
+                data["execution"] = wizard_deletion.receipt(request, draft)
+                data["state"] = data["execution"]["state"]
+            elif draft.kind in wizard_extended.KINDS:
                 data["execution"] = wizard_extended.receipt(request, draft)
             elif draft.kind in wizard_rules.RULE_KINDS:
                 allowed = (wizard_rules.can_edit(request, draft.kind) if draft.selection.get("rule_id")
@@ -355,7 +366,20 @@ class WizardHelpView(WizardView):
         operations = operations_allowed(request)
         detail = operations_allowed(request, action="operations.tasks.view")
         audit = operations_allowed(request, action="operations.audit_logs.view")
-        return Response({"authorization": "user_permissions", "operations_ready": drafts_ready(request), "topics": [
+        ready = drafts_ready(request)
+        deletions = wizard_deletion.capabilities(request) if ready else {}
+        host_add = wizard_host.can(request)
+        nas_add = wizard_source_nas.can(request)
+        proxy_add = wizard_host.can(request, "proxy_host")
+        deregister, resources = wizard_navigation.resource_flows(
+            request, source_add=host_add or nas_add, proxy_add=proxy_add,
+            repository_types={kind: wizard_navigation.availability(wizard_repository.type_allowed(request, kind))
+                              for kind in wizard_repository.TYPE_FIELDS},
+            policy_create=policy, policy_edit=wizard_rules.can_edit(request, "backup_policy"),
+            filter_create=file_filter, filter_edit=wizard_rules.can_edit(request, "file_filter_rule"),
+            deletions=deletions,
+        )
+        return Response({"authorization": "user_permissions", "operations_ready": ready, "navigation_version": 2, "topics": [
             {"id": "1", "topic": "backup", "flows": [
                 {"id": "1.1", "flow": "backup_existing", "title": "Run a backup of an already configured backup source",
                  "availability": "confirmable" if run else "draft_only", "scope": "all_configured_paths",
@@ -363,9 +387,9 @@ class WizardHelpView(WizardView):
                  "directory_inventory": "permission_scoped_read",
                  "directory_changes": "confirmable" if wizard_backup_paths.can(request) else "permission_denied",
                  "configuration_changes_flow": "1.4", "configuration_changes_optional": True},
-                {"id": "1.2", "flow": "add_backup_source", "availability": "confirmable" if wizard_host.can(request) or wizard_source_nas.can(request) else "permission_denied",
-                 "source_types": {"source_host": "confirmable" if wizard_host.can(request) else "permission_denied",
-                                  "source_nas": "confirmable" if wizard_source_nas.can(request) else "permission_denied"},
+                {"id": "1.2", "flow": "add_backup_source", "availability": "confirmable" if (host_add or nas_add) else "permission_denied",
+                 "source_types": {"source_host": "confirmable" if host_add else "permission_denied",
+                                  "source_nas": "confirmable" if nas_add else "permission_denied"},
                  "proxy_choices": ["existing", "new"], "new_proxy_flow": "1.3",
                  "installation": "command_or_authorized_execution", "deployment_methods": ["manual", "local", "ssh"],
                  "remote_authentication": "existing_keys_only", "backup_configuration": "separate_confirmation",
@@ -374,11 +398,11 @@ class WizardHelpView(WizardView):
                                         "method_selection_required": False},
                  "manual_command_delivery": "same_turn_after_checklist_confirmation",
                  "linux_remote_onboarding": ("manual_and_private_ssh" if not isinstance(request.auth, IntegrationOAuthGrant)
-                                             else "checklist_required") if wizard_host.can(request) else "permission_denied",
+                                             else "checklist_required") if host_add else "permission_denied",
                  "windows_remote_manual_command_format": WINDOWS_COMMAND_FORMAT,
                  "windows_remote_manual_command": ("checklist_required" if isinstance(request.auth, IntegrationOAuthGrant)
-                                                   else "same_turn_on_explicit_selection") if wizard_host.can(request) else "permission_denied"},
-                {"id": "1.3", "flow": "add_proxy_host", "availability": "confirmable" if wizard_host.can(request, "proxy_host") else "permission_denied",
+                                                   else "same_turn_on_explicit_selection") if host_add else "permission_denied"},
+                {"id": "1.3", "flow": "add_proxy_host", "availability": "confirmable" if proxy_add else "permission_denied",
                  "kind": "proxy_host", "installation": "private_installer_handoff", "nas_creation": "separate_confirmation"},
                 {"id": "1.4", "flow": "configure_backup", "title": "Create or edit a backup configuration",
                  "availability": "confirmable" if configure or wizard_backup_paths.can(request) else "draft_only",
@@ -386,6 +410,7 @@ class WizardHelpView(WizardView):
                  "edit": "confirmable" if wizard_backup_paths.can(request) else "permission_denied",
                  "configuration_read": "configuration-source", "edit_kind": "backup_settings",
                  "create_repository_types": list(wizard_configuration.SUPPORTED_REPOSITORY_TYPES),
+                 "source_scoped_repository_candidates": True,
                  "beginner_configuration": {"policy_presets": wizard_rules.beginner_presets(request) if configure else [],
                                             "without_policy": "B4", "compression": "balanced", "file_filter": None,
                                             "save": "review_binding",
@@ -395,6 +420,7 @@ class WizardHelpView(WizardView):
                  "editable_fields": ["directories", "policy_association", "filter_association"],
                  "shared_rule_edits": {"policy": "3.4", "filter": "3.5"},
                  "backup_after_edit": "fresh_checklist_and_confirmation", "source_types": ["source_host"]},
+                deregister,
             ]},
             {"id": "2", "topic": "restore", "flows": [
                 {"id": "2.1", "flow": "find_snapshot", "availability": "permission_scoped_read"},
@@ -412,17 +438,7 @@ class WizardHelpView(WizardView):
                  "multiple_destination_groups": "same_target_agent", "snapshot_selection": "explicit",
                  "snapshot_candidates": "restore-plan-snapshots"},
             ]},
-            {"id": "3", "topic": "resources_and_policies", "flows": [
-                {"id": "3.1", "flow": "find_agent", "availability": "permission_scoped_read"},
-                {"id": "3.2", "flow": "add_repository", "availability": "confirmable" if wizard_repository.can(request) else "permission_denied",
-                 "repository_types": {kind: "confirmable" if wizard_repository.type_allowed(request, kind) else "permission_denied" for kind in wizard_repository.TYPE_FIELDS},
-                 "options": "repository-options", "credentials_input": "private_credentials_file", "starts_backup": False},
-                {"id": "3.3", "flow": "find_repository", "availability": "permission_scoped_read"},
-                {"id": "3.4", "flow": "manage_backup_policy", "availability": "permission_scoped_read",
-                 "create": "confirmable" if policy else "unavailable", "edit": "confirmable" if wizard_rules.can_edit(request, "backup_policy") else "permission_denied"},
-                {"id": "3.5", "flow": "manage_file_filter", "availability": "permission_scoped_read",
-                 "create": "confirmable" if file_filter else "unavailable", "edit": "confirmable" if wizard_rules.can_edit(request, "file_filter_rule") else "permission_denied"},
-            ]},
+            {"id": "3", "topic": "resources_and_policies", "flows": resources},
             {"id": "4", "topic": "operations", "flows": [
                 {"id": "4.1", "flow": "backup_task_status", "availability": "permission_scoped_read",
                  "restore_task_status": "permission_scoped_read" if detail else "unavailable"},
@@ -437,7 +453,10 @@ class WizardHelpView(WizardView):
                  if operations else "unavailable"},
                 {"id": "5.4", "flow": "wizard_write_audit", "availability": "permission_scoped_read" if audit else "unavailable"},
             ]},
-        ], "credential_templates": "unavailable", "destructive_operations": "forbidden"})
+        ], "credential_templates": "unavailable",
+            "destructive_operations": "review_and_confirm" if deletions else "unavailable",
+            "deletion_operations": deletions,
+        })
 
 
 class WizardChecklistView(WizardView):
@@ -447,6 +466,8 @@ class WizardChecklistView(WizardView):
 
     def get(self, request, draft_id):
         draft = wizard.get(request, draft_id)
+        if draft.kind == wizard_deletion.KIND:
+            return Response(wizard_deletion.preview(request, draft))
         if draft.kind in wizard_extended.KINDS:
             return Response(wizard_extended.preview(request, draft))
         if draft.kind in wizard_rules.RULE_KINDS:
@@ -478,7 +499,7 @@ class RepositoryCredentials(StrictSerializer):
 class ConfirmBackup(StrictSerializer):
     version = serializers.IntegerField(min_value=1, max_value=2**31 - 1)
     confirmation_token = serializers.CharField(max_length=1024)
-    confirmed = serializers.ChoiceField(choices=("run_existing_backup", "save_backup_configuration", "create_and_run_backup", *wizard_rules.OPERATIONS, *wizard_extended.OPERATIONS))
+    confirmed = serializers.ChoiceField(choices=("run_existing_backup", "save_backup_configuration", "create_and_run_backup", wizard_deletion.OPERATION, *wizard_rules.OPERATIONS, *wizard_extended.OPERATIONS))
     nas_credentials = NasCredentials(required=False, write_only=True)
     repository_credentials = RepositoryCredentials(required=False, write_only=True)
 
@@ -490,7 +511,7 @@ class ConfirmBackup(StrictSerializer):
         return attrs
 
 
-@method_decorator(sensitive_post_parameters("nas_credentials", "repository_credentials"), name="dispatch")
+@method_decorator(sensitive_post_parameters("nas_credentials", "repository_credentials", "confirmation_token"), name="dispatch")
 class WizardSubmitView(WizardView):
     draft_schema_required = True
     http_method_names = ["post", "options"]
@@ -502,6 +523,14 @@ class WizardSubmitView(WizardView):
         form = ConfirmBackup(data=request.data)
         form.is_valid(raise_exception=True)
         data = form.validated_data
+        if data["confirmed"] == wizard_deletion.OPERATION:
+            self.audit_action = "wizard_deletion_submitted"
+            result = wizard_deletion.submit(request, draft_id, **data)
+            request.integration_audit_metadata = {
+                "draft_id": str(draft_id), "operation": result["operation"], "mode": result["mode"],
+                "state": result["state"], "results": result["results"],
+            }
+            return Response(result)
         if data["confirmed"] in ("update_backup_directories", "update_backup_configuration"):
             self.audit_action = "wizard_operation_submitted"
             result = wizard_backup_paths.submit(request, draft_id, **data)
@@ -682,3 +711,20 @@ class WizardRepositoryOptionsView(WizardView):
 
     def get(self, request):
         return Response(wizard_repository.options(request))
+
+
+class DeletionCandidates(StrictSerializer):
+    operation = serializers.ChoiceField(choices=tuple(wizard_deletion.SPECS))
+    name = serializers.CharField(required=False, max_length=200)
+    offset = serializers.IntegerField(required=False, min_value=0, max_value=1000000)
+
+
+class WizardDeletionCandidatesView(WizardView):
+    draft_schema_required = True
+    audit_action = "wizard_deletion_candidates_read"
+    audit_endpoint = "/api/v1/agent-integration/wizard/deletion-candidates/"
+
+    def get(self, request):
+        form = DeletionCandidates(data=request.query_params)
+        form.is_valid(raise_exception=True)
+        return Response(wizard_deletion.candidates(request, **form.validated_data))

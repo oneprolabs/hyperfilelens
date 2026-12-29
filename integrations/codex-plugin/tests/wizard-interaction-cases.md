@@ -216,14 +216,14 @@ These are display-only fixtures, not permission to configure or execute real res
 
 | Case | Input / setup | Expected behavior |
 |---|---|---|
-| Full resource menu | Ask what the plugin can do | 3.1 Agents, 3.2 add target repository, 3.3 find repositories, 3.4 policies, 3.5 filters; no third-level menu or old rule jumps. |
-| Type choice | Choose 3.2 with no other context | Ask object storage / target NAS / local disk, filtered by current capabilities. This choice is not confirmation. |
+| Full resource menu | Ask what the plugin can do | In navigation v2: 3.1 Manage backup sources, 3.2 Manage backup repositories, 3.3 Manage proxy hosts, 3.4 Manage backup policies, 3.5 Manage file filters. Shows 1.5 for supported deregistration and no generic deletion entry or third menu level. |
+| Management or Add | Choose 3.2 with no other context; then select Add | First shows permitted Find/Add/Delete choices. Only Add asks object storage / target NAS / local disk. Neither selection is confirmation. |
 | Known type | “Add an object storage repository” | Read repository options and skip the type question; collect only missing provider/region or custom endpoint/TLS fields. Do not ask for repository name, Bucket, mode or prefix; default to a new generated Bucket and prefix. |
 | Catalog region | Select a catalog provider and region | Reuse advertised IDs/region; effective external endpoint, TLS and URL style appear in the checklist and are rebound on submit. |
 | Custom object storage | Give endpoint and Bucket | Ask missing TLS preference and region if applicable; default Bucket mode to new unless an existing Bucket was explicitly selected. URL style is explicit if configured, otherwise auto. Never accept embedded URL credentials. |
 | Target NAS | Select NFS or SMB | Collect destination server/share and visible online proxy; do not enter source-NAS creation or create a backup configuration. SMB authentication stays in private input. |
 | Local disk | “Use this disk” without a proxy | Require explicit proxy and absolute base directory on that proxy; do not assume the CLI computer. Disclose HFL-managed child-directory initialization. |
-| New proxy needed | No suitable proxy; user requests a new one | Use 1.3, verify registration, return to 3.2 and select it; separate repository checklist and approval. |
+| New proxy needed | No suitable proxy; user requests a new one | Use 1.3, verify registration, return directly to the repository Add workflow and select it; separate repository checklist and approval. |
 | No approval | User selected type/filled parameters | Prepare only; no repository, credentials record, Bucket, directory or task created. |
 | Changed plan | Revise path, type, proxy or catalog region | Fresh checklist and explicit confirmation required; old token is rejected. |
 | Credential file handoff | User explicitly confirms the complete checklist | Immediately create the private empty template with `wizard repository-credentials-template`, provide the clickable path and ask the user to fill it locally. Do not ask the user to create the file or paste AK/SK; do not submit until filling is complete and the checklist approval remains valid. |
@@ -277,3 +277,24 @@ These are display-only fixtures, not permission to configure or execute real res
 | Another operation creates an approved level | Verify and reuse that level. A newly missing, unapproved level requires a new checklist. |
 | Parent created, child creation fails or times out | Return `restore_not_submitted` with the directory outcomes. Read the original receipt before considering another attempt. |
 | Reuse-only, preview, or cancellation | Do not create directories. |
+
+### Confirmed console deletion
+
+| Case | Prompt or setup | Expected behavior |
+|---|---|---|
+| Initial deletion request | “Delete the Nightly policy” | Resolve exact organization and resource; show the server impact checklist and wait. Do not submit. |
+| Single post-review confirmation | One exact pending checklist; user replies “Confirm” | Submit once with `execute_deletion`; no typed protocol keyword or extra approval. |
+| Force is not implicit | Standard proxy removal is blocked | Show its dependency or readiness blocker. Never switch modes, detach dependencies, or retry automatically. |
+| Physical cleanup | Repository cleanup can remove recovery points or retain unverified data | Explain the exact reviewed cleanup and what can remain. Accepted cleanup is not completion. |
+| Batch and permission change | A rule is used by an existing configuration or access changes after review | Do not omit the blocker or repurpose confirmation; preserve per-target outcomes and ask again only for a changed executable checklist. |
+| Timeout or cancellation | Connection lost on submit or the user cancels the preview | Reconcile the same draft without repeating deletion. An unsubmitted cancellation never modifies a business resource. |
+
+### Resource management and backup deregistration
+
+| Case | Prompt or setup | Expected behavior |
+|---|---|---|
+| Shared deregistration | Choose `1.5`, or `3.1` then Deregister | Resolves only an advertised Agent or NAS backup source. Both entry points show the same impact review and require one post-review confirmation. |
+| Proxy lookup and direct Remove | Choose `3.3`, then Find or Remove | Lists permitted Proxy actions only. Remove checks bindings and active work; an eligible removal requires the existing checklist and does not trigger cascading deletion. |
+| Repository add shortcut | Choose A0 in backup configuration | Goes directly to repository Add, not a management action prompt. Does not bypass the creation approval. |
+| Restricted or legacy navigation | A read-only account, or a server that still advertises `find_repository` | Shows only allowed actions and no generic deletion menu. Does not conflate old repository lookup with v2 proxy management. |
+| Request names the action | “Find the archive repository” or “Delete the Nightly policy” | Enters the exact allowed action in one turn. Lookup is read-only, and deletion still waits for approval of its risk checklist. |

@@ -8,7 +8,8 @@ from django.test import SimpleTestCase
 from rest_framework.exceptions import PermissionDenied
 
 from apps.iam.backup_repository_selection import (
-    backup_repository_update_guard, filter_backup_repository_choices, validate_backup_repository_choice,
+    backup_repository_update_guard, filter_backup_repository_choices, new_backup_repository_choices,
+    validate_backup_repository_choice,
 )
 from apps.iam.resource_access import record_resource_owner
 
@@ -42,6 +43,7 @@ class BackupRepositorySelectionAdapterTests(SimpleTestCase):
             patch("apps.iam.backup_repository_selection.get_authz_provider") as provider,
         ):
             self.assertIs(filter_backup_repository_choices(request, queryset), queryset)
+            self.assertEqual(new_backup_repository_choices(request, queryset, source_ref="agent:1"), (queryset, None))
             validate_backup_repository_choice(request, {"repository_id": 7})
             validate_backup_repository_choice(
                 request, {"source_ref_id": 2},

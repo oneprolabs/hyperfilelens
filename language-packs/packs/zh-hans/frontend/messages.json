@@ -106,51 +106,41 @@
     "generate": "生成安装提示词",
     "promptEmpty": "选择接口密钥后生成提示词。",
     "usageGuide": {
-      "title": "快速开始问题",
-      "topics": {
-        "setup": {
-          "title": "安装与接入"
+      "title": "快速开始",
+      "install": {
+        "title": "安装插件",
+        "howTo": "如何安装",
+        "steps": {
+          "generate": "在上方选择有效的接口密钥，生成安装提示词。",
+          "send": "复制安装提示词，粘贴到受信任的智能体对话中并发送。",
+          "verify": "等智能体确认插件已安装并连接 HyperFileLens，再切换到「使用插件」。"
         },
-        "access": {
-          "title": "组织与权限"
+        "capabilitiesTitle": "插件可以做什么",
+        "capabilities": {
+          "checkBackups": "查看备份任务和运行结果，排查失败原因。",
+          "configureBackups": "按引导创建备份配置、运行备份。",
+          "restoreFiles": "查找备份快照，恢复文件且不覆盖已有文件。"
         },
-        "backups": {
-          "title": "备份与任务"
-        },
-        "troubleshoot": {
-          "title": "状态排查"
-        },
-        "onboarding": {
-          "title": "新主机与备份配置"
-        },
-        "restore": {
-          "title": "恢复与恢复计划"
-        },
-        "rules": {
-          "title": "策略与过滤规则"
-        }
+        "availability": "实际可用功能取决于连接的 HFL 实例和当前账号权限。"
+      },
+      "use": {
+        "title": "使用插件",
+        "description": "在已连接的智能体对话中，直接描述你想做的事，不需要记命令。"
+      },
+      "promptTitles": {
+        "help": "获取帮助文档",
+        "recentBackups": "查看备份任务",
+        "firstBackup": "创建首个备份",
+        "advanced": "查看高级帮助"
       },
       "prompts": {
-        "install": "如何安装 HyperFileLens 插件并连接 HFL？",
-        "connect": "请帮我检查 HyperFileLens 插件是否已成功连接 HFL。",
-        "verify": "我当前连接的是哪个 HFL 实例和组织？",
-        "scope": "HyperFileLens 能帮我做什么？请从新手引导开始，并显示高级功能入口。",
-        "recent": "请汇总当前组织最近的备份任务状态。",
-        "successful": "当前组织最近有哪些备份任务已成功？",
-        "failed": "最近有哪些备份任务失败？请列出状态和 HFL 中的任务详情链接。",
-        "cannotConnect": "无法连接 HFL 时，可以在不分享接口密钥的情况下检查哪些问题？",
-        "newHost": "请帮我接入一台新的源端主机。先展示安装清单，未经我确认不要安装或启动备份。",
-        "configure": "请使用已注册资源创建备份配置，提交前展示备份源、仓库、调度和首次执行清单。",
-        "restoreOnce": "请帮我将选定恢复点恢复到独立目录，不覆盖文件。提交前先展示完整执行清单。",
-        "restorePlan": "请帮我创建或执行可复用的恢复计划，仅跳过冲突而不覆盖文件；执行前确认具体恢复点和目标目录。",
-        "editPolicy": "请帮我编辑现有备份策略。提交前展示修改前后值及所有受影响的备份配置。",
-        "editFilter": "请帮我编辑文件过滤规则。提交前展示修改内容、受影响配置和过滤效果预览的限制。",
-        "runConfigured": "请对现有已配置的备份源执行立即备份。先读取全部已配置路径并展示执行清单，不修改目录、策略或过滤规则。",
-        "configuredPaths": "请查看该备份源当前已配置的路径，不修改目录，也不启动备份。",
-        "editPaths": "请帮我分析该主机的备份目录。一次获取多组有界目录元数据，建议有价值的候选项，让我选择或输入绝对路径。先展示增加、移除清单再请求确认，不要启动备份。"
+        "help": "请给我一份 HyperFileLens 插件的简明使用说明。",
+        "recentBackups": "帮我查看最近的备份任务，告诉我哪些成功了、哪些失败了。",
+        "firstBackup": "引导我创建首个备份，先展示配置清单，未经我确认不要保存或运行。",
+        "advanced": "高级帮助"
       },
       "copy": "复制",
-      "copied": "已复制示例问题。"
+      "copied": "已复制提示词。"
     },
     "clientsHeading": "支持的平台",
     "universalPrompt": "HyperFileLens 插件安装与连接\n\n请在智能体实际运行的本机安装或升级插件，不要使用 SSH 或云端环境。需要 Python 3.6+，无需 pip。\n\n1. 从以下地址下载安装器到临时文件并检查。仅接受 HTTP 200，不跟随重定向。\n{installer}\n{certificateNote}\n\n2. 检查通过后执行以下命令，将 PYTHON 和 INSTALLER_PATH 替换为实际路径：\nPYTHON -I -S INSTALLER_PATH {args}\n\n{connection}\n\n3. 根据安装器回执 HFL_INSTALL_RESULT 分别报告插件版本、安装状态和连接状态。只有连接已核验，才报告已连接的组织；安装或升级成功但连接失败时，明确区分。连接核验成功后，按包内指南用用户的语言简短说明怎么用，并展示以下简短的“快速开始”首页：\n1. 新手引导：从零开始创建第一个备份\n2. 查看备份是否正常\n3. 运行已有备份\n4. 查找并恢复文件\n5. 添加电脑、服务器或 NAS\n6. 排查失败任务和健康问题\n7. 查看报告和保护风险\n8. 全部功能（高级用户）\n请用户回复编号或直接描述目标。默认不要追加示例问题；只有用户明确索要示例时才展示。示例只展示，不执行。涉及业务变更时，须先展示执行清单并明确确认。\n\n接口密钥：{keyValidity}",

@@ -10,7 +10,7 @@ from apps.agent_integration.api.views import (
 )
 
 from apps.agent_integration.api.wizard import (
-    WizardCandidatesView, WizardChecklistView, WizardDraftDetailView, WizardDraftView, WizardHelpView, WizardSubmitView, WizardHostInstallerView, WizardHostInstallCommandView, WizardBackupSourceView, WizardConfigurationSourceView, WizardPathInventoryView,
+    WizardCandidatesView, WizardDeletionCandidatesView, WizardChecklistView, WizardDraftDetailView, WizardDraftView, WizardHelpView, WizardSubmitView, WizardHostInstallerView, WizardHostInstallCommandView, WizardBackupSourceView, WizardConfigurationSourceView, WizardPathInventoryView,
 )
 
 from apps.agent_integration.api.wizard import WizardConfigurationRepositoryView, WizardRestoreSourceView, WizardRestorePlanSnapshotsView, WizardWindowsManualCommandView, WizardLinuxOnboardingView, WizardRepositoryOptionsView
@@ -46,6 +46,7 @@ urlpatterns = [
          name="integration-restore-plan-snapshots"),
     path("wizard/restore-sources/<int:source_id>/", WizardRestoreSourceView.as_view(), name="integration-restore-source"),
     path("wizard/repository-options/", WizardRepositoryOptionsView.as_view(), name="integration-repository-options"),
+    path("wizard/deletion-candidates/", WizardDeletionCandidatesView.as_view(), name="integration-deletion-candidates"),
     path("wizard/candidates/", WizardCandidatesView.as_view(), name="integration-wizard-candidates"),
     path("wizard/drafts/", WizardDraftView.as_view(), name="integration-wizard-drafts"),
     path("wizard/drafts/<uuid:draft_id>/", WizardDraftDetailView.as_view(), name="integration-wizard-draft"),

@@ -352,6 +352,7 @@ def repository_cleanup_preflight(
     allow_associations: bool = False,
     ignored_task_ids: Iterable[int] = (),
     retain_unverified_data: bool = False,
+    materialize_targets: bool = True,
 ) -> dict[str, Any]:
     blockers: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
@@ -421,7 +422,7 @@ def repository_cleanup_preflight(
         )
 
     # A removed repository is only eligible for control-plane residue cleanup.
-    # Serialize target materialization with deletion and read current state:
+    # Serialize target projection/materialization with deletion and read current state:
     # another request may still hold a pre-deletion Repository instance.
     with transaction.atomic():
         repository = Repository.objects.select_for_update().get(
@@ -431,7 +432,7 @@ def repository_cleanup_preflight(
         targets = (
             list(repository.execution_targets.all())
             if _repository_was_removed(repository)
-            else _ensure_cleanup_targets(repository)
+            else _ensure_cleanup_targets(repository, persist=materialize_targets)
         )
     initializing_claims = repository.location_claims.filter(
         state=RepositoryLocationClaim.State.INITIALIZING,
@@ -1598,7 +1599,7 @@ def _active_target_cleanup_task_ids(
     return list(queryset.values_list("task_id", flat=True))
 
 
-def _ensure_cleanup_targets(repository: Repository) -> list[RepositoryExecutionTarget]:
+def _ensure_cleanup_targets(repository: Repository, *, persist: bool = True) -> list[RepositoryExecutionTarget]:
     definitions: list[tuple[str, str, int | None, str, bool]] = []
     if repository.repo_type == Repository.Type.S3:
         definitions.append(
@@ -1637,6 +1638,11 @@ def _ensure_cleanup_targets(repository: Repository) -> list[RepositoryExecutionT
                 )
             )
     targets: list[RepositoryExecutionTarget] = []
+    existing = {} if persist else {
+        target.target_key: target for target in repository.execution_targets.filter(
+            target_key__in=[key for key, *_ in definitions],
+        )
+    }
     for key, owner_type, node_id, subdir, reactivate in definitions:
         defaults: dict[str, Any] = {
             "organization_id": repository.organization_id,
@@ -1646,6 +1652,13 @@ def _ensure_cleanup_targets(repository: Repository) -> list[RepositoryExecutionT
             "owner_identity": _owner_identity(node_id),
             "is_active": bool(reactivate),
         }
+        if not persist:
+            persisted = existing.get(key)
+            targets.append(RepositoryExecutionTarget(
+                id=persisted.id if persisted else None, target_key=key,
+                repository_subdir=subdir or (persisted.repository_subdir if persisted else ""), **defaults,
+            ))
+            continue
         target, _created = RepositoryExecutionTarget.objects.update_or_create(
             target_key=key,
             defaults=defaults,
