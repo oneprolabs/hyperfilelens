@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ArrowLeft } from 'lucide-vue-next'
 import type { Composer } from 'vue-i18n'
-import { planPrice, publicGatewayCapacityMiB, yearlySavings, type Choice, type Cycle, type PlanId, type publicPlans } from './model'
+import { planPrice, publicGatewayCapacityMiB, yearlySavings, type Choice, type Cycle, type DisplayPlan, type PlanId } from './model'
 
 const { composer } = defineProps<{
   composer: Composer
@@ -10,7 +10,7 @@ const { composer } = defineProps<{
   subscription: Choice | null
   current: { id: PlanId }
   selectedPlan?: PlanId
-  visiblePlans: readonly (typeof publicPlans)[number][]
+  visiblePlans: readonly DisplayPlan[]
   planButton: (plan: PlanId) => { label: string; disabled: boolean; accessibleName?: string }
   size: (value: number) => string
   number: (value: number) => string
@@ -20,6 +20,7 @@ const { composer } = defineProps<{
 const cycle = defineModel<Cycle>({ required: true })
 const emit = defineEmits<{ back: []; usage: []; pick: [plan: PlanId] }>()
 const { t } = composer
+const priceFor = (plan: DisplayPlan, cycle: Cycle) => plan.prices ? (plan.prices[cycle] ?? 0) / 100 : planPrice({ plan: plan.id, cycle })
 </script>
 
 <template>
@@ -46,12 +47,12 @@ const { t } = composer
     <p v-if="renewalOnly && !visiblePlans.length" class="billing-notice">{{ t('noEligibleRenewalPlans', { used: storage === null ? '—' : size(storage) }) }}</p>
     <div v-else class="billing-shop-grid" :class="{ 'paid-plans': subscription && !renewalOnly, 'bc-eligible-plans': renewalOnly }">
       <article v-for="plan in visiblePlans" :key="plan.id" class="billing-card billing-shop-plan" :class="{ 'is-free': plan.id === 'free', 'is-recommended': plan.id === (selectedPlan ?? 'plus') }">
-        <div class="billing-shop-plan-heading"><h3>{{ t(plan.id) }}</h3><span v-if="plan.id === current.id && (renewalOnly || !subscription || cycle === subscription.cycle)" class="billing-state neutral">{{ t(renewalOnly ? 'previousPlanLabel' : 'current') }}</span><span v-else-if="plan.id === selectedPlan" class="bundle-popular">{{ t('selectedPlan') }}</span><span v-else-if="!selectedPlan && plan.id === 'plus'" class="bundle-popular">{{ t('recommended') }}</span></div>
-        <p class="billing-shop-description">{{ t(`${plan.id}Copy`) }}</p>
-        <div class="billing-shop-price">{{ plan.id !== 'free' && cycle === 'yearly' ? billingMoney(planPrice({ plan: plan.id, cycle }) / 12) : money(plan.monthly) }}<span v-if="plan.id !== 'free'">&nbsp;{{ t('monthRate') }}</span></div>
+        <div class="billing-shop-plan-heading"><h3>{{ plan.name ?? t(plan.id) }}</h3><span v-if="plan.id === current.id && (renewalOnly || !subscription || cycle === subscription.cycle)" class="billing-state neutral">{{ t(renewalOnly ? 'previousPlanLabel' : 'current') }}</span><span v-else-if="plan.id === selectedPlan" class="bundle-popular">{{ t('selectedPlan') }}</span><span v-else-if="!selectedPlan && plan.id === 'plus'" class="bundle-popular">{{ t('recommended') }}</span></div>
+        <p class="billing-shop-description">{{ plan.description ?? t(`${plan.id}Copy`) }}</p>
+        <div class="billing-shop-price">{{ plan.id !== 'free' && cycle === 'yearly' ? billingMoney(priceFor(plan, cycle) / 12) : money(priceFor(plan, cycle)) }}<span v-if="plan.id !== 'free'">&nbsp;{{ t('monthRate') }}</span></div>
         <div class="billing-shop-interval">
-          <p>{{ plan.id !== 'free' && cycle === 'yearly' ? t('annually', { price: billingMoney(planPrice({ plan: plan.id, cycle })) }) : t(plan.id === 'free' ? 'noMethod' : 'monthlyBill') }}</p>
-          <p v-if="cycle === 'yearly' && yearlySavings(plan.id) > 0" class="plan-yearly-savings">{{ t('yearlySavingsAmount', { price: money(yearlySavings(plan.id)) }) }}</p>
+          <p>{{ plan.id !== 'free' && cycle === 'yearly' ? t('annually', { price: billingMoney(priceFor(plan, cycle)) }) : t(plan.id === 'free' ? 'noMethod' : 'monthlyBill') }}</p>
+          <p v-if="!plan.prices && cycle === 'yearly' && yearlySavings(plan.id) > 0" class="plan-yearly-savings">{{ t('yearlySavingsAmount', { price: money(yearlySavings(plan.id)) }) }}</p>
         </div>
         <ul class="billing-shop-core">
           <li><strong>{{ size(plan.storage) }}</strong> {{ t('planStorageCapacity') }}
@@ -64,7 +65,7 @@ const { t } = composer
           <li>
             <strong>{{ number(plan.tokens) }}</strong> {{ t('checkoutTokenQuota') }}
           </li>
-          <li><strong>{{ publicGatewayCapacityMiB }} MiB</strong> {{ t('publicGatewayCapacity') }}</li>
+          <li><strong>{{ number(plan.gatewayMiB ?? publicGatewayCapacityMiB) }} MiB</strong> {{ t('publicGatewayCapacity') }}</li>
         </ul>
         <button v-if="plan.id !== 'free' || !subscription" type="button" class="btn" :class="{ primary: plan.id === (selectedPlan ?? 'plus') && !planButton(plan.id).disabled, 'billing-free-current': plan.id === 'free' }" :disabled="planButton(plan.id).disabled" :aria-label="planButton(plan.id).accessibleName" :aria-describedby="storage !== null && storage > 0 ? `storage-${plan.id}` : undefined" @click="emit('pick', plan.id)">{{ planButton(plan.id).label }}</button>
         <p v-if="plan.id === 'free'" class="billing-shop-credit"><button type="button" class="btn link" @click="emit('usage')">{{ t('viewUsage') }}</button></p>
