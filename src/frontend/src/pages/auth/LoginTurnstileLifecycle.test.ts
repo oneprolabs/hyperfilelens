@@ -543,6 +543,52 @@ describe('Login Turnstile lifecycle', () => {
     wrapper.unmount()
   })
 
+  it('keeps a confirmed sign-in separate from a failed deploy-profile lookup', async () => {
+    const profile = {
+      site_role: 'tenant' as const,
+      email_signup_enabled: false,
+      email_code_login_available: false,
+      password_reset_available: false,
+      platform_ops_access_allowed: false,
+      tenant_public_url: 'https://tenant.example.test',
+      landing_path: '/',
+      admin_console_landing_path: '/platform-ops/overview',
+    }
+    mocks.fetchDeployProfile
+      .mockReset()
+      .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue(profile)
+    mocks.confirmCurrentSession
+      .mockResolvedValueOnce({ state: 'unauthenticated' })
+      .mockResolvedValue({
+        state: 'authenticated',
+        user: successfulLoginResponse.data.user,
+      })
+    mocks.routerPush.mockResolvedValue(undefined)
+
+    const wrapper = await mountLogin(1440)
+    await fillCredentials(wrapper)
+    wrapper.getComponent(AuthTurnstileFieldStub).vm.$emit('success', 'verified-token')
+    await wrapper.vm.$nextTick()
+    await wrapper.get('button.submit-btn').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('.login-recovery__title').text()).toBe("You're signed in")
+    expect(wrapper.get('.login-recovery__message').text()).toContain(
+      'The application could not finish loading.',
+    )
+    expect(emailLoginCalls()).toHaveLength(1)
+
+    await wrapper.get('.login-recovery button').trigger('click')
+    await flushPromises()
+
+    expect(mocks.confirmCurrentSession).toHaveBeenCalledTimes(2)
+    expect(mocks.routerPush).toHaveBeenCalledWith('/')
+    expect(emailLoginCalls()).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   it('keeps an unknown session locked until it can be confirmed', async () => {
     mocks.confirmCurrentSession
       .mockResolvedValueOnce({ state: 'unauthenticated' })

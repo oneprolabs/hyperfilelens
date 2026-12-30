@@ -410,7 +410,10 @@ async function navigateAfterLogin() {
   try {
     const target = await ensureRecoveryTarget()
     if (!target) {
-      loginState.value = 'session-unknown'
+      // Authentication has already been confirmed by the caller. A missing
+      // deploy profile only prevents us from resolving the post-login
+      // destination; it must not be presented as an unknown sign-in result.
+      loginState.value = 'recovering-navigation'
       return
     }
     if (target.kind === 'external') {
