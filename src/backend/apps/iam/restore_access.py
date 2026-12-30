@@ -6,7 +6,12 @@ from django.db.models import Q, QuerySet
 
 
 def filter_restore_record_scope(
-    queryset: QuerySet, context: Any, *, action: str, task_history: bool = False,
+    queryset: QuerySet,
+    context: Any,
+    *,
+    action: str,
+    task_history: bool = False,
+    include_actor_fence: bool = True,
 ) -> QuerySet:
     """Authorize the plan first, then configuration, then legacy source.
 
@@ -19,13 +24,18 @@ def filter_restore_record_scope(
         return queryset.none()
     from apps.lens_bridge.models import LensSessionLink, LensWorkspaceBinding
     from apps.restore.models import RestoreRecord
+    from apps.iam.query_authorization import nested_authorization_kwargs
 
     def ids(kind: str) -> QuerySet:
         model = context.resource_model(kind)
         manager = getattr(model, "all_objects", model.objects) if task_history else model.objects
         scope = context.filter_task_resource_queryset if task_history else context.filter_queryset
+        scope_kwargs = nested_authorization_kwargs(context) if not include_actor_fence else {}
         return scope(
-            manager.all(), kind, action=action,
+            manager.all(),
+            kind,
+            action=action,
+            **scope_kwargs,
         ).order_by().values("pk")
 
     visible = Q(plan_id__in=ids("restore_plan")) | (
@@ -44,9 +54,14 @@ def filter_restore_record_scope(
     personal = ~Q(purpose=RestoreRecord.Purpose.LENS_WORKSPACE) | Q(
         workspace_binding_id__in=workspaces,
     )
-    return context.fence_queryset(queryset.filter(
+    scoped = queryset.filter(
         organization_id=context.org.pk,
-    ).filter(visible & personal))
+    ).filter(visible & personal)
+    # Nested task/activity queries already fenced their outer record. Avoid
+    # re-expanding the same actor membership/role predicates in this derived
+    # RestoreRecord scope, while preserving the historical default for direct
+    # callers.
+    return context.fence_queryset(scoped) if include_actor_fence else scoped
 
 
 def restore_record_detail_projection(request: Any, records: Any) -> set[int] | None:

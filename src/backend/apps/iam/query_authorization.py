@@ -10,6 +10,19 @@ from apps.iam.permissions_org import resolve_org_key
 from common.extension_spi import get_authz_provider
 
 
+def nested_authorization_kwargs(context: Any) -> dict[str, bool]:
+    """Use nested actor-fence optimization only when the EE context supports it.
+
+    OSS remains runnable with no extension, and an OSS checkout paired with an
+    older EE extension keeps the previous (slower but safe) nested behavior.
+    """
+    return (
+        {"include_actor_fence": False}
+        if getattr(context, "supports_nested_actor_fence", False)
+        else {}
+    )
+
+
 def request_authorization(request: Any, *, fresh: bool = False) -> Any:
     provider = get_authz_provider()
     factory = getattr(provider, "authorization_context", None)
