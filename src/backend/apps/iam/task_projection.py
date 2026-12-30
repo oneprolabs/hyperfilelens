@@ -9,7 +9,10 @@ from django.db.models import (
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast
 
-from apps.iam.query_authorization import request_authorization
+from apps.iam.query_authorization import (
+    nested_authorization_kwargs,
+    request_authorization,
+)
 
 
 PAYLOAD_REFERENCES = (
@@ -126,7 +129,7 @@ def filter_task_detail_queryset(
             manager.all(),
             kind,
             action=action,
-            include_actor_fence=False,
+            **nested_authorization_kwargs(context),
         ).order_by().values("pk")
     mapping = (
         ("node", Q(resource_type__in=("node", "host")) | Q(
