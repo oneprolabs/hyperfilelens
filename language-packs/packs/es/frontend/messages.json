@@ -944,6 +944,8 @@
         "done": "Copia de seguridad completada",
         "failed": "Copia de seguridad fallida",
         "preparingLogic": "Preparando instantánea lógica...",
+        "queuedPending": "Copia de seguridad en cola",
+        "queuedPendingDetail": "El servicio de copias de seguridad se está reiniciando temporalmente o está ocupado. La copia de seguridad continuará automáticamente.",
         "finalizing": "Finalizando la instantánea...",
         "dispatching": "Despacho al agente...",
         "preparing": "Preparando la copia de seguridad...",

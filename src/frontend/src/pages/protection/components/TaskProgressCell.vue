@@ -18,12 +18,14 @@ import {
 const props = withDefaults(defineProps<{
   progress?: number | string | null
   transferProgress?: TransferProgress | null
+  queued?: boolean
   compact?: boolean
   failed?: boolean
   stopping?: boolean
 }>(), {
   progress: 0,
   transferProgress: null,
+  queued: false,
   compact: false,
   failed: false,
   stopping: false,
@@ -54,6 +56,7 @@ const preparingWithBytes = computed(() => {
     && Number(transfer.processed_bytes ?? transfer.bytes_done ?? 0) > 0
 })
 const showBackupBar = computed(() => {
+  if (props.queued) return false
   const transfer = props.transferProgress
   if (isRestore.value || !transfer) return false
   const state = String(transfer.execution_state || '').toLowerCase()
@@ -78,13 +81,14 @@ const orchestrationLabel = computed(() => {
     if (key.includes('restore')) return t('protection.taskProgress.stopping.restore')
     return t('protection.taskProgress.stopping.backup')
   }
+  if (props.queued) return t('protection.taskProgress.backup.queuedPending')
   if (isRestore.value && String(props.transferProgress?.phase || '').toLowerCase() === 'transferring') {
     return t('protection.taskProgress.restore.running')
   }
   return comparisonLabel.value || transferProgressLabel(t, props.transferProgress)
 })
 const phaseElapsedText = computed(() => {
-  if (props.compact || isRestore.value || props.stopping || comparisonLabel.value) return ''
+  if (props.compact || props.queued || isRestore.value || props.stopping || comparisonLabel.value) return ''
   const phase = String(props.transferProgress?.phase || '').toLowerCase()
   if (!['estimating', 'transferring', 'finalizing'].includes(phase)) return ''
   if (!String(props.transferProgress?.label_key || '').includes('taskProgress.backup.')) return ''
@@ -100,6 +104,7 @@ const showSpinner = computed(() => {
   return state !== 'reconnecting' && state !== 'offline_pending' && state !== 'offline_stale'
 })
 const metricParts = computed(() => {
+  if (props.queued) return []
   if (props.compact) return []
   const transfer = props.transferProgress
   if (!transfer) return []
@@ -125,6 +130,12 @@ const overflowTitle = computed(() => {
   const label = isRestore.value
     ? transferProgressLabel(t, props.transferProgress)
     : displayOrchestrationLabel.value
+  if (props.queued) {
+    return [
+      label,
+      t('protection.taskProgress.backup.queuedPendingDetail'),
+    ].filter(Boolean).join('\n')
+  }
   const percent = showBackupBar.value
     ? progressText.value
     : ''
