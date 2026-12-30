@@ -4591,6 +4591,7 @@ function onClosed() {
           v-if="activeTask.status === 'pending' || activeTask.status === 'waiting' || activeTask.status === 'blocked' || activeTask.status === 'running'"
           :progress="activeTask.progress"
           :transfer-progress="activeTransferProgress"
+          :queued="activeTask.status === 'pending' && !activeTask.started_at"
           :failed="false"
         />
       </section>

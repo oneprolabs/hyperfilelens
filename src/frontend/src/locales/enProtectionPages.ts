@@ -39,6 +39,8 @@ export const enProtectionPages = {
       done: 'Backup completed',
       failed: 'Backup failed',
       preparingLogic: 'Preparing logical snapshot…',
+      queuedPending: 'Backup queued',
+      queuedPendingDetail: 'The backup service is temporarily restarting or busy. Your backup will continue automatically.',
       finalizing: 'Finalizing snapshot…',
       dispatching: 'Dispatching to agent…',
       preparing: 'Preparing backup…',

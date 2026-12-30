@@ -53,10 +53,12 @@ const i18n = createI18n({
 function mountCell(
   overrides: Record<string, unknown> = {},
   stopping = false,
+  cellProps: Record<string, unknown> = {},
 ) {
   return mount(TaskProgressCell, {
     props: {
       stopping,
+      ...cellProps,
       transferProgress: {
         phase: 'transferring',
         label_key: 'protection.taskProgress.transfer.hashedOnly',
@@ -82,6 +84,16 @@ function mountCell(
 }
 
 describe('TaskProgressCell', () => {
+  it('uses a user-facing queued status while the backup has not started', () => {
+    const wrapper = mountCell({}, false, { queued: true })
+
+    expect(wrapper.get('.task-progress-cell__label-text').text()).toBe('Backup queued')
+    expect(wrapper.get('.task-progress-cell').attributes('data-table-overflow-title')).toContain(
+      'The backup service is temporarily restarting or busy.',
+    )
+    expect(wrapper.find('.task-progress-cell__metric-line').exists()).toBe(false)
+  })
+
   it.each(['preparingLogic', 'preparing', 'dispatching', 'estimating'])(
     'hides backup graphics and residual metrics without bytes during %s', (stage) => {
       const wrapper = mountCell({

@@ -3692,6 +3692,11 @@ function latestBackupTaskUuidForSource(sourceId: string) {
   return latestBackupTaskForSource(sourceId)?.task_uuid || String(latestSnapshotForSource(sourceId)?.task_uuid || '')
 }
 
+function sourceBackupQueued(sourceId: string) {
+  const task = latestBackupTaskForSource(sourceId)
+  return task?.status === 'pending' && !task.started_at
+}
+
 function latestRestoreRecordForSource(sourceId: string) {
   const records = restoreRecordsForSource(sourceId)
   const sortByLatestActivity = (a: RestoreRecord, b: RestoreRecord) => {
@@ -12100,6 +12105,7 @@ async function runRecovery(mode: 'plan' | 'manual' = 'manual') {
                             :failed="sourceBackupRuntime(row.id).failed"
                             :progress="sourceBackupRuntime(row.id).progress"
                             :transfer-progress="sourceBackupRuntime(row.id).transferProgress"
+                            :queued="sourceBackupQueued(row.id)"
                           />
                           <TaskProgressCell
                             v-else-if="sourceBackupCellPhase(row.id) === 'stopping'"
