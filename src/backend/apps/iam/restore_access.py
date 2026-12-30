@@ -24,16 +24,18 @@ def filter_restore_record_scope(
         return queryset.none()
     from apps.lens_bridge.models import LensSessionLink, LensWorkspaceBinding
     from apps.restore.models import RestoreRecord
+    from apps.iam.query_authorization import nested_authorization_kwargs
 
     def ids(kind: str) -> QuerySet:
         model = context.resource_model(kind)
         manager = getattr(model, "all_objects", model.objects) if task_history else model.objects
         scope = context.filter_task_resource_queryset if task_history else context.filter_queryset
+        scope_kwargs = nested_authorization_kwargs(context) if not include_actor_fence else {}
         return scope(
             manager.all(),
             kind,
             action=action,
-            include_actor_fence=include_actor_fence,
+            **scope_kwargs,
         ).order_by().values("pk")
 
     visible = Q(plan_id__in=ids("restore_plan")) | (

@@ -98,6 +98,7 @@ def _filter_activity_sql(request, queryset, context, actor_field, action):
         BigIntegerField, Case, CharField, Exists, F, OuterRef, Q, UUIDField, Value, When,
     )
     from django.db.models.functions import Cast
+    from apps.iam.query_authorization import nested_authorization_kwargs
 
     if not context.has_action("backup_config", action):
         return queryset.none()
@@ -165,7 +166,7 @@ def _filter_activity_sql(request, queryset, context, actor_field, action):
             model.objects.all(),
             kind,
             action=action,
-            include_actor_fence=False,
+            **nested_authorization_kwargs(context),
         )
         if kind == "alert_policy":
             allowed = allowed.annotate(_uuid_text=Cast(F("pk"), CharField())).filter(

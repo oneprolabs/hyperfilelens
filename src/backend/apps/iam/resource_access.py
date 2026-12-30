@@ -383,6 +383,7 @@ def _filter_task_sql(
     from apps.lens_bridge.models import LensSessionLink, LensWorkspaceBinding
     from apps.restore.models import RestoreRecord
     from apps.task.models import Task
+    from apps.iam.query_authorization import nested_authorization_kwargs
 
     if candidate_has_chat_tasks is not False:
         personal_sources = LensSessionLink.objects.filter(
@@ -425,7 +426,7 @@ def _filter_task_sql(
             manager.all(),
             kind,
             action=action,
-            include_actor_fence=False,
+            **nested_authorization_kwargs(context),
         )
         # Build each authorized resource set independently of the TaskResource
         # row. Correlating every nested grant to every task causes huge plans
@@ -458,7 +459,7 @@ def _filter_task_sql(
         context.resource_model("backup_config").objects.all(),
         "backup_config",
         action=action,
-        include_actor_fence=False,
+        **nested_authorization_kwargs(context),
     )
     fallback = Q(_hfl_config_ref__in=config.order_by().values("pk"))
     for kind, source_type in (("node", "agent"), ("source_resource", "nas")):
@@ -473,7 +474,7 @@ def _filter_task_sql(
             manager.all(),
             kind,
             action=action,
-            include_actor_fence=False,
+            **nested_authorization_kwargs(context),
         )
         fallback |= Q(
             _hfl_config_ref__isnull=True,
@@ -508,7 +509,7 @@ def _filter_task_sql(
             context.resource_model("restore_plan").objects.all(),
             "restore_plan",
             action=action,
-            include_actor_fence=False,
+            **nested_authorization_kwargs(context),
         ).order_by().values("pk")
         legacy_plan = Q(**{f"{plan_ref}__in": plans})
     else:
