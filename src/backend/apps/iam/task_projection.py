@@ -74,7 +74,14 @@ def _filter_snapshot_download_details(
 
 
 def filter_task_detail_queryset(
-    queryset: QuerySet, context: Any, *, action: str,
+    queryset: QuerySet,
+    context: Any,
+    *,
+    action: str,
+    include_actor_fence: bool = True,
+    candidate_resource_kinds: frozenset[str] | None = None,
+    candidate_payload_fields: frozenset[str] | None = None,
+    candidate_has_snapshot_download: bool | None = None,
 ) -> QuerySet:
     """Keep raw-safe tasks in SQL, before derived activity search/count/page.
 
@@ -85,20 +92,41 @@ def filter_task_detail_queryset(
     """
     if not context.valid:
         return queryset.none()
-    queryset = context.fence_queryset(
-        queryset.filter(organization_id=context.org.pk),
-    )
+    queryset = queryset.filter(organization_id=context.org.pk)
+    if include_actor_fence:
+        queryset = context.fence_queryset(queryset)
     if context.has_org_action(action) and context.has_organization_resource_scope():
         return queryset
     from apps.protection.models import BackupSourceSnapshot
     from apps.task.models import TaskResource
 
+    scope_kinds = (
+        set(candidate_resource_kinds)
+        if candidate_resource_kinds is not None
+        else {"node", "source_resource", "backup_config", "repository", "restore_plan"}
+    )
+    payload_fields = (
+        set(candidate_payload_fields)
+        if candidate_payload_fields is not None
+        else {field for field, _kind in PAYLOAD_REFERENCES}
+    )
+    payload_kinds = {
+        kind for field, kind in PAYLOAD_REFERENCES if field in payload_fields
+    }
+    scope_kinds.update(payload_kinds)
+    if candidate_has_snapshot_download:
+        scope_kinds.update(("backup_config", "repository"))
     scopes = {}
     for kind in ("node", "source_resource", "backup_config", "repository", "restore_plan"):
+        if kind not in scope_kinds:
+            continue
         model = context.resource_model(kind)
         manager = getattr(model, "all_objects", model.objects)
         scopes[kind] = context.filter_task_resource_queryset(
-            manager.all(), kind, action=action,
+            manager.all(),
+            kind,
+            action=action,
+            include_actor_fence=False,
         ).order_by().values("pk")
     mapping = (
         ("node", Q(resource_type__in=("node", "host")) | Q(
@@ -113,15 +141,20 @@ def filter_task_detail_queryset(
     )
     allowed = Q(pk__in=[])
     for kind, types in mapping:
+        if kind not in scopes:
+            continue
         allowed |= types & Q(resource_id__in=scopes[kind])
-    snapshots = BackupSourceSnapshot.objects.filter(
-        organization_id=context.org.pk,
-        backup_config_id__in=scopes["backup_config"],
-    ).order_by().values("pk")
-    allowed |= Q(resource_type="snapshot", resource_id__in=snapshots)
+    if "backup_config" in scopes:
+        snapshots = BackupSourceSnapshot.objects.filter(
+            organization_id=context.org.pk,
+            backup_config_id__in=scopes["backup_config"],
+        ).order_by().values("pk")
+        allowed |= Q(resource_type="snapshot", resource_id__in=snapshots)
     denied = TaskResource.objects.filter(task_id=OuterRef("pk")).exclude(allowed)
     queryset = queryset.filter(~Q(Exists(denied)))
     for field, kind in PAYLOAD_REFERENCES:
+        if field not in payload_fields:
+            continue
         queryset, ref = numeric_payload_reference(queryset, field)
         # Missing/null references are optional. Malformed, deleted or foreign
         # references must not accidentally authorize raw payloads.
@@ -130,6 +163,8 @@ def filter_task_detail_queryset(
             | Q(**{f"request_payload__{field}": None})
             | Q(**{f"{ref}__in": scopes[kind]}),
         )
+    if candidate_has_snapshot_download is False:
+        return queryset
     return _filter_snapshot_download_details(queryset, context, scopes)
 
 
