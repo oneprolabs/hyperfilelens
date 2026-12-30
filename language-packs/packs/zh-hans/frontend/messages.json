@@ -944,6 +944,8 @@
         "done": "备份已完成",
         "failed": "备份失败",
         "preparingLogic": "正在准备逻辑快照…",
+        "queuedPending": "备份排队中",
+        "queuedPendingDetail": "备份服务正在重启或繁忙，请放心，备份将自动继续。",
         "finalizing": "正在完成快照…",
         "dispatching": "正在下发到 Agent…",
         "preparing": "正在备份…",

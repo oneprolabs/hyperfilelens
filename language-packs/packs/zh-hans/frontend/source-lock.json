@@ -715,6 +715,8 @@
   "protection.taskProgress.backup.done": "c3819244324dd8ee0c8c042102264819442e2dc763bdf7b9d911887c3a594a5f",
   "protection.taskProgress.backup.failed": "9d7dbbfd418ec885512f8f41b270b3798e5e30933fa0ddc0cc41e3999828a089",
   "protection.taskProgress.backup.preparingLogic": "02d4096e56b41e6d39cd45f103d75dabd38098516326b4e19fd73a06c1a7f587",
+  "protection.taskProgress.backup.queuedPending": "768b3cde3dc676e73b91c6a95368a33fc3372118eed26e67ade3b2f7717c2bb9",
+  "protection.taskProgress.backup.queuedPendingDetail": "17a045f6a41febe4440a240465fdb04d829aa31c2a4eae68b6a509843e47b423",
   "protection.taskProgress.backup.finalizing": "686ca195ebfe402416aa80a342001f6fc53d0df91d2d53c001dbea3f16a9794d",
   "protection.taskProgress.backup.dispatching": "5309d41ebeaa74028e487e87471bedd43083d3563a39ca83eac4c9230b77fdf9",
   "protection.taskProgress.backup.preparing": "4ced5e6d1806637716696c6bc7b1e3c97fb418d80c8305e6149f84b0ef7b11f0",
