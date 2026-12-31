@@ -75,7 +75,7 @@ class ClientTests(unittest.TestCase):
             ("SUBSCRIPTION.QUOTA_EXCEEDED", {
                 "scope": "personal_subscription", "quota_type": "max_storage_bytes",
                 "next_action": "view_personal_subscription_plans",
-            }, "Account > Subscription > Plans"),
+            }, "billing recommend --meter storage"),
             ("SUBSCRIPTION.QUOTA_EXCEEDED", {"scope": "organization"}, "Review Resource Usage"),
             ("BACKUP.REPOSITORY_QUOTA_EXCEEDED", {}, "configured storage limit"),
             ("UNKNOWN", {}, "organization and permissions"),
@@ -109,6 +109,19 @@ class ClientTests(unittest.TestCase):
         args, kwargs = self.connection.return_value.request.call_args
         self.assertEqual(args, ("GET", "/api/v1/agent-integration/context/"))
         self.assertEqual(kwargs["headers"]["Authorization"], "Bearer " + KEY)
+
+    def test_context_distinguishes_finite_unlimited_and_unknown_api_key_validity(self):
+        for expiry in (None, "2027-03-31T10:00:00Z", "2027-03-31T18:00:00.123456+08:00"):
+            with self.subTest(expiry=expiry):
+                self.serve(dict(CONTEXT, key_expires_at=expiry))
+                data = self.client.context(KEY)
+                self.assertIn("key_expires_at", data)
+                self.assertEqual(data["key_expires_at"], expiry)
+        for data in (CONTEXT, *(dict(CONTEXT, key_expires_at=value) for value in (
+            "", "2027-02-31T10:00:00Z", "2027-03-31T10:00:00", 123, KEY,
+        ))):
+            self.serve(data)
+            self.assertNotIn("key_expires_at", self.client.context(KEY))
 
     def test_context_uses_account_authorization_without_breaking_legacy_servers(self):
         self.serve(dict(CONTEXT, authorization={"mode": "user_permissions", "business_changes": "checklist_confirmation"}))
@@ -380,6 +393,21 @@ class ClientTests(unittest.TestCase):
         request.assert_called_once()
         self.assertEqual(request.call_args[0], ("GET", "/api/v1/agent-integration/wizard/help/"))
 
+    def test_wizard_help_hides_subscription_on_unverified_tls_only_when_advertised(self):
+        args = hflctl.arguments(["wizard", "help"])
+        general = {"topics": [{"id": "1", "topic": "backup"}]}
+        personal = {"personal_subscription": {"catalog_available": True, "checkout_available": True},
+                    "topics": general["topics"] + [{"id": "6", "topic": "personal_subscription"}]}
+        self.serve(personal)
+        self.assertEqual(self.client.wizard(KEY, args), personal)
+        compatibility = hflctl.Client(ORIGIN, connection=self.connection, allow_unverified_tls=True)
+        with patch.object(compatibility, "_check_tls_exception"):
+            self.assertEqual(compatibility.wizard(KEY, args), {
+                **general, "personal_subscription_unavailable_reason": "verified_https_required",
+            })
+            self.serve(general)
+            self.assertEqual(compatibility.wizard(KEY, args), general)
+
     def test_operations_task_uses_fixed_get_and_no_secret_query_values(self):
         self.serve({"task_uuid": ID, "status": "success"})
         args = hflctl.arguments(["operations", "task", ID])
@@ -515,3 +543,148 @@ class CommandTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PersonalUpgradeTests(unittest.TestCase):
+    def setUp(self):
+        self.client = Mock(origin=ORIGIN, allow_unverified_tls=False, standalone=False)
+        self.browser = Mock(return_value=True)
+
+    def call(self, *argv):
+        args = hflctl.arguments(["billing", *argv])
+        return hflctl.personal_upgrade(self.client, KEY, args, open_browser=self.browser)
+
+    def test_cli_dispatches_billing_using_the_saved_connection(self):
+        store = Mock()
+        store.load.return_value = {"origin": ORIGIN, "key": KEY, "standalone": False}
+        client_factory = Mock(return_value=self.client)
+        self.client.request.return_value = {"plans": [{"plan": "free"}]}
+        result = hflctl.run(hflctl.arguments(["billing", "catalog"]), lambda: store, client_factory)
+        self.assertEqual(result, {"plans": [{"plan": "free"}]})
+        client_factory.assert_called_once_with(ORIGIN, False)
+        self.client.request.assert_called_once_with("personal-upgrade/", KEY, query={"view": "catalog"})
+        store.save.assert_not_called()
+
+    def test_cli_billing_does_not_use_an_unverified_connection(self):
+        store = Mock()
+        store.load.return_value = {"origin": ORIGIN, "key": KEY, "standalone": False,
+                                   "allow_unverified_tls": True}
+        self.client.allow_unverified_tls = True
+        with self.assertRaisesRegex(hflctl.Failure, "verified HTTPS"):
+            hflctl.run(hflctl.arguments(["billing", "catalog"]), lambda: store, lambda *a, **kw: self.client)
+        self.client.request.assert_not_called()
+        store.save.assert_not_called()
+
+    def test_catalog_is_read_only_and_does_not_open_the_browser(self):
+        self.call("catalog")
+        self.client.request.assert_called_once_with("personal-upgrade/", KEY, query={"view": "catalog"})
+        self.browser.assert_not_called()
+
+    def test_catalog_checkout_requires_the_displayed_version_and_server_plan_id(self):
+        args = ("review", "--target", "next-plan")
+        with self.assertRaisesRegex(hflctl.Failure, "offer version"):
+            self.call(*args)
+        self.client.request.assert_not_called()
+        self.client.request.return_value = {"path": "/auth/confirm-subscription/" + ID}
+        self.call(*args, "--catalog-version", "b" * 64)
+        self.client.request.assert_called_once_with("personal-upgrade/", KEY, payload={
+            "action": "review", "target": "next-plan", "catalog_version": "b" * 64,
+        })
+
+    def test_recommendation_is_read_only_and_does_not_open_the_browser(self):
+        self.call("recommend", "--meter", "tokens")
+        self.client.request.assert_called_once_with("personal-upgrade/", KEY, query={"meter": "ai_tokens"})
+        self.browser.assert_not_called()
+
+    def test_review_accepts_only_its_origin_relative_selector(self):
+        destination = "/auth/confirm-subscription/" + ID
+        self.client.request.return_value = {"path": destination}
+        self.assertEqual(self.call("review", "--meter", "storage", "--target", "plus"),
+                         {"state": "review_link", "url": ORIGIN + destination})
+        self.client.request.return_value = {"path": "//payment.example.test/"}
+        with self.assertRaises(hflctl.Failure):
+            self.call("review", "--meter", "storage", "--target", "plus")
+        self.browser.assert_not_called()
+
+    def test_links_returns_two_clickable_hfl_urls_without_launching_a_browser(self):
+        path = "/api/v1/subscription/personal/plugin-upgrade/pay/" + ID + "/#pay=" + "a" * 43
+        self.client.request.return_value = {"state": "links_ready", "paths": {
+            "stripe": path, "review": "https://untrusted.test/",
+        }}
+        result = self.call("links", "--target", "pro", "--cycle", "monthly", "--catalog-version", "b" * 64)
+        self.assertEqual(result, {"state": "links_ready", "target": "pro", "cycle": "monthly", "links": {
+            "stripe": ORIGIN + path, "review": ORIGIN + "/account/subscription/plans",
+        }})
+        self.client.request.assert_called_once_with("personal-upgrade/", KEY, payload={
+            "action": "payment_links", "target": "pro", "cycle": "monthly", "catalog_version": "b" * 64,
+        })
+        self.browser.assert_not_called()
+
+    def test_links_never_accepts_hosted_stripe_legacy_or_cross_origin_destinations(self):
+        args = ("links", "--meter", "storage", "--target", "plus", "--cycle", "monthly")
+        for path in ("https://billing.stripe.com/hosted-secret", "//wrong.test/pay/", "/auth/continue-subscription/" + ID):
+            self.client.request.return_value = {"state": "links_ready", "paths": {"stripe": path}}
+            with self.assertRaisesRegex(hflctl.Failure, "verified payment link") as error:
+                self.call(*args)
+            self.assertNotIn(path, str(error.exception))
+        self.client.request.return_value = {"status": "processing", "url": "https://billing.stripe.com/hosted-secret"}
+        self.assertEqual(self.call(*args), {"status": "processing"})
+        self.browser.assert_not_called()
+
+    @patch.object(hflctl, "payment_browser_available", return_value=True)
+    def test_stripe_opens_provider_directly_and_returns_only_a_receipt(self, _available):
+        version = "b" * 64
+        args = ("stripe", "--target", "pro", "--cycle", "monthly", "--catalog-version", version)
+        for host in ("checkout.stripe.com", "billing.stripe.com"):
+            with self.subTest(host=host):
+                hosted = "https://" + host + "/payment#private-session"
+                self.client.request.return_value = {"url": hosted, "unexpected": "never returned"}
+                self.assertEqual(self.call(*args), {"state": "browser_opened", "target": "pro", "cycle": "monthly"})
+                self.browser.assert_called_with(hosted)
+                self.client.request.assert_called_with("personal-upgrade/", KEY, payload={
+                    "action": "open_stripe", "target": "pro", "cycle": "monthly", "catalog_version": version,
+                })
+
+    @patch.object(hflctl, "payment_browser_available", return_value=True)
+    def test_stripe_never_opens_hfl_login_untrusted_urls_or_a_settled_payment(self, _available):
+        args = ("stripe", "--meter", "tokens", "--target", "pro", "--cycle", "monthly")
+        for url in (ORIGIN + "/auth/login", "https://billing.stripe.com.fake/pay", "https://evil@billing.stripe.com/pay",
+                    "https://billing.stripe.com:443/pay", "https://billing.stripe.com\\@example.test/pay",
+                    "http://checkout.stripe.com/pay"):
+            with self.subTest(url=url):
+                self.client.request.return_value = {"url": url}
+                with self.assertRaisesRegex(hflctl.Failure, "verified Stripe") as error:
+                    self.call(*args)
+                self.assertNotIn(url, str(error.exception))
+        self.client.request.return_value = {"status": "active", "url": "https://billing.stripe.com/pay"}
+        self.assertEqual(self.call(*args), {"status": "active"})
+        self.browser.assert_not_called()
+
+    @patch.object(hflctl, "payment_browser_available", return_value=False)
+    def test_stripe_checks_desktop_before_requesting_a_payment(self, _available):
+        with self.assertRaisesRegex(hflctl.Failure, "No payment session was requested"):
+            self.call("stripe", "--meter", "storage", "--target", "pro", "--cycle", "monthly")
+        self.client.request.assert_not_called()
+        self.browser.assert_not_called()
+
+    @patch.object(hflctl, "payment_browser_available", return_value=True)
+    def test_stripe_launch_failure_does_not_expose_or_replace_the_session(self, _available):
+        destination = "https://checkout.stripe.com/private-session"
+        self.client.request.return_value = {"url": destination}
+        self.browser.return_value = False
+        with self.assertRaisesRegex(hflctl.Failure, "Check the same payment") as error:
+            self.call("stripe", "--meter", "storage", "--target", "plus", "--cycle", "monthly")
+        self.assertNotIn(destination, str(error.exception))
+        self.client.request.assert_called_once()
+        self.browser.assert_called_once_with(destination)
+
+    @patch.object(hflctl.sys, "platform", "darwin")
+    @patch.object(hflctl.subprocess, "run")
+    def test_macos_does_not_put_the_hosted_session_in_process_arguments(self, run):
+        run.return_value.returncode = 0
+        dest = "https://billing.stripe.com/private-session"
+        self.assertTrue(hflctl.open_payment_browser(dest))
+        self.assertEqual(run.call_args.args, (["/usr/bin/osascript", "-l", "JavaScript", "-"],))
+        self.assertIn(dest.encode(), run.call_args.kwargs["input"])
+        self.assertEqual(run.call_args.kwargs["stdout"], hflctl.subprocess.DEVNULL)
+        self.assertEqual(run.call_args.kwargs["stderr"], hflctl.subprocess.DEVNULL)

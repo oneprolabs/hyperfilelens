@@ -672,3 +672,27 @@ msgstr "个人版注册暂不可用"
 #: src/backend/apps/iam/auth/views/login.py:225
 msgid "Password sign-in is disabled"
 msgstr "密码登录已禁用"
+
+msgid "Continue to Stripe"
+msgstr "前往 Stripe"
+
+msgid "Review and confirm your payment in Stripe."
+msgstr "请在 Stripe 核对应付金额并确认付款。"
+
+msgid "Opening Stripe…"
+msgstr "正在打开 Stripe…"
+
+msgid "This payment link is unavailable or has expired. Return to the HyperFileLens plugin to check the payment status."
+msgstr "此付款链接不可用或已过期。请返回 HyperFileLens 插件查询付款状态。"
+
+msgid "The offer may have changed or a payment is already open. Check the payment status in the plugin before trying again."
+msgstr "套餐报价可能已变化，或已有一笔付款正在办理。重试前请先在插件中查询付款状态。"
+
+msgid "Check the payment status in the HyperFileLens plugin. Do not pay again before checking."
+msgstr "请在 HyperFileLens 插件中查询付款状态，确认前请勿重复付款。"
+
+msgid "Stripe is temporarily unavailable. Check the payment status in the plugin before trying again."
+msgstr "Stripe 暂不可用。请先在插件中查询付款状态，再尝试继续。"
+
+msgid "Enable JavaScript or use the HyperFileLens console to continue."
+msgstr "请启用 JavaScript，或使用 HyperFileLens 控制台继续。"

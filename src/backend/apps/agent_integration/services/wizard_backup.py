@@ -126,6 +126,8 @@ def backup_admission_failure(code, meta, *, user_id):
     if (code == "SUBSCRIPTION.QUOTA_EXCEEDED" and meta.get("scope") == "personal_subscription"
             and meta.get("user_id") == user_id and meta.get("upgrade_available") is True):
         result["next_action"] = "view_personal_subscription_plans"
+        if meta.get("quota_type") == "max_storage_bytes":
+            result["upgrade_meter"] = "storage"
     if code == "SUBSCRIPTION.RECOVERY_ONLY":
         result["next_action"] = ("view_personal_subscription" if meta.get("scope") == "personal_subscription"
                                  and meta.get("user_id") == user_id else "contact_repository_owner")

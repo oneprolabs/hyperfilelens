@@ -79,7 +79,7 @@ For candidate testing, download the HFL-hosted `/api/v1/agent-integration/plugin
 Use an isolated HFL tenant, a disposable local client profile and test credentials. Generate a fresh prompt for each run. Check a supported native terminal session and a noninteractive pipe. Check the shared-package route in a supported client when the native installer is incompatible.
 
 1. Paste the complete prompt once. Verify that setup proceeds without a second confirmation or token entry. Check that the selected route performs one redemption after package verification.
-2. Verify the separate installation and connection results, the intended HFL instance, the selected key ID and the organization through `context --json`. Confirm the installed CLI can perform a permitted read with the saved connection.
+2. Verify the separate installation and connection results, the intended HFL instance, the selected key ID and the organization through `context --json`. The conversation uses the fixed installation, connection and API key validity bullets and Quick start Markdown in the Skill. Verify the reported account and key expiry (distinct from the enrollment deadline), including a key with no expiration. The menu remains compact, with **View all features** at item 8 and no inline menu or routine diagnostics. Confirm the installed CLI can perform a permitted read with the saved connection.
 3. Repeat with an invalid archive digest. Verify the installer stops before enrollment. Repeat with an expired test token and verify the failure preserves any prior connection and does not cause another redemption or an automatic route switch. Check that the copied prompt distinguishes the token deadline from API key validity.
 
 ## Build and verify a deployment candidate
@@ -245,3 +245,11 @@ exact targets, risk, retention, blockers and consequences with the user; only th
 `--confirmed execute_deletion`. Do not display checklist tokens or ask users to type console protocol
 keywords. Reconcile progress and uncertain outcomes with `wizard show DRAFT`; do not resubmit blindly.
 Older servers do not offer this capability and have no fallback delete route.
+
+### Personal subscription upgrade
+
+Version 0.15.30 supports clickable Stripe payments on compatible Host and platform revisions with enabled personal billing and verified HTTPS. `hflctl wizard help` advertises **View my plan and upgrade** only for supported Personal Edition connections. `hflctl billing catalog` is read-only; `stripe_payment_links` advertises the clickable option. The plugin shares the console's published plan prices, the Stripe configuration and checkout reconciliation. Draft or retired plans cannot be purchased, and a platform self-service pause blocks new Checkout offers without hiding the catalog.
+
+After the user explicitly selects a plan and cycle, run `hflctl billing links --target PLAN --cycle CYCLE --catalog-version VERSION`. For a quota recommendation, substitute `--meter storage` or `--meter tokens` for `--catalog-version`. Present **Confirm upgrade in Stripe** and **Upgrade your plan in HyperFileLens** as clickable alternatives; do not ask for a second chat reply or open a browser automatically. The Stripe link is a short-lived HFL handoff for the selected offer, not a Stripe session URL. Clicking it opens the targeted Stripe flow without HyperFileLens sign-in. Opening a link does not charge the customer. Normal browser clicks continue automatically; browsers that do not provide user-activation metadata offer a Continue to Stripe button in the browser, so link previews do not launch payment.
+
+The separate HyperFileLens option opens standard **Plans & Pricing** and may require normal sign-in. It is never an automatic fallback from Stripe. Previously issued links retain their original restrictions. Check `billing status --target PLAN` after payment; activation is driven by verified Stripe reconciliation, not by returning the browser to the console.

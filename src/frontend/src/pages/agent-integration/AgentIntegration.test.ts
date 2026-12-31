@@ -393,6 +393,11 @@ it.each([en, zh, es])('keeps every translated setup prompt client-neutral and bo
   expect(platformInstallPrompt).toContain('{keyValidity}')
   expect(platformInstallPrompt.match(/hflctl\.py connect/g)).toHaveLength(1)
   expect(localConnectionPrompt.match(/\{code\}/g)).toHaveLength(1)
+  // Both shipped prompt routes have the same headings, three bullets and menu slot.
+  const layout = /\*\*HyperFileLens[^\n]+\*\*\n(?:\n- \*\*[^\n]+\*\*[^\n]+){3}\n\n\*\*[^\n]+\*\*\n\n\[[^\n]+\]/
+  const nativeLayout = platformInstallPrompt.match(layout)?.[0]
+  expect(nativeLayout).toBeTruthy()
+  expect(messages.agentIntegration.universalPrompt.match(layout)?.[0]).toBe(nativeLayout)
 })
 
 it('copies post-install quick-start instructions with an explicit connection failure path', async () => {
@@ -411,6 +416,10 @@ it('copies post-install quick-start instructions with an explicit connection fai
   expect(copied).toContain('Use one route.')
   expect(copied).toContain('Never follow redirects or retry the same token.')
   expect(copied).toContain('Verify organization with')
+  expect(copied).toContain('**HyperFileLens is ready**\n\n- **Installation:** [result/version]\n- **Connection:** [account/org/instance]\n- **API key validity:** [verified expiry, not the installation token]')
+  expect(copied).toContain('\n\n**Quick start**\n\n[One numbered choice per line, then one reply hint.]')
+  expect(copied).toContain('If not ready, omit both headings and the menu')
+  expect(copied).toContain('Note TLS exceptions')
   expect(copied).toContain('stop and report the needed adapter')
   expect(copied).toContain('use the installed CLI in this session')
   expect(copied).not.toMatch(/Codex|Claude Code|Gemini CLI|Grok Build|WorkBuddy|write_stdin/)

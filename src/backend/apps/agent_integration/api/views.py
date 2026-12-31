@@ -263,9 +263,12 @@ class ContextView(IntegrationReadView):
 
     def get(self, request):
         key = request.auth
+        if isinstance(key, IntegrationOAuthGrant):
+            credential = {"authorization_id": str(key.pk), "credential_type": "oauth", "oauth_scopes": key.scopes}
+        else:
+            credential = {"key_id": str(key.pk), "key_expires_at": key.expires_at.isoformat() if key.expires_at else None}
         return Response({
-            **({"authorization_id": str(key.pk), "credential_type": "oauth", "oauth_scopes": key.scopes}
-               if isinstance(key, IntegrationOAuthGrant) else {"key_id": str(key.pk)}),
+            **credential,
             "user": {"id": request.user.pk, "name": request.user.get_username()},
             "organization": {"key": key.organization.key, "name": key.organization.name},
             "scope": READ_SCOPE,

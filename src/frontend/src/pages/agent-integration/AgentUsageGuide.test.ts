@@ -30,7 +30,7 @@ function mountGuide(locale = 'en') {
 
 const copy = en.agentIntegration.usageGuide
 
-it('starts on installation and shows help, examples and advanced help in the usage tab', async () => {
+it('starts on installation and shows help, examples and all features in the usage tab', async () => {
   const wrapper = mountGuide()
   expect(wrapper.get('h2').text()).toBe(copy.title)
   expect(wrapper.findAll('[role="tab"]').map(tab => tab.text())).toEqual([
@@ -79,6 +79,21 @@ it.each([
   expect(copyTextToClipboard).toHaveBeenCalledExactlyOnceWith(guide.prompts.help)
 })
 
+it.each([
+  ['en', copy],
+  ['zh-hans', zhHans.agentIntegration.usageGuide],
+  ['es', es.agentIntegration.usageGuide],
+] as const)('renders and copies the full feature-help request in %s', async (locale, guide) => {
+  vi.mocked(copyTextToClipboard).mockResolvedValue(undefined)
+  const wrapper = mountGuide(locale)
+  await wrapper.get('#tab-use').trigger('click')
+  const row = wrapper.findAll('#pane-use .agent-usage__prompt').at(-1)!
+  expect(row.get('.agent-usage__prompt-title').text()).toBe(guide.promptTitles.allFeatures)
+  expect(row.get('.agent-usage__prompt-text').text()).toBe(guide.prompts.allFeatures)
+  await row.get('button').trigger('click')
+  expect(copyTextToClipboard).toHaveBeenCalledExactlyOnceWith(guide.prompts.allFeatures)
+})
+
 it('copies only the chosen prompt and announces success for that row', async () => {
   vi.mocked(copyTextToClipboard).mockResolvedValue(undefined)
   const wrapper = mountGuide()
@@ -87,7 +102,7 @@ it('copies only the chosen prompt and announces success for that row', async () 
   await buttons[buttons.length - 1].trigger('click')
   await flushPromises()
 
-  expect(copyTextToClipboard).toHaveBeenCalledExactlyOnceWith(copy.prompts.advanced)
+  expect(copyTextToClipboard).toHaveBeenCalledExactlyOnceWith(copy.prompts.allFeatures)
   expect(buttons[0].text()).toBe(copy.copy)
   expect(buttons[buttons.length - 1].text()).toBe(en.agentIntegration.copied)
   expect(wrapper.get('[role="status"]').text()).toBe(copy.copied)

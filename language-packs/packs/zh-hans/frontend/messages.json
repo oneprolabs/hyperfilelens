@@ -131,21 +131,21 @@
         "help": "获取帮助文档",
         "recentBackups": "查看备份任务",
         "firstBackup": "创建首个备份",
-        "advanced": "查看高级帮助"
+        "allFeatures": "查看全部功能"
       },
       "prompts": {
         "help": "请给我一份 HyperFileLens 插件的简明使用说明。",
         "recentBackups": "帮我查看最近的备份任务，告诉我哪些成功了、哪些失败了。",
         "firstBackup": "引导我创建首个备份，先展示配置清单，未经我确认不要保存或运行。",
-        "advanced": "高级帮助"
+        "allFeatures": "请按分类列出我当前可用的全部 HyperFileLens 功能。"
       },
       "copy": "复制",
       "copied": "已复制提示词。"
     },
     "clientsHeading": "支持的平台",
-    "universalPrompt": "HyperFileLens 插件安装与连接\n\n请在智能体实际运行的本机安装或升级插件，不要使用 SSH 或云端环境。需要 Python 3.6+，无需 pip。\n\n1. 从以下地址下载安装器到临时文件并检查。仅接受 HTTP 200，不跟随重定向。\n{installer}\n{certificateNote}\n\n2. 检查通过后执行以下命令，将 PYTHON 和 INSTALLER_PATH 替换为实际路径：\nPYTHON -I -S INSTALLER_PATH {args}\n\n{connection}\n\n3. 根据安装器回执 HFL_INSTALL_RESULT 分别报告插件版本、安装状态和连接状态。只有连接已核验，才报告已连接的组织；安装或升级成功但连接失败时，明确区分。连接核验成功后，按包内指南用用户的语言简短说明怎么用，并展示以下简短的“快速开始”首页：\n1. 新手引导：从零开始创建第一个备份\n2. 查看备份是否正常\n3. 运行已有备份\n4. 查找并恢复文件\n5. 添加电脑、服务器或 NAS\n6. 排查失败任务和健康问题\n7. 查看报告和保护风险\n8. 全部功能（高级用户）\n请用户回复编号或直接描述目标。默认不要追加示例问题；只有用户明确索要示例时才展示。示例只展示，不执行。涉及业务变更时，须先展示执行清单并明确确认。\n\n接口密钥：{keyValidity}",
+    "universalPrompt": "HyperFileLens 插件安装与连接\n\n请在智能体实际运行的本机安装或升级插件，不要使用 SSH 或云端环境。需要 Python 3.6+，无需 pip。\n\n1. 从以下地址下载安装器到临时文件并检查。仅接受 HTTP 200，不跟随重定向。\n{installer}\n{certificateNote}\n\n2. 检查通过后执行以下命令，将 PYTHON 和 INSTALLER_PATH 替换为实际路径：\nPYTHON -I -S INSTALLER_PATH {args}\n\n{connection}\n\n3. 读取 HFL_INSTALL_RESULT。分别报告安装与连接，用 `context --json` 核验组织，并在本会话使用已安装的 CLI。严格按 Skill 的 Markdown 格式输出：\n\n**HyperFileLens 已就绪**\n\n- **安装：** [结果与版本]\n- **连接：** [已核验的账号、组织与实例]\n- **接口密钥有效期：** [已核验的密钥有效期，不是安装令牌]\n\n**快速入口**\n\n[每个编号单独一行，最后只写一句回复提示。]\n\n未就绪则省略两个标题和菜单，说明下一步；使用 HTTPS 兼容模式时须说明。\n\n接口密钥：{keyValidity}",
     "platformSourceMissing": "此 HFL 实例尚未发布该平台所需的通用 Skill 和 CLI 包。请联系管理员部署包含多平台包的版本。",
-    "platformInstallPrompt": "HyperFileLens 安装\n\n请在本机执行，根据会话信息识别当前智能体和系统。本提示词已明确授权本地安装或升级、兑换一次安装令牌、保存已验证的接口密钥并核验连接。直接开始。\n\n通用安装包\n{artifact}\nSHA-256：{sha256}\n{certificateNote}\n\n原生安装器\n{installer}\n仅在发布声明支持当前平台、且客户端文档确认兼容时使用原生安装器。下载安装器并检查内容，将 PYTHON 和 INSTALLER_PATH 替换为实际路径。\nPYTHON -I -S INSTALLER_PATH {args}\n如果当前会话支持非交互式标准输入管道，将下方令牌和一个换行送入管道，然后关闭输入。如果使用交互式终端会话（TTY），等安装器显示 HFL_ENROLLMENT_READY，再向同一个运行中的会话发送令牌和一个换行。继续读取 HFL_INSTALL_RESULT。安装器会兑换令牌、验证并保存接口密钥。使用原生安装器后无需再次执行连接命令。工具记录可能保留这枚一次性令牌。\n\n通用包安装：如果原生安装器不兼容，对照上方 SHA-256 校验通用包，再按文档的用户级扩展方式安装。缺少支持时，停止并说明所需的适配器。使用通用包安装后，通过已验证的 CLI 连接一次：\nPYTHON -I -S ABSOLUTE_SKILL_PATH/scripts/hflctl.py connect --url \"{origin}\" --enrollment-stdin --key-id \"{keyId}\" {tlsOption}\n只选择一条安装路径。下载、完整性校验或兑换失败时，先报告失败阶段。禁止跟随重定向或重复兑换同一枚令牌。\n{connection}\n\n分别报告安装和连接状态。如果安装器尚未核验组织，使用 `hflctl.py context --json` 核验。连接后读取已安装的 Skill 指南，并在当前会话使用已安装的 CLI。业务变更仍须先展示清单并明确确认。\n\n安装令牌到期时间：{tokenExpiresAt}。\n接口密钥有效期：{keyValidity}",
+    "platformInstallPrompt": "HyperFileLens 安装\n\n请在本机执行，根据会话信息识别当前智能体和系统。本提示词已明确授权本地安装或升级、兑换一次安装令牌、保存已验证的接口密钥并核验连接。直接开始。\n\n通用安装包\n{artifact}\nSHA-256：{sha256}\n{certificateNote}\n\n原生安装器\n{installer}\n仅在发布声明支持当前平台、且客户端文档确认兼容时使用原生安装器。下载安装器并检查内容，将 PYTHON 和 INSTALLER_PATH 替换为实际路径。\nPYTHON -I -S INSTALLER_PATH {args}\n如果当前会话支持非交互式标准输入管道，将下方令牌和一个换行送入管道，然后关闭输入。如果使用交互式终端会话（TTY），等安装器显示 HFL_ENROLLMENT_READY，再向同一个运行中的会话发送令牌和一个换行。继续读取 HFL_INSTALL_RESULT。安装器会兑换令牌、验证并保存接口密钥。使用原生安装器后无需再次执行连接命令。工具记录可能保留这枚一次性令牌。\n\n通用包安装：如果原生安装器不兼容，对照上方 SHA-256 校验通用包，再按文档的用户级扩展方式安装。缺少支持时，停止并说明所需的适配器。使用通用包安装后，通过已验证的 CLI 连接一次：\nPYTHON -I -S ABSOLUTE_SKILL_PATH/scripts/hflctl.py connect --url \"{origin}\" --enrollment-stdin --key-id \"{keyId}\" {tlsOption}\n只选择一条安装路径。下载、完整性校验或兑换失败时，先报告失败阶段。禁止跟随重定向或重复兑换同一枚令牌。\n{connection}\n\n分别报告安装与连接，用 `context --json` 核验组织，并在本会话使用已安装的 CLI。严格按 Skill 的 Markdown 格式输出：\n\n**HyperFileLens 已就绪**\n\n- **安装：** [结果与版本]\n- **连接：** [已核验的账号、组织与实例]\n- **接口密钥有效期：** [已核验的密钥有效期，不是安装令牌]\n\n**快速入口**\n\n[每个编号单独一行，最后只写一句回复提示。]\n\n未就绪则省略两个标题和菜单，说明下一步；使用 HTTPS 兼容模式时须说明。\n\n安装令牌到期时间：{tokenExpiresAt}。\n接口密钥有效期：{keyValidity}",
     "localConnectionPrompt": "一次性安装令牌，仅发送到终端输入。不要写进 shell 命令、参数、文件或助手回复。如果令牌已使用或过期，请回 HFL 重新生成完整提示词。\n{code}",
     "keyValidityRemaining": "剩余约 {remaining}。",
     "keyValidityNoExpiry": "永不过期。",

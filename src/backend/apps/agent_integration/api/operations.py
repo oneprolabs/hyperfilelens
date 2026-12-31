@@ -97,7 +97,7 @@ class OperationsTaskView(IntegrationReadView):
 
     def get(self, request, task_id):
         _require(request, action="operations.tasks.view")
-        task = filter_task_queryset(request, _tasks(request).filter(task_uuid=task_id)).only("task_uuid", "task_type", "status", "created_at", "started_at", "finished_at", "error_code").first()
+        task = filter_task_queryset(request, _tasks(request).filter(task_uuid=task_id)).only("task_uuid", "task_type", "status", "created_at", "started_at", "finished_at", "error_code", "result_payload").first()
         if task is None:
             raise NotFound("The task is unavailable.")
         is_backup = task.task_type == Task.Type.BACKUP
@@ -116,6 +116,12 @@ class OperationsTaskView(IntegrationReadView):
             "diagnosis": {"category": category, "failed_steps": list(dict.fromkeys(steps)), "raw_error_included": False},
             "detail_path": f"/ops/tasks?{urlencode({'taskUuid': task.task_uuid})}",
         }
+        if is_backup and failed and task.error_code == "SUBSCRIPTION.QUOTA_EXCEEDED":
+            payload = task.result_payload if isinstance(task.result_payload, dict) else {}
+            meta = payload.get("error_meta")
+            if (isinstance(meta, dict) and meta.get("scope") == "personal_subscription"
+                    and meta.get("quota_type") == "max_storage_bytes" and meta.get("user_id") == request.user.pk):
+                data["diagnosis"]["upgrade_meter"] = "storage"
         if is_backup and task.status == Task.Status.SUCCESS:
             data["recovery_point"] = _task_recovery_point(request, task)
         return Response(data)

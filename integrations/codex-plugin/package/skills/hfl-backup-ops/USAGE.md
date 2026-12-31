@@ -9,32 +9,29 @@ is pending, not that the key is restricted to read-only. If the one-time
 installation token is rejected or expired, request a new HFL installation
 prompt; never ask for a separate token or API key.
 
-After installation or upgrade, give these two short sections in the user's
-language:
+After an install or upgrade, use the fixed Markdown layout under
+**Installation and upgrade results** in `SKILL.md`: a ready heading, separate
+**Installation**, **Connection** (verified HFL account, organization and instance),
+and **API key validity** bullets, a blank line, and a **Quick start**
+heading with one choice per line and one short reply prompt. Do not reflow it
+into a status paragraph or append diagnostics. If setup is not ready, report
+only the outcome and next step; do not render a ready menu. Use `key_expires_at`
+from the verified connection, not the one-time installation token. An omitted
+expiry is unverified; only an explicit null means no expiration.
 
-1. **Status:** Report the plugin version, installation status and connection
-   status separately. Report the organization only after the connection is
-   verified. If connected, show the compact Quick start home page below.
-2. **How to use:** Tell the user to reply with a home-page number or describe a
-   goal. Do not append example questions by default. Show examples only when
-   the user explicitly asks for them, and never execute examples.
+Choose **8. View all features** or ask for all available features to open
+**HyperFileLens Feature Help**. It lists only what the connected account can
+use and does not run an action.
 
-The connected Quick start home page is:
+Show item 9 only when the server advertises the Personal Edition catalog. Show plan quotas and recurring prices in an unnumbered table, followed by a separate numbered list of eligible plan and cycle choices. After the user chooses a plan and cycle, show the clickable **Confirm upgrade in Stripe** and **Upgrade your plan in HyperFileLens** alternatives when supported. No additional chat reply is required and the plugin does not open a browser automatically.
 
-1. Start the beginner guide: create the first backup
-2. Check whether backups are healthy
-3. Run an existing backup
-4. Find and restore files
-5. Add a computer, server or NAS
-6. Diagnose failed tasks and health issues
-7. View reports and protection risks
-8. All features (advanced users)
+Authorization follows the connected account, not a fixed read-only scope. Use `wizard help` to filter the goal-oriented home menu and the two-level Feature Help defined in `SKILL.md`; show only actionable entries and one invitation to pick a number or describe a goal. Do not append the installation examples to the menu. Selecting the beginner guide starts a session-only, one-question-at-a-time flow over existing read-only discovery and confirmed workflows. When a user describes a directory instead of giving an absolute path, verify bounded candidate paths on the selected source Agent and ask the user to choose or confirm the returned directory before preparing a configuration. Once a verified directory is selected, do not ask for a duplicate directory confirmation; show repository and policy choices together. Backup, restore, configuration and automatic installation still require checklist confirmation. Choosing a remote Windows source in the advanced source flow can return a short-lived console-equivalent installation command without executing it. Never work around an unavailable or denied operation.
 
-If the connection is not verified, do not report an organization or present
-capabilities as available. Business changes require a reviewed checklist and
-explicit confirmation.
+### Personal subscription and upgrades
 
-Authorization follows the connected account, not a fixed read-only scope. Use `wizard help` to filter the goal-oriented home menu and the advanced two-level navigation defined in `SKILL.md`; show only actionable entries and one invitation to pick a number or describe a goal. Do not append the installation examples to the menu. Selecting the beginner guide starts a session-only, one-question-at-a-time flow over existing read-only discovery and confirmed workflows. When a user describes a directory instead of giving an absolute path, verify bounded candidate paths on the selected source Agent and ask the user to choose or confirm the returned directory before preparing a configuration. Once a verified directory is selected, do not ask for a duplicate directory confirmation; show repository and policy choices together. Backup, restore, configuration and automatic installation still require checklist confirmation. Choosing a remote Windows source in the advanced source flow can return a short-lived console-equivalent installation command without executing it. Never work around an unavailable or denied operation.
+Choose **9** or ask “What plan am I on?” to see your current subscription, managed backup storage, and HFL AI Tokens. Say **Compare plans** to see prices, allowances, and which upgrades your account can buy now. Information comes from the connected HFL instance; looking at plans never creates an order. If only viewing is available, the plugin will not offer payment actions.
+
+After you choose an eligible plan and cycle, click **Confirm upgrade in Stripe** to review and confirm the price in your browser without signing in to HyperFileLens. Alternatively, **Upgrade your plan in HyperFileLens** opens **Plans & Pricing** and uses ordinary console sign-in if needed. Use only one path. After paying you can close the browser and ask **Has my upgrade taken effect?** An interrupted backup or AI operation is not restarted automatically.
 
 In the beginner device choice, “2 Linux” goes straight to preparing a new Linux
 source. A bare “2” asks for the operating system once. Existing hosts are listed

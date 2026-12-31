@@ -407,6 +407,25 @@ class IntegrationKeyTests(APITestCase):
         self.member.save(update_fields=["is_active"])
         self.assertEqual(self.redeem(key_id, code).status_code, 403)
 
+    def test_context_reports_only_the_authenticated_users_key_expiration(self):
+        key_id = self.create_key(lifetimeMonths=0)
+        response = self.runtime.get(BASE + "context/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()["data"]["key_expires_at"])
+        expires_at = timezone.now() + timedelta(days=12)
+        IntegrationApiKey.objects.filter(pk=key_id).update(expires_at=expires_at)
+        response = self.runtime.get(BASE + "context/")
+        data = response.json()["data"]
+        self.assertEqual(data["user"]["name"], self.user.get_username())
+        self.assertEqual(datetime.fromisoformat(data["key_expires_at"]), expires_at)
+        self.assertNotIn(self.raw_key, response.content.decode())
+        self.assertNotIn(self.digest, response.content.decode())
+        IntegrationApiKey.objects.filter(pk=key_id).update(expires_at=timezone.now())
+        expired = self.runtime.get(BASE + "context/")
+        self.assertEqual(expired.status_code, 401)
+        self.assertEqual(expired.json()["data"]["code"], "AGENT_INTEGRATION.KEY_EXPIRED")
+        self.assertNotIn("key_expires_at", expired.json()["data"])
+
     def test_read_and_delete_the_same_key(self):
         key_id = self.create_key()
         response = self.runtime.get(BASE + "context/")
