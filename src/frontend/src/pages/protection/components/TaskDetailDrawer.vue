@@ -65,7 +65,7 @@ import { unregisterBusinessReasons, unregisterTaskReasonText, unregisterTaskSugg
 import HflErrorTechnicalDetails from '../../../components/feedback/HflErrorTechnicalDetails.vue'
 import { unregisterCleanupText } from '../../../lib/unregisterCleanupDisplay'
 import { cancelTask, getTask, listTaskEvents, type TaskEventRow, type TaskResourceRow, type TaskRow } from '../../../lib/taskApi'
-import { isRestoreTaskType } from '../../../lib/taskType'
+import { isRestoreTaskType, taskDisplayName } from '../../../lib/taskType'
 import { snapshotUsageFailureText, snapshotUsageReasonKey, type SnapshotUsageReason } from '../../../lib/snapshotUsageFailureDisplay'
 
 type TaskFetchInit = Parameters<typeof getTask>[1]
@@ -501,7 +501,7 @@ function formatTime(iso?: string | null) {
 }
 
 function taskDescription(row: TaskRow) {
-  return row.display_name || `${labelFor('taskType', row.task_type)} #${row.id}`
+  return taskDisplayName(row, type => labelFor('taskType', type)) || `${labelFor('taskType', row.task_type)} #${row.id}`
 }
 
 function payloadRecord(task?: TaskRow | null) {

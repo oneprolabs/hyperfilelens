@@ -58,6 +58,7 @@ const i18n = createI18n({
     executionHistory: 'Execution History',
     earlierRecords: 'Earlier records',
     triggerType: { system: 'System', manual: 'Manual', retry: 'Retry' },
+    taskType: { snapshot_delete: 'Localized snapshot removal' },
   } } } },
 })
 
@@ -99,6 +100,21 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.clearAllMocks()
+})
+
+describe('TaskDetailDrawer title', () => {
+  it.each([
+    ['snapshot_delete', 'Localized snapshot removal'],
+    ['Delete snapshot test-snapshot', 'Delete snapshot test-snapshot'],
+  ])('renders the appropriate title for %s', async (displayName, title) => {
+    vi.mocked(getTask).mockResolvedValue({
+      ...running, status: 'success', task_type: 'snapshot_delete', display_name: displayName,
+    })
+    const wrapper = mountDrawer()
+    await flushPromises()
+    expect(wrapper.get('.hfl-task-drawer__header-title').text()).toBe(title)
+    wrapper.unmount()
+  })
 })
 
 describe('TaskDetailDrawer live duration', () => {
