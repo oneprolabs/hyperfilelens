@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -51,20 +50,25 @@ func (e *Engine) startRepositoryWriteBudget(ctx context.Context, raw any) (conte
 	if raw == nil {
 		return ctx, nil, func() {}, nil
 	}
-	binary, err := e.kopiaBin(ctx)
-	if err != nil {
-		return ctx, nil, nil, err
-	}
-	probeCtx, cancelProbe := context.WithTimeout(ctx, 15*time.Second)
-	output, probeErr := exec.CommandContext(probeCtx, binary, "--help").CombinedOutput()
-	cancelProbe()
-	if probeErr != nil || !strings.Contains(string(output), "hfl-write-budget-v1") {
-		return ctx, nil, nil, errors.New("AGENT_UPGRADE_REQUIRED")
-	}
 	values, ok := raw.(map[string]any)
 	if !ok {
 		return ctx, nil, nil, errors.New("invalid repository write budget")
 	}
+	started := time.Now()
+	pathToKopia, err := e.kopiaBin(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx, nil, nil, ctx.Err()
+		}
+		return ctx, nil, nil, reportKopiaWriteBudgetProbeFailure(started, probeExecutableUnavailable)
+	}
+	binary, err := writeBudgetCapabilities.check(ctx, pathToKopia)
+	if err != nil {
+		return ctx, nil, nil, err
+	}
+	// Do not select a different executable if configuration changes after
+	// the probe. Downstream Kopia calls must use the checked path.
+	ctx = context.WithValue(ctx, writeBudgetKopiaBinaryKey{}, binary)
 	if values["read_only"] == true {
 		return context.WithValue(ctx, writeBudgetReadOnlyContextKey{}, true), nil, func() {}, nil
 	}
@@ -179,6 +183,11 @@ func writeBudgetFailure(err error, result map[string]any) Result {
 	}
 	result["error_code"] = err.Error()
 	message := "Repository write capacity could not be authorized. Try again later."
+	var probeErr kopiaWriteBudgetProbeError
+	if errors.As(err, &probeErr) {
+		result["probe_failure"] = string(probeErr)
+		return Result{Status: "failed", Result: result, Error: probeErr.message()}
+	}
 	switch err.Error() {
 	case "STORAGE.WRITE_BUDGET_EXCEEDED":
 		message = "The repository or its owner's storage limit has been reached. Free space or increase the limit before retrying."
@@ -203,6 +212,11 @@ func writeBudgetFailure(err error, result map[string]any) Result {
 		message = "Repository write authorization is no longer active."
 	case "AGENT_UPGRADE_REQUIRED":
 		message = "Upgrade Kopia to support repository write budgets."
+	}
+	if errors.Is(err, context.Canceled) {
+		message = "Task was canceled before repository write capacity was authorized."
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		message = "Task deadline expired before repository write capacity was authorized."
 	}
 	return Result{Status: "failed", Result: result, Error: message}
 }

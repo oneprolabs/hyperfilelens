@@ -678,6 +678,17 @@ func (e *Engine) nasLeases() *nasLeaseRegistry {
 }
 
 func (e *Engine) kopiaBin(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if binary, ok := ctx.Value(writeBudgetKopiaBinaryKey{}).(kopiaWriteBudgetBinary); ok {
+		started := time.Now()
+		if binary.changed() {
+			reportKopiaWriteBudgetProbeFailure(started, probeBinaryChanged)
+			return "", errors.New(probeBinaryChanged.message())
+		}
+		return binary.path, ctx.Err()
+	}
 	path, err := kopia.Resolve(e.current().KopiaPath)
 	if err != nil {
 		return "", err
