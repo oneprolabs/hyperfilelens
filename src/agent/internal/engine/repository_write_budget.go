@@ -8,11 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -46,61 +44,31 @@ func repositoryWriteBudgetEnv(ctx context.Context, env map[string]string) map[st
 	return result
 }
 
-var (
-	errWriteBudgetProbeFailed  = errors.New("repository write budget capability check failed")
-	errWriteBudgetProbeTimeout = errors.New("repository write budget capability check timed out")
-)
-
-func probeRepositoryWriteBudget(ctx context.Context, binary string, timeout time.Duration) error {
-	probeCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	started := time.Now()
-	output, err := exec.CommandContext(probeCtx, binary, "--help").CombinedOutput()
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	// An unsuccessful invocation provides no evidence about capabilities.
-	// Do not expose CLI output: startup diagnostics can contain private data.
-	if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
-		slog.WarnContext(ctx, "kopia_write_budget_probe_timed_out", "elapsed", time.Since(started))
-		return errWriteBudgetProbeTimeout
-	}
-	if err != nil {
-		var exit *exec.ExitError
-		exitCode := -1
-		if errors.As(err, &exit) {
-			exitCode = exit.ExitCode()
-		}
-		slog.WarnContext(ctx, "kopia_write_budget_probe_failed", "elapsed", time.Since(started), "exit_code", exitCode)
-		return errWriteBudgetProbeFailed
-	}
-	if !bytes.Contains(output, []byte("hfl-write-budget-v1")) {
-		return errors.New("AGENT_UPGRADE_REQUIRED")
-	}
-	return nil
-}
-
 // One endpoint is issued at authenticated task delivery. The URL destination
 // always comes from this Agent's configuration, never a task-supplied host.
 func (e *Engine) startRepositoryWriteBudget(ctx context.Context, raw any) (context.Context, *writebudget.Broker, func(), error) {
 	if raw == nil {
 		return ctx, nil, func() {}, nil
 	}
-	binary, err := e.kopiaBin(ctx)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx, nil, nil, ctx.Err()
-		}
-		slog.WarnContext(ctx, "kopia_write_budget_probe_binary_unavailable")
-		return ctx, nil, nil, errWriteBudgetProbeFailed
-	}
-	if err := probeRepositoryWriteBudget(ctx, binary, 15*time.Second); err != nil {
-		return ctx, nil, nil, err
-	}
 	values, ok := raw.(map[string]any)
 	if !ok {
 		return ctx, nil, nil, errors.New("invalid repository write budget")
 	}
+	started := time.Now()
+	pathToKopia, err := e.kopiaBin(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx, nil, nil, ctx.Err()
+		}
+		return ctx, nil, nil, reportKopiaWriteBudgetProbeFailure(started, probeExecutableUnavailable)
+	}
+	binary, err := writeBudgetCapabilities.check(ctx, pathToKopia)
+	if err != nil {
+		return ctx, nil, nil, err
+	}
+	// Do not select a different executable if configuration changes after
+	// the probe. Downstream Kopia calls must use the checked path.
+	ctx = context.WithValue(ctx, writeBudgetKopiaBinaryKey{}, binary)
 	if values["read_only"] == true {
 		return context.WithValue(ctx, writeBudgetReadOnlyContextKey{}, true), nil, func() {}, nil
 	}
@@ -215,6 +183,13 @@ func writeBudgetFailure(err error, result map[string]any) Result {
 	}
 	result["error_code"] = err.Error()
 	message := "Repository write capacity could not be authorized. Try again later."
+	var probeErr kopiaWriteBudgetProbeError
+	if errors.As(err, &probeErr) {
+		// Keep the existing failure code understood by the control plane.
+		result["error_code"] = "STORAGE.WRITE_BUDGET_UNAVAILABLE"
+		result["probe_failure"] = string(probeErr)
+		return Result{Status: "failed", Result: result, Error: probeErr.message()}
+	}
 	switch err.Error() {
 	case "STORAGE.WRITE_BUDGET_EXCEEDED":
 		message = "The repository or its owner's storage limit has been reached. Free space or increase the limit before retrying."
@@ -237,14 +212,13 @@ func writeBudgetFailure(err error, result map[string]any) Result {
 		message = "Previous repository writes remain unconfirmed. Contact your administrator to reconcile storage usage."
 	case "STORAGE.WRITE_BUDGET_EXECUTION_CLOSED", "STORAGE.WRITE_BUDGET_UNAUTHORIZED":
 		message = "Repository write authorization is no longer active."
-	case errWriteBudgetProbeTimeout.Error():
-		result["error_code"] = "STORAGE.WRITE_BUDGET_UNAVAILABLE"
-		message = "The Kopia capability check for repository write budgets timed out. Retry the operation."
-	case errWriteBudgetProbeFailed.Error():
-		result["error_code"] = "STORAGE.WRITE_BUDGET_UNAVAILABLE"
-		message = "Could not verify Kopia support for repository write budgets. Check that the Agent can run Kopia, then retry."
 	case "AGENT_UPGRADE_REQUIRED":
 		message = "Upgrade Kopia to support repository write budgets."
+	}
+	if errors.Is(err, context.Canceled) {
+		message = "Task was canceled before repository write capacity was authorized."
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		message = "Task deadline expired before repository write capacity was authorized."
 	}
 	return Result{Status: "failed", Result: result, Error: message}
 }

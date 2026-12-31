@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,6 +29,7 @@ func TestRepositoryWriteBudgetUsesConfiguredPlaneAndSettles(t *testing.T) {
 	const path = "/api/v1/storage/write-budgets/550e8400-e29b-41d4-a716-446655440000/"
 	var mu sync.Mutex
 	var actions []string
+	runners := make(map[string]int)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != path || r.Header.Get("X-Node-Token") != "node-secret" || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("a", 64) {
 			t.Error("authority or endpoint mismatch")
@@ -40,6 +42,7 @@ func TestRepositoryWriteBudgetUsesConfiguredPlaneAndSettles(t *testing.T) {
 		}
 		mu.Lock()
 		actions = append(actions, stringValue(body["action"]))
+		runners[stringValue(body["runner_id"])]++
 		mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"started": true, "settled": true, "sequence": 1, "granted_bytes": 128})
 	}))
@@ -53,10 +56,51 @@ func TestRepositoryWriteBudgetUsesConfiguredPlaneAndSettles(t *testing.T) {
 		t.Fatal("budget missing from process environment")
 	}
 	closeExecution()
+	// Tasks use separate Engines. Reusing capability evidence must not reuse
+	// the previous budget execution or its closure.
+	second := New(e.provider)
+	_, _, closeSecond, err := second.startRepositoryWriteBudget(context.Background(), map[string]any{"path": path, "token": strings.Repeat("a", 64)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeSecond()
 	mu.Lock()
 	defer mu.Unlock()
-	if len(actions) != 2 || actions[0] != "start" || actions[1] != "settle" {
+	if strings.Join(actions, ",") != "start,settle,start,settle" || len(runners) != 2 || runners[""] != 0 {
 		t.Fatalf("unexpected actions: %v", actions)
+	}
+}
+
+func TestRepositoryWriteBudgetFailedProbeStopsSnapshotDelete(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	root := t.TempDir()
+	bin, executed := filepath.Join(root, "kopia"), filepath.Join(root, "delete-invoked")
+	// Even if the failed subprocess emitted the marker, it is not evidence.
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --help ]; then\n  echo 'hfl-write-budget-v1 secret=private-value' >&2\n  exit 1\nfi\ntouch %q\n", executed)
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("failed probe contacted the write budget coordinator")
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	e := New(staticConfigProvider{cfg: &model.AgentConfig{KopiaPath: bin, APIBaseURL: server.URL, DataDir: root}})
+	out := e.Run(t.Context(), Command{ID: "delete", Kind: "snapshot.delete", Payload: map[string]any{
+		"args": []any{"snapshot", "delete", "test", "--delete"},
+		"write_budget": map[string]any{
+			"path":  "/api/v1/storage/write-budgets/550e8400-e29b-41d4-a716-446655440000/",
+			"token": strings.Repeat("a", 64),
+		},
+	}}, nil)
+	if out.Status != "failed" || out.Result["error_code"] != "STORAGE.WRITE_BUDGET_UNAVAILABLE" ||
+		out.Result["probe_failure"] != "exit_failed" || strings.Contains(out.Error, "private-value") {
+		t.Fatalf("unexpected result: %#v", out)
+	}
+	if _, err := os.Stat(executed); !os.IsNotExist(err) {
+		t.Fatalf("snapshot command ran after the probe failed: %v", err)
 	}
 }
 
@@ -161,7 +205,7 @@ func TestRepositoryWriteBudgetProbeRejectsFailedOrUnsupportedKopia(t *testing.T)
 	}
 }
 
-func TestRepositoryWriteBudgetProbeTimeoutIsNotAnUpgrade(t *testing.T) {
+func TestRepositoryWriteBudgetHelpStopsAtContextDeadline(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
 	}
@@ -169,12 +213,9 @@ func TestRepositoryWriteBudgetProbeTimeoutIsNotAnUpgrade(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'hfl-write-budget-v1'\nexec sleep 30\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	err := probeRepositoryWriteBudget(t.Context(), bin, 100*time.Millisecond)
-	if !errors.Is(err, errWriteBudgetProbeTimeout) {
-		t.Fatalf("expected capability check timeout, got %v", err)
-	}
-	out := writeBudgetFailure(err, nil)
-	if out.Status != "failed" || out.Result["error_code"] != "STORAGE.WRITE_BUDGET_UNAVAILABLE" || !strings.Contains(out.Error, "timed out") {
-		t.Fatalf("unexpected timeout result: %#v", out)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := kopiaWriteBudgetHelp(ctx, bin); err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatalf("expected the help process to fail on deadline, got %v", err)
 	}
 }
