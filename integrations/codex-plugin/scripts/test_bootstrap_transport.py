@@ -39,30 +39,43 @@ class BootstrapTransportTests(unittest.TestCase):
         self.assertEqual(json.loads(buffer.getvalue().split("=", 1)[1]),
                          {"version": "0.7.1", "installation": "installed", "connection": "failed"})
 
-    def test_verification_never_reports_an_organization_from_an_unverified_context(self):
+    def test_verification_never_reports_identity_from_a_different_instance_or_key(self):
         command = ["python", "-I", "-S", "verified-cli.py"]
-        cases = (({"instance": "https://other.example.test", "organization": {"name": "Wrong organization"}},
-                  {"verification": "context_unverified"}),
-                 ({"instance": "https://hfl.example.test", "organization": {"name": "Verified organization"}},
-                  {"verification": "verified", "organization": "Verified organization"}))
-        for identity, expected in cases:
-            with self.subTest(expected=expected), patch.object(bootstrap, "call", side_effect=[
-                json.dumps(identity).encode(), b'{"tasks": []}',
-            ]):
-                self.assertEqual(bootstrap.verify_connection(command, Path("."), {}, "https://hfl.example.test"), expected)
-
-    def test_user_permission_connection_verifies_menu_without_requiring_backup_read_permission(self):
-        identity = {"instance": "https://hfl.example.test", "organization": {"name": "Verified organization"},
-                    "authorization": {"mode": "user_permissions"}}
-        for ready in (False, True):
-            with self.subTest(ready=ready), patch.object(bootstrap, "call", side_effect=[
-                json.dumps(identity).encode(),
-                json.dumps({"topics": [{"id": "1", "flows": []}], "operations_ready": ready}).encode(),
+        origin = "https://hfl.example.test"
+        identity = {"instance": origin, "organization": {"name": "Test organization"},
+                    "user": {"name": "verified-user"}, "key_id": ID}
+        expected = {"verification": "verified", "organization": "Test organization", "user": "verified-user", "instance": origin}
+        cases = ((dict(identity, instance="https://other.example.test"), {"verification": "context_unverified"}),
+                 (dict(identity, key_id="other-key"), {"verification": "context_unverified"}),
+                 (identity, expected))
+        for value, result in cases:
+            with self.subTest(expected=result), patch.object(bootstrap, "call", side_effect=[
+                json.dumps(value).encode(), b'{"tasks": []}',
             ]) as call:
-                result = bootstrap.verify_connection(["verified-cli"], Path("."), {}, "https://hfl.example.test")
-                self.assertEqual(result, {"verification": "verified", "organization": "Verified organization",
-                                          "authorization": "user_permissions", "operations_ready": ready})
-                self.assertEqual(call.call_args[0][0], ["verified-cli", "wizard", "help"])
+                self.assertEqual(bootstrap.verify_connection(command, Path("."), {}, origin, ID), result)
+                self.assertEqual(call.call_count, 2 if result == expected else 1)
+
+    def test_verified_receipt_carries_only_public_metadata_and_key_validity(self):
+        origin = "https://hfl.example.test"
+        identity = {"instance": origin, "organization": {"name": "Verified organization"}, "user": {"name": "verified-user"},
+                    "key_id": ID, "authorization": {"mode": "user_permissions"}, "secret": "private-fixture-value"}
+        args = SimpleNamespace(connect_stdin=True, origin=origin, key_id=ID)
+        for ready, values in ((True, {"key_expires_at": "2027-03-31T18:00:00+08:00"}),
+                              (True, {"key_expires_at": None}), (False, {}), (True, {"key_expires_at": "invalid"})):
+            output = io.StringIO()
+            with self.subTest(ready=ready, values=values), contextlib.redirect_stdout(output), \
+                 patch.object(bootstrap, "connect_device", return_value="connected"), \
+                 patch.object(bootstrap, "call", side_effect=[
+                     json.dumps({**identity, **values}).encode(),
+                     json.dumps({"topics": [{"id": "1", "flows": []}], "operations_ready": ready}).encode(),
+                 ]) as call:
+                bootstrap.report_installation(args, ["python", "-I", "-S", "verified-cli.py"], Path("."), {}, "0.15.29", "0.15.28", False)
+            receipt = json.loads(output.getvalue().split("=", 1)[1])
+            self.assertEqual(receipt, {"version": "0.15.29", "previous_version": "0.15.28", "installation": "upgraded",
+                                      "connection": "connected", "verification": "verified", "organization": "Verified organization",
+                                      "user": "verified-user", "instance": origin, "authorization": "user_permissions",
+                                      "operations_ready": ready, **(values if values.get("key_expires_at") != "invalid" else {})})
+            self.assertEqual(call.call_args[0][0][-2:], ["wizard", "help"])
 
     def test_lan_compatibility_is_forwarded_only_as_a_mode_not_as_a_credential_argument(self):
         args = SimpleNamespace(origin="https://192.0.2.10:11443", key_id=ID, standalone=False, allow_unverified_tls=True)

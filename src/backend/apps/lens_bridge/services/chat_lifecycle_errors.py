@@ -56,6 +56,9 @@ def _safe_quota_meta(value: Any) -> dict[str, Any]:
         and str(safe.get("quota_type") or "")
         in _PRODUCT_VISIBLE_ORGANIZATION_QUOTAS
     )
+    if (safe.get("scope") == "personal_subscription" and safe.get("quota_type") == "ai_tokens"
+            and value.get("upgrade_meter") == "tokens"):
+        safe["upgrade_meter"] = "tokens"
     if not organization_meter_is_visible:
         for key in ("limit", "used", "requested", "unknown_size"):
             safe.pop(key, None)

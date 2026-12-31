@@ -379,7 +379,7 @@ class WizardHelpView(WizardView):
             filter_create=file_filter, filter_edit=wizard_rules.can_edit(request, "file_filter_rule"),
             deletions=deletions,
         )
-        return Response({"authorization": "user_permissions", "operations_ready": ready, "navigation_version": 2, "topics": [
+        data = {"authorization": "user_permissions", "operations_ready": ready, "navigation_version": 2, "topics": [
             {"id": "1", "topic": "backup", "flows": [
                 {"id": "1.1", "flow": "backup_existing", "title": "Run a backup of an already configured backup source",
                  "availability": "confirmable" if run else "draft_only", "scope": "all_configured_paths",
@@ -456,7 +456,17 @@ class WizardHelpView(WizardView):
         ], "credential_templates": "unavailable",
             "destructive_operations": "review_and_confirm" if deletions else "unavailable",
             "deletion_operations": deletions,
-        })
+        }
+        if capability := wizard_navigation.personal_subscription(request):
+            data["personal_subscription"] = capability
+            flows = [
+                {"id": "6.1", "flow": "view_personal_plan_catalog", "availability": "permission_scoped_read"},
+                {"id": "6.2", "flow": "start_personal_upgrade", "availability":
+                 "confirmable" if capability["checkout_available"] else "unavailable"},
+                {"id": "6.3", "flow": "check_personal_upgrade_status", "availability": "permission_scoped_read"},
+            ]
+            data["topics"].append({"id": "6", "topic": "personal_subscription", "flows": flows})
+        return Response(data)
 
 
 class WizardChecklistView(WizardView):

@@ -8,7 +8,7 @@ const { t } = useI18n()
 const id = useId()
 const guide = 'agentIntegration.usageGuide'
 const activeTab = ref('install')
-const prompts = ['help', 'recentBackups', 'firstBackup', 'advanced'] as const
+const prompts = ['help', 'recentBackups', 'firstBackup', 'allFeatures'] as const
 const installSteps = ['generate', 'send', 'verify'] as const
 const capabilities = ['checkBackups', 'configureBackups', 'restoreFiles'] as const
 type PromptKey = typeof prompts[number]
@@ -143,7 +143,12 @@ onBeforeUnmount(resetCopyFeedback)
 </template>
 
 <style scoped>
-.agent-usage { min-width: 0; container-type: inline-size; }
+.agent-usage {
+  /* Keep the absolute .sr-only announcement inside the page's scroll container. */
+  position: relative;
+  min-width: 0;
+  container-type: inline-size;
+}
 .agent-usage :deep(.el-tabs__header) { margin-block-end: 4px; }
 .agent-usage :deep(.el-tabs__item) { padding-inline: 12px; }
 .agent-usage :deep(.el-tabs__item:first-child) { padding-inline-start: 0; }

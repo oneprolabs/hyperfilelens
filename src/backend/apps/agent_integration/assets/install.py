@@ -319,7 +319,7 @@ def install(args):
 
 def report_installation(args, command, root, env, version, previous, unchanged):
     outcome = installation_outcome(previous, version, unchanged)
-    # The receipt contains no credential, command input, or connection payload.
+    # The receipt contains only status and allowlisted metadata, never a credential.
     result = {"version": version, "installation": outcome, "connection": "not_requested"}
     if previous and re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", previous):
         result["previous_version"] = previous
@@ -328,7 +328,7 @@ def report_installation(args, command, root, env, version, previous, unchanged):
             result["connection"] = "failed"
             result["connection"] = connect_device(args, command, root, env)
             if len(command) > 3 and GUIDE in release_files(version):
-                result.update(verify_connection(command, root, env, args.origin))
+                result.update(verify_connection(command, root, env, args.origin, args.key_id))
         else:
             print("No connection was requested. Generate a complete installation and connection prompt in HFL to connect.", flush=True)
     finally:
@@ -365,14 +365,25 @@ def connect_device(args, command, root, env):
     return "connected"
 
 
-def verify_connection(command, root, env, origin):
+def verify_connection(command, root, env, origin, key_id):
     try:
         identity = json.loads(call(command + ["context", "--json"], root, env))
         organization = identity["organization"]["name"]
-        if canonical_origin(identity.get("instance") or "") != canonical_origin(origin) or not isinstance(organization, str) or not organization:
+        user = identity["user"]["name"]
+        instance = canonical_origin(identity["instance"])
+        if (instance != canonical_origin(origin) or identity.get("key_id") != key_id
+                or not isinstance(organization, str) or not organization
+                or not isinstance(user, str) or not user):
             raise ValueError
     except (Failure, ValueError, TypeError, KeyError, AttributeError):
         return {"verification": "context_unverified"}
+    metadata = {"organization": organization, "user": user, "instance": instance}
+    if "key_expires_at" in identity:
+        expiry = identity["key_expires_at"]
+        if expiry is None or isinstance(expiry, str) and re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})", expiry,
+        ):
+            metadata["key_expires_at"] = expiry
     if isinstance(identity.get("authorization"), dict) and identity["authorization"].get("mode") == "user_permissions":
         try:
             menu = json.loads(call(command + ["wizard", "help"], root, env))
@@ -382,16 +393,16 @@ def verify_connection(command, root, env, origin):
                     or type(menu.get("operations_ready")) is not bool):
                 raise ValueError
         except (Failure, ValueError, AttributeError):
-            return {"verification": "capabilities_unverified", "organization": organization}
-        return {"verification": "verified", "organization": organization, "authorization": "user_permissions",
+            return {**metadata, "verification": "capabilities_unverified"}
+        return {**metadata, "verification": "verified", "authorization": "user_permissions",
                 "operations_ready": menu["operations_ready"]}
     try:
         tasks = json.loads(call(command + ["backup", "tasks", "list", "--page", "1", "--page-size", "1", "--json"], root, env))
         if not isinstance(tasks.get("tasks"), list):
             raise ValueError
     except (Failure, ValueError, AttributeError):
-        return {"verification": "backup_read_unverified", "organization": organization}
-    return {"verification": "verified", "organization": organization}
+        return {**metadata, "verification": "backup_read_unverified"}
+    return {**metadata, "verification": "verified"}
 
 
 def shell_command(target, argv):

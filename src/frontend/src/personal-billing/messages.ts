@@ -1,6 +1,19 @@
 import zhCopy from '../../../../language-packs/packs/zh-hans/frontend/personal-subscription.json'
 
 const enCopy = {
+  pluginReviewTitle: "Confirm Subscription",
+  pluginReviewRefresh: "Check status",
+  pluginReviewLoading: "Checking your subscription…",
+  pluginReviewCancelled: "Review closed. If you opened Stripe already, check payment status before trying to pay again.",
+  pluginReviewSignInNote: "Sign in with the HFL account connected to your plugin to continue.",
+  pluginReviewSignIn: "Sign in to continue",
+  pluginReviewWrongAccount: "This review belongs to a different HFL account or organization. Switch to the account and organization connected to the plugin, then try again.",
+  pluginReviewUnavailable: "This subscription link is no longer available. Return to the plugin to check your payment status or get new links.",
+  pluginReviewRenewal: "Renews automatically at {price} ({interval}). You can turn off renewal in Subscription.",
+  pluginReviewEffective: "The new quota takes effect after HFL confirms payment. Stripe shows the final amount before charging.",
+  pluginReviewActive: "Your new quota is active. Return to the plugin to continue.",
+  pluginReviewPending: "Payment or activation is being confirmed. Do not pay again.",
+  pluginCheckoutReturnNote: "Return to the HyperFileLens plugin to check whether your subscription is active. Do not pay again before checking the status.",
   hflStripePaused: 'Stripe payments are off in this environment. No charge will be made.',
   hflPurchasesUnavailable: 'New subscriptions are not available right now.',
   monthlyUpgradeNote: 'Review the estimated prorated charge before continuing to Stripe.',

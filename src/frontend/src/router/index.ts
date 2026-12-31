@@ -1,5 +1,5 @@
 import { nextTick } from 'vue'
-import { accountRoutes } from '@ext/platform/personal-billing/contribution'
+import { accountRoutes, publicAccountRoutes } from '@ext/platform/personal-billing/contribution'
 import { createMemoryHistory, createRouter, createWebHistory } from 'vue-router'
 import { resolvePlatformOpsRoutes } from '../platform-ops/resolveRoutes'
 import { resolveTenantOpsRoutes } from '../ops/resolveRoutes'
@@ -82,6 +82,7 @@ export const router = createRouter({
     { path: '/auth/oauth/callback', component: OAuthCallbackPage },
     { path: '/auth/oauth/error', component: OAuthErrorPage },
     { path: '/auth/hfl-integration', component: lazyRoute(() => import('../pages/auth/DesktopIntegrationConsent.vue')) },
+    ...publicAccountRoutes,
     { path: desktopResultPath, component: lazyRoute(() => import('../pages/auth/DesktopIntegrationResult.vue')) },
     { path: '/agent-integration/desktop-authorizations', redirect: integrationOAuthPath },
     {

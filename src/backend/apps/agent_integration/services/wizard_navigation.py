@@ -2,10 +2,12 @@
 
 from types import SimpleNamespace
 
+from apps.agent_integration.models import IntegrationOAuthGrant
+from apps.agent_integration.services.oauth import WRITE_SCOPE
 from apps.iam.organization_policy import resolve_organization_policy
 from apps.iam.permission_catalog import resource_permission
 from apps.iam.query_authorization import request_authorization
-from common.extension_spi import get_authz_provider
+from common.extension_spi import get_authz_provider, get_quota_provider
 
 
 READ = "permission_scoped_read"
@@ -15,6 +17,20 @@ DENIED = "permission_denied"
 
 def availability(allowed):
     return CONFIRM if allowed else DENIED
+
+
+def personal_subscription(request):
+    """Optional extension navigation; do not fetch catalog or prices in help."""
+    if not request.is_secure() or getattr(request, "hfl_support_readonly", False):
+        return None
+    describe = getattr(get_quota_provider(), "personal_subscription_navigation", None)
+    if not callable(describe):
+        return None
+    return describe(request.auth.organization_id, allow_checkout=subscription_checkout_scope(request.auth))
+
+
+def subscription_checkout_scope(credential):
+    return not isinstance(credential, IntegrationOAuthGrant) or WRITE_SCOPE in credential.scopes
 
 
 def resource_flows(request, *, source_add, proxy_add, repository_types, policy_create, policy_edit,

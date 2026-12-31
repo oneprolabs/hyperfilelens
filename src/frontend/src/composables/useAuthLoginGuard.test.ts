@@ -87,6 +87,95 @@ describe('login route authentication guard', () => {
     expect(mocks.fetchDeployProfile).not.toHaveBeenCalled()
   })
 
+  it.each(['confirm', 'continue'])('lets a signed-out %s subscription link reach its own authorization check', async (mode) => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    mocks.fetchDeployProfile.mockResolvedValue(tenantProfile)
+    setStoredOrgKey('personal')
+    const next = vi.fn()
+    await mocks.guard?.({
+      path: `/auth/${mode}-subscription/10000000-0000-4000-8000-000000000001`,
+      query: { org: 'untrusted-org' }, meta: { pluginSubscriptionEntry: true },
+    }, { path: '/' }, next)
+    expect(next).toHaveBeenCalledExactlyOnceWith()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(getEffectiveOrgKey()).toBe('personal')
+  })
+
+  it.each([
+    '/auth/continue-subscription/not-an-intent',
+    '/account/subscription',
+  ])('never turns %s into a public checkout route', async (path) => {
+    mocks.fetchDeployProfile.mockResolvedValue(null)
+    const next = vi.fn()
+    await mocks.guard?.({ path, query: {}, meta: { pluginSubscriptionEntry: true } }, { path: '/' }, next)
+    expect(next).toHaveBeenCalledExactlyOnceWith('/login')
+  })
+
+  it('returns a signed-out Plans & Pricing visitor there after ordinary login', async () => {
+    mocks.fetchDeployProfile.mockResolvedValue(tenantProfile)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      data: { user: null, refresh_available: false },
+    })))
+    const next = vi.fn()
+    await mocks.guard?.({
+      path: '/account/subscription/plans', query: {}, meta: { personalBilling: true },
+    }, { path: '/' }, next)
+    expect(next).toHaveBeenCalledExactlyOnceWith({
+      path: '/login', query: { redirect: '/account/subscription/plans' },
+    })
+  })
+
+  it('sends a signed-out Stripe Checkout return to a public, order-free status hint instead of login', async () => {
+    mocks.fetchDeployProfile.mockResolvedValue(tenantProfile)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      data: { user: null, refresh_available: false },
+    })))
+    const next = vi.fn()
+    await mocks.guard?.({
+      path: '/account/subscription/billing', query: { stripe_return: '1', order: '10000000-0000-4000-8000-000000000001' },
+      meta: { personalBilling: true },
+    }, { path: '/' }, next)
+    expect(next).toHaveBeenCalledExactlyOnceWith({ path: '/auth/subscription-payment-return', replace: true })
+  })
+
+  it('renders the Stripe return hint without loading a session or acting on query parameters', async () => {
+    mocks.fetchDeployProfile.mockResolvedValue(tenantProfile)
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const next = vi.fn()
+    setStoredOrgKey('personal')
+    await mocks.guard?.({
+      path: '/auth/subscription-payment-return', query: { org: 'untrusted-org' }, meta: { pluginSubscriptionEntry: true },
+    }, { path: '/' }, next)
+    expect(next).toHaveBeenCalledExactlyOnceWith()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(getEffectiveOrgKey()).toBe('personal')
+  })
+
+  it('does not make the private billing route public without a Stripe Checkout return', async () => {
+    mocks.fetchDeployProfile.mockResolvedValue(tenantProfile)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ data: { user: null } })))
+    const next = vi.fn()
+    await mocks.guard?.({
+      path: '/account/subscription/billing', query: { order: '10000000-0000-4000-8000-000000000001' },
+      meta: { personalBilling: true },
+    }, { path: '/' }, next)
+    expect(next).toHaveBeenCalledExactlyOnceWith('/login')
+  })
+
+  it('retains the operations-site boundary for a subscription link', async () => {
+    mocks.fetchDeployProfile.mockResolvedValue({
+      ...tenantProfile, site_role: 'ops', landing_path: '/platform-ops/overview',
+    })
+    const next = vi.fn()
+    await mocks.guard?.({
+      path: '/auth/continue-subscription/10000000-0000-4000-8000-000000000001',
+      query: {}, meta: { pluginSubscriptionEntry: true },
+    }, { path: '/platform-ops/overview' }, next)
+    expect(next).toHaveBeenCalledExactlyOnceWith('/platform-ops/overview')
+  })
+
   it('accepts a verified installation context without an invented tenant role', async () => {
     const fetch = vi.fn().mockResolvedValue(jsonResponse({
       user: {
