@@ -684,7 +684,10 @@ class PersonalUpgradeTests(unittest.TestCase):
         run.return_value.returncode = 0
         dest = "https://billing.stripe.com/private-session"
         self.assertTrue(hflctl.open_payment_browser(dest))
-        self.assertEqual(run.call_args.args, (["/usr/bin/osascript", "-l", "JavaScript", "-"],))
-        self.assertIn(dest.encode(), run.call_args.kwargs["input"])
-        self.assertEqual(run.call_args.kwargs["stdout"], hflctl.subprocess.DEVNULL)
-        self.assertEqual(run.call_args.kwargs["stderr"], hflctl.subprocess.DEVNULL)
+        run.assert_called_once()
+        # The .args and .kwargs aliases are not available on Python 3.6.
+        args, kwargs = run.call_args
+        self.assertEqual(args, (["/usr/bin/osascript", "-l", "JavaScript", "-"],))
+        self.assertIn(dest.encode(), kwargs["input"])
+        self.assertEqual(kwargs["stdout"], hflctl.subprocess.DEVNULL)
+        self.assertEqual(kwargs["stderr"], hflctl.subprocess.DEVNULL)
