@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"hyperfilelens/agent/internal/model"
 )
@@ -119,5 +121,60 @@ func TestRepositoryWriteBudgetTerminalResultContainsClosureReceipt(t *testing.T)
 	receipt, ok := out.Result["repository_write_budget"].(map[string]any)
 	if !ok || receipt["consumed_bytes"] != int64(0) || receipt["uncertain"] != false || receipt["runner_id"] == "" {
 		t.Fatalf("missing closure receipt after settlement outage: %#v", out)
+	}
+}
+
+func TestRepositoryWriteBudgetProbeRejectsFailedOrUnsupportedKopia(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	for _, tc := range []struct {
+		name, script, code, message string
+	}{
+		{"failed", "echo 'hfl-write-budget-v1 private diagnostic' >&2; exit 1", "STORAGE.WRITE_BUDGET_UNAVAILABLE", "Could not verify Kopia support"},
+		{"unsupported", "echo 'another help flag'", "AGENT_UPGRADE_REQUIRED", "Upgrade Kopia"},
+		{"missing", "", "STORAGE.WRITE_BUDGET_UNAVAILABLE", "Could not verify Kopia support"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), "kopia")
+			if tc.script != "" {
+				if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+tc.script+"\n"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				t.Error("repository budget was requested without positive capability evidence")
+				w.WriteHeader(http.StatusForbidden)
+			}))
+			defer server.Close()
+			e := New(staticConfigProvider{cfg: &model.AgentConfig{KopiaPath: bin, APIBaseURL: server.URL}})
+			out := e.Run(t.Context(), Command{ID: "test", Kind: "agent.ping", Payload: map[string]any{
+				"write_budget": map[string]any{
+					"path":  "/api/v1/storage/write-budgets/550e8400-e29b-41d4-a716-446655440000/",
+					"token": strings.Repeat("a", 64),
+				},
+			}}, nil)
+			if out.Status != "failed" || out.Result["error_code"] != tc.code || !strings.Contains(out.Error, tc.message) || strings.Contains(out.Error, "private diagnostic") {
+				t.Fatalf("unexpected probe failure: %#v", out)
+			}
+		})
+	}
+}
+
+func TestRepositoryWriteBudgetProbeTimeoutIsNotAnUpgrade(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	bin := filepath.Join(t.TempDir(), "kopia")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'hfl-write-budget-v1'\nexec sleep 30\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	err := probeRepositoryWriteBudget(t.Context(), bin, 100*time.Millisecond)
+	if !errors.Is(err, errWriteBudgetProbeTimeout) {
+		t.Fatalf("expected capability check timeout, got %v", err)
+	}
+	out := writeBudgetFailure(err, nil)
+	if out.Status != "failed" || out.Result["error_code"] != "STORAGE.WRITE_BUDGET_UNAVAILABLE" || !strings.Contains(out.Error, "timed out") {
+		t.Fatalf("unexpected timeout result: %#v", out)
 	}
 }

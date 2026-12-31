@@ -74,7 +74,7 @@ import {
   type TaskStatistics,
 } from '../../lib/taskApi'
 import type { TaskResourceRow } from '../../lib/taskApi'
-import { isRestoreTaskType } from '../../lib/taskType'
+import { isRestoreTaskType, taskDisplayName } from '../../lib/taskType'
 
 const { t, te } = useI18n()
 const { tableMaxHeight: resourceTableMaxHeight, containerRef: resourceTableRef } = useDrawerTableMaxHeight()
@@ -386,7 +386,8 @@ function payloadRecord(task?: TaskRow | null) {
 
 function taskDescription(task?: TaskRow | null) {
   if (!task) return t('ops.task.emptyMark')
-  return task.display_name || (task.current_step ? stepDisplayName(task.current_step, task.task_type) : labelFor('taskType', task.task_type))
+  return taskDisplayName(task, type => labelFor('taskType', type))
+    || (task.current_step ? stepDisplayName(task.current_step, task.task_type) : labelFor('taskType', task.task_type))
 }
 
 function durationText(start?: string | null, end?: string | null) {
@@ -1075,7 +1076,7 @@ watch(
               <template #default="{ row }">
                 <ResourceNameSummaryCell
                   class="hfl-table-no-tooltip"
-                  :name="row.display_name"
+                  :name="taskDescription(row)"
                   :summary="row.task_uuid"
                   kind="task"
                   :show-icon="false"
