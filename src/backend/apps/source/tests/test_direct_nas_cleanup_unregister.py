@@ -10,7 +10,14 @@ from rest_framework.test import APIClient
 from apps.iam.models import Membership, Organization
 from apps.node.models import Node, NodeTask
 from apps.node.services.internal import redis_store
-from apps.node.services.internal.node_lifecycle import NodeLifecycleError
+from apps.node.services.internal.node_lifecycle import (
+    NodeLifecycleError,
+    advance_node_lifecycle,
+)
+from apps.node.services.internal.uninstall_completion import (
+    attach_uninstall_completion,
+    complete_detached_uninstall,
+)
 from apps.protection.models import (
     BackupConfig,
     BackupSourceSnapshot,
@@ -330,6 +337,158 @@ class DirectNasCleanupUnregisterTests(TestCase):
         self.assertEqual(source_unregister.status, Task.Status.SUCCESS)
         self.assertTrue(self.agent.is_deleted)
         self.assertFalse(BackupConfig.objects.filter(pk=self.config.id).exists())
+
+    def _begin_unregister_before_disconnect(self) -> tuple[Task, NodeTask]:
+        """Start strict deregistration, then persist the Agent's disconnect."""
+        with (
+            mock.patch(
+                "apps.source.services.internal.backup_source_delete.agent_connection_status",
+                return_value="online",
+            ),
+            mock.patch(
+                "apps.storage.services.internal.repository_cleanup._execute_physical_cleanup",
+                return_value={"physical_cleanup": "deleted"},
+            ),
+            mock.patch(
+                "apps.node.services.internal.node_lifecycle.start_node_remove",
+                return_value={"state": "removing"},
+            ),
+        ):
+            waiting = delete_backup_sources(
+                org=self.org, ids=[f"agent:{self.agent.id}"],
+            )
+        parent = Task.objects.get(pk=waiting["task_id"])
+        now = timezone.now()
+        child = NodeTask.objects.create(
+            organization=self.org, node=self.agent, kind="agent.uninstall",
+            status=NodeTask.Status.RUNNING, accepted_at=now,
+            correlation_type="node.lifecycle",
+            correlation_id=f"remove:{self.agent.id}",
+            watchdog_deadline_at=now + timedelta(minutes=10),
+            payload={
+                "source_unregister_task_id": parent.pk,
+                "source_unregister_attempt": parent.retry_count,
+            },
+            result={"mode": "local_detached", "detached_at": now.isoformat()},
+        )
+        self.agent.availability = Node.Availability.OFFLINE
+        self.agent.status = Node.Status.REMOVING
+        self.agent.save(update_fields=["availability", "status", "updated_at"])
+        return parent, attach_uninstall_completion(task=child)
+
+    def _resume_unregister(self, parent: Task) -> dict:
+        return run_source_unregister_task(
+            organization_id=self.org.id, task_uuid=str(parent.task_uuid),
+        )
+
+    @mock.patch("apps.node.services.internal.node_lifecycle.start_node_remove")
+    def test_strict_unregister_waits_offline_for_its_detached_uninstall(
+        self, redispatch,
+    ) -> None:
+        parent, child = self._begin_unregister_before_disconnect()
+        waiting = self._resume_unregister(parent)
+        parent.refresh_from_db()
+        self.agent.refresh_from_db()
+        self.assertEqual(waiting["result"], "waiting")
+        self.assertEqual(waiting["pending_removals"][0]["task_id"], str(child.pk))
+        self.assertEqual(parent.status, Task.Status.RUNNING)
+        self.assertFalse(self.agent.is_deleted)
+        self.assertTrue(BackupConfig.objects.filter(pk=self.config.pk).exists())
+
+        token = child.payload["completion"]["token"]
+        with (
+            mock.patch(
+                "apps.node.tasks.lifecycle.advance_node_lifecycle_for_node.apply_async"
+            ),
+            mock.patch(
+                "apps.source.tasks.source_unregister."
+                "execute_source_unregister_task.apply_async"
+            ) as enqueue_parent,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            complete_detached_uninstall(token=token, cleanup_complete=True)
+            duplicate = complete_detached_uninstall(
+                token=token, cleanup_complete=True,
+            )
+            enqueue_parent.assert_not_called()
+
+        self.assertTrue(duplicate.idempotent)
+        enqueue_parent.assert_called_once_with(
+            kwargs={"task_id": parent.pk}, countdown=1,
+        )
+        self.assertEqual(self._resume_unregister(parent)["result"], "success")
+
+        parent.refresh_from_db()
+        self.agent.refresh_from_db()
+        self.assertEqual(parent.status, Task.Status.SUCCESS)
+        self.assertTrue(self.agent.is_deleted)
+        self.assertFalse(BackupConfig.objects.filter(pk=self.config.pk).exists())
+        redispatch.assert_not_called()
+
+    @mock.patch("apps.node.services.internal.node_lifecycle.start_node_remove")
+    def test_callback_between_finalize_check_and_dispatch_does_not_redispatch(
+        self, redispatch,
+    ) -> None:
+        from apps.source.services.internal import backup_source_delete
+
+        parent, child = self._begin_unregister_before_disconnect()
+        finalize = backup_source_delete._finalize_single_source_delete
+
+        def finalize_then_receive_callback(**kwargs) -> dict:
+            result = finalize(**kwargs)
+            complete_detached_uninstall(
+                token=child.payload["completion"]["token"], cleanup_complete=True,
+            )
+            return result
+
+        with mock.patch.object(
+            backup_source_delete, "_finalize_single_source_delete",
+            side_effect=finalize_then_receive_callback,
+        ):
+            waiting = self._resume_unregister(parent)
+        self.assertEqual(waiting["pending_removals"][0]["task_id"], str(child.pk))
+        self.assertEqual(self._resume_unregister(parent)["result"], "success")
+        redispatch.assert_not_called()
+
+    def test_detached_uninstall_timeout_still_fails_strict_unregister(self) -> None:
+        parent, child = self._begin_unregister_before_disconnect()
+        child.result["detached_at"] = (timezone.now() - timedelta(days=1)).isoformat()
+        child.save(update_fields=["result", "updated_at"])
+        advance_node_lifecycle(org=self.org, node=self.agent)
+
+        with self.assertRaises(BackupSourceDeleteFailed) as raised:
+            self._resume_unregister(parent)
+
+        child.refresh_from_db()
+        parent.refresh_from_db()
+        self.agent.refresh_from_db()
+        self.assertTrue(child.result["completion_timed_out_at"])
+        self.assertEqual(raised.exception.reasons[0].code, "agent_uninstall_failed")
+        self.assertEqual(parent.status, Task.Status.FAILED)
+        self.assertEqual(self.agent.status, Node.Status.DEREGISTRATION_FAILED)
+        self.assertFalse(self.agent.is_deleted)
+
+    def test_offline_unregister_does_not_wait_for_an_unstarted_uninstall(self) -> None:
+        parent, child = self._begin_unregister_before_disconnect()
+        child.result = {}
+        child.status = NodeTask.Status.PENDING
+        child.accepted_at = None
+        child.save(update_fields=["result", "status", "accepted_at"])
+
+        with self.assertRaises(BackupSourceDeleteFailed) as raised:
+            self._resume_unregister(parent)
+
+        self.assertEqual(raised.exception.reasons[0].code, "agent_offline")
+
+    def test_offline_unregister_does_not_adopt_another_attempt(self) -> None:
+        parent, child = self._begin_unregister_before_disconnect()
+        child.payload["source_unregister_attempt"] = parent.retry_count + 1
+        child.save(update_fields=["payload"])
+
+        with self.assertRaises(BackupSourceDeleteFailed) as raised:
+            self._resume_unregister(parent)
+
+        self.assertEqual(raised.exception.reasons[0].code, "lifecycle_in_progress")
 
     @mock.patch(
         "apps.storage.services.internal.repository_cleanup._execute_physical_cleanup"

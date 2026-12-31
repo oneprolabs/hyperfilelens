@@ -1039,20 +1039,35 @@ def source_needs_reset_protection(
     return pipeline is not None and int(pipeline.step) == PipelineStep.READY
 
 
+def _awaiting_detached_uninstall(task: NodeTask | None) -> bool:
+    """Use the same detached evidence as the node lifecycle timeout."""
+    from apps.node.services.internal.node_lifecycle import _is_detached_lifecycle_task
+
+    return (
+        task is not None
+        and task.kind == "agent.uninstall"
+        and task.status == NodeTask.Status.RUNNING
+        and _is_detached_lifecycle_task(task)
+    )
+
+
 def _assert_strict_delete_blockers(
     *,
     ctx: SourceDeleteContext,
     force: bool,
     allow_terminal_agent_uninstall: bool = False,
     allow_pending_agent_uninstall: bool = False,
+    awaiting_agent_uninstall_callback: bool = False,
 ) -> None:
     if force:
         return
     reasons: list[DeleteReason] = []
+    # A detached uninstall stops the Agent transport before reporting back.
     if (
         ctx.is_agent
         and ctx.agent_node is not None
         and not allow_terminal_agent_uninstall
+        and not awaiting_agent_uninstall_callback
     ):
         if agent_connection_status(node=ctx.agent_node) == CONNECTION_OFFLINE:
             reasons.append(
@@ -1533,8 +1548,21 @@ def _prepare_delete_batch(
                 and latest_remove_result.get("completion_received_at")
                 and bool(latest_remove_result.get("cleanup_complete"))
             )
-            owns_terminal_agent_uninstall = bool(
+            owns_latest_uninstall = bool(
                 owns_unregister
+                and latest_remove is not None
+                and int(latest_remove_payload.get("source_unregister_task_id") or 0)
+                == int(active_unregister.id)
+            )
+            matches_attempt = owns_latest_uninstall and (
+                int(latest_remove_payload.get("source_unregister_attempt") or 0)
+                == int(active_unregister.retry_count or 0)
+            )
+            awaiting_agent_uninstall_callback = (
+                matches_attempt and _awaiting_detached_uninstall(latest_remove)
+            )
+            owns_terminal_agent_uninstall = bool(
+                owns_latest_uninstall
                 and latest_remove is not None
                 and latest_remove.status
                 in {
@@ -1543,22 +1571,18 @@ def _prepare_delete_batch(
                     NodeTask.Status.TIMEOUT,
                     NodeTask.Status.CANCELED,
                 }
-                and int(latest_remove_payload.get("source_unregister_task_id") or 0)
-                == int(active_unregister.id)
-                and (
-                    int(latest_remove_payload.get("source_unregister_attempt") or 0)
-                    == int(active_unregister.retry_count or 0)
-                    or successful_prior_uninstall
-                )
+                and (matches_attempt or successful_prior_uninstall)
             )
         else:
             owns_terminal_agent_uninstall = False
             owns_lifecycle = False
+            awaiting_agent_uninstall_callback = False
         _assert_strict_delete_blockers(
             ctx=ctx,
             force=force,
             allow_terminal_agent_uninstall=owns_terminal_agent_uninstall,
             allow_pending_agent_uninstall=owns_lifecycle,
+            awaiting_agent_uninstall_callback=awaiting_agent_uninstall_callback,
         )
         if ctx.nas_resource is not None:
             policy_blocker = _nas_policy_sync_blocker(organization_id=org.id, ctx=ctx)
@@ -2677,6 +2701,7 @@ def _execute_source_unregister_work(
     direct_cleanup_failures_by_source: dict[str, list[dict[str, Any]]] = {}
     direct_retained_by_source: dict[str, list[str]] = {}
 
+    pending_removals: list[dict[str, Any]] = []
     try:
         _renew_unregister_execution_lease(
             task=unregister_task,
@@ -2906,6 +2931,7 @@ def _execute_source_unregister_work(
                     unregister_task_id=unregister_task.id,
                     unregister_task_attempt=int(unregister_task.retry_count or 0),
                 )
+                pending_uninstall = summary.pop("pending_uninstall", None)
                 summary["repository_cleanup_tasks"] = direct_cleanup_by_source.get(
                     ctx.selectable_id, []
                 )
@@ -2938,7 +2964,11 @@ def _execute_source_unregister_work(
                 cleanup = summary.get("cleanup") or {}
                 for key in aggregate_cleanup:
                     aggregate_cleanup[key] += int(cleanup.get(key) or 0)
-                if summary.get("pending_removal"):
+                if pending_uninstall is not None:
+                    # The callback may commit before the dispatch phase. Keep
+                    # waiting on this child, never dispatch a replacement here.
+                    pending_removals.append(pending_uninstall)
+                elif summary.get("pending_removal"):
                     pending_after_commit.append(
                         (ctx.selectable_id, int(summary["node_id"]))
                     )
@@ -2995,8 +3025,6 @@ def _execute_source_unregister_work(
         progress=70,
         message="Cleaning up source endpoints",
     )
-
-    pending_removals: list[dict[str, Any]] = []
 
     def retain_pending_endpoint(selectable_id: str, node: Node) -> bool:
         """A fenced force operation need not wait forever for uninstall ACK."""
@@ -4980,6 +5008,27 @@ def _finalize_single_source_delete(
                 "cleanup_failures": remove_result.get("cleanup_failures") or [],
                 "retained_resources": remove_result.get("retained_resources") or [],
                 "warnings": [warning.as_dict() for warning in warnings],
+            }
+        if (
+            not force
+            and belongs_to_unregister
+            and remove_task is not None
+            and _awaiting_detached_uninstall(remove_task)
+        ):
+            return {
+                "source_id": ctx.selectable_id,
+                "source_name": ctx.display_name,
+                "pending_removal": True,
+                "node_id": node.id,
+                "pending_uninstall": {
+                    "source_id": ctx.selectable_id,
+                    "node_id": node.id,
+                    "task_id": str(remove_task.id),
+                    "operation_id": remove_task.correlation_id,
+                    "state": "removing",
+                },
+                "cleanup": cleanup,
+                "warnings": warning_payload,
             }
         conn = agent_connection_status(node=node)
         if conn == CONNECTION_OFFLINE:
