@@ -20,7 +20,7 @@
   padding: 0 16px;
 }
 
-.el-button:not(.is-text):not(.is-link):not(.el-button--primary):not(.el-button--danger):not(.el-button--warning):not(.el-button--success):not(.el-button--info):not(.el-button--small) {
+.el-button:not(.is-text):not(.is-link):not(.el-button--primary):not(.el-button--danger):not(.el-button--warning):not(.el-button--success):not(.el-button--info):not(.el-button--small):not(.is-disabled):not(:disabled) {
   padding: 0 16px;
   border-color: var(--color-border);
   color: var(--color-text-title);
@@ -157,8 +157,8 @@
   margin: 0;
 }
 
-.el-button:not(.is-text):not(.is-link):not(.el-button--primary):not(.el-button--danger):not(.el-button--warning):not(.el-button--success):focus,
-.el-button:not(.is-text):not(.is-link):not(.el-button--primary):not(.el-button--danger):not(.el-button--warning):not(.el-button--success):hover {
+.el-button:not(.is-text):not(.is-link):not(.el-button--primary):not(.el-button--danger):not(.el-button--warning):not(.el-button--success):not(.is-disabled):not(:disabled):focus,
+.el-button:not(.is-text):not(.is-link):not(.el-button--primary):not(.el-button--danger):not(.el-button--warning):not(.el-button--success):not(.is-disabled):not(:disabled):hover {
   color: var(--color-primary-hover) !important;
   background-color: transparent !important;
   border-color: var(--color-primary-hover) !important;
@@ -922,8 +922,8 @@
     border-color: var(--color-border, #2A2B35) !important;
     color: var(--color-text-title, #E2E2E2) !important;
   }
-  .el-button:not(.is-text):not(.is-link):not(.el-button--primary):not(.el-button--danger):focus,
-  .el-button:not(.is-text):not(.is-link):not(.el-button--primary):not(.el-button--danger):hover {
+  .el-button:not(.is-text):not(.is-link):not(.el-button--primary):not(.el-button--danger):not(.is-disabled):not(:disabled):focus,
+  .el-button:not(.is-text):not(.is-link):not(.el-button--primary):not(.el-button--danger):not(.is-disabled):not(:disabled):hover {
     background-color: var(--color-grey-3, #2a2b36) !important;
     border-color: var(--color-primary) !important;
     color: var(--color-primary) !important;

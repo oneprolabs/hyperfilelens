@@ -12,7 +12,17 @@ const legacyMaxYearlyMonthsSaved = 2
 const monthsPerYear = 12
 export const publicGatewayCapacityMiB = 100
 
-export type PlanId = typeof plans[number]['id']
+export type PlanId = string
+export interface DisplayPlan {
+  id: PlanId
+  storage: number
+  tokens: number
+  monthly: number
+  name?: string
+  description?: string
+  gatewayMiB?: number
+  prices?: Partial<Record<Cycle, number>>
+}
 export type Cycle = 'monthly' | 'yearly'
 export type OrderStatus = 'pending' | 'processing' | 'activating' | 'activationIssue' | 'paid' | 'failed' | 'cancelled' | 'superseded' | 'orderExpired' | 'replaced'
 export type Outcome = 'paid' | 'processing' | 'activating' | 'activationIssue' | 'failed'
