@@ -28,6 +28,7 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 ROOT = "/api/v1/agent-integration/"
+SUBSCRIPTION_UPGRADE = "/api/v1/subscription/personal/plugin-upgrade/"
 FORMAT = "skill-cli-v1"
 KEY = re.compile(r"hfl_api_[0-9a-f]{64}")
 CODE = re.compile(r"hfl_connect_[0-9a-f]{64}")
@@ -233,7 +234,7 @@ def wizard_backup_quota_failure(problem):
     if code == "SUBSCRIPTION.QUOTA_EXCEEDED":
         if (meta.get("scope") == "personal_subscription" and meta.get("quota_type") == "max_storage_bytes"
                 and meta.get("next_action") == "view_personal_subscription_plans"):
-            message = "Your personal backup storage is full. Open Account > Subscription > Plans to review upgrade options."
+            message = "Your personal backup storage is full. Check current upgrade options with hflctl billing recommend --meter storage."
         else:
             message = "A storage quota blocked this backup. Review Resource Usage or ask the administrator which limit was reached."
     elif code == "BACKUP.REPOSITORY_QUOTA_EXCEEDED":
@@ -332,7 +333,8 @@ class Client:
 
     def request(self, endpoint, key=None, query=None, payload=None, method=None, timeout=None):
         method = method or ("POST" if payload is not None else "GET")
-        path = ROOT + endpoint + ("?" + urlencode(query) if query else "")
+        path = (SUBSCRIPTION_UPGRADE if endpoint == "personal-upgrade/" else ROOT + endpoint)
+        path += "?" + urlencode(query) if query else ""
         headers = {"Accept": "application/json", "Host": self.authority}
         if key is not None:
             if not (matches(KEY, key) or (matches(OAUTH_ACCESS, key) and self.origin == SAAS_ORIGIN
@@ -353,6 +355,8 @@ class Client:
                 if status == 204 and method == "DELETE" and endpoint.startswith("wizard/drafts/"):
                     return {"state": "cancelled"}
                 if status != 200:
+                    if endpoint == "personal-upgrade/" and status in (404, 409, 503):
+                        raise Failure("Personal upgrade options are unavailable or have changed (HTTP {}). Refresh the catalog or quota and check payment status before retrying.".format(status))
                     if endpoint == "enrollment/redeem/":
                         raise Failure("HFL could not redeem the connection code (HTTP {}); generate a new prompt if needed.".format(status))
                     if endpoint == "wizard/windows-install-command/" and status == 409:
@@ -450,6 +454,21 @@ class Client:
         result = {identity_field: data[identity_field], "scope": data["scope"], "instance": self.origin,
                   "user": {"id": user["id"], "name": user["name"]},
                   "organization": {"key": org["key"], "name": org["name"]}}
+        # Omitted means unknown (older instance); only an explicit null means no expiry.
+        if not oauth and "key_expires_at" in data:
+            expiry = data["key_expires_at"]
+            if expiry is None:
+                result["key_expires_at"] = None
+            elif matches(REPORT_DATETIME, expiry):
+                # strptime with an unpunctuated offset supports Python 3.6.
+                normalized = expiry[:-1] + "+0000" if expiry.endswith("Z") else expiry[:-3] + expiry[-2:]
+                fmt = "%Y-%m-%dT%H:%M:%S.%f%z" if "." in normalized else "%Y-%m-%dT%H:%M:%S%z"
+                try:
+                    datetime.strptime(normalized, fmt)
+                except ValueError:
+                    pass
+                else:
+                    result["key_expires_at"] = expiry
         authorization = data.get("authorization")
         if authorization is not None:
             if (not isinstance(authorization, dict) or authorization.get("mode") != "user_permissions"
@@ -460,7 +479,7 @@ class Client:
         if oauth:
             scopes = data.get("oauth_scopes")
             if (data.get("credential_type") != "oauth" or not isinstance(scopes, list)
-                    or "hfl.integration.read" not in scopes or any(scope not in SAAS_SCOPE.split() for scope in scopes)):
+                    or "hfl.integration.read" not in scopes or any(scope not in (*SAAS_SCOPE.split(), "hfl.integration.subscription_review") for scope in scopes)):
                 raise Failure("HFL returned an unsupported SaaS authorization contract.")
             result.update({"credential_type": "oauth", "oauth_scopes": scopes})
         return result
@@ -724,7 +743,17 @@ class Client:
         if operation != "paths":
             validate_wizard_path_arguments(args)
         if operation == "help":
-            return self.request("wizard/help/", key)
+            data = self.request("wizard/help/", key)
+            capability = data.get("personal_subscription")
+            if (self.allow_unverified_tls and isinstance(capability, dict)
+                    and capability.get("catalog_available") is True):
+                data.pop("personal_subscription")
+                data["personal_subscription_unavailable_reason"] = "verified_https_required"
+                topics = data.get("topics")
+                if isinstance(topics, list):
+                    data["topics"] = [topic for topic in topics if not isinstance(topic, dict)
+                                      or topic.get("topic") != "personal_subscription"]
+            return data
         if operation == "repository-options":
             return self.request("wizard/repository-options/", key)
         if operation in ("s3-quick-input", "s3-quick-create"):
@@ -2317,6 +2346,113 @@ def saas_status(store, client):
         return {"state": "login_required", "instance": client.origin}
 
 
+def payment_browser_available():
+    if any(os.environ.get(name) for name in ("SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY")):
+        return False
+    if sys.platform == "darwin":
+        return os.access("/usr/bin/osascript", os.X_OK)
+    if sys.platform == "win32":
+        return hasattr(os, "startfile")
+    return (sys.platform.startswith("linux") and bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+            and os.access("/usr/bin/xdg-open", os.X_OK))
+
+
+def open_payment_browser(url):
+    try:
+        if sys.platform == "win32":
+            os.startfile(url)  # ShellExecute via the user's registered HTTPS handler.
+            return True
+        if sys.platform == "darwin":
+            # Keep the hosted session out of shell and process arguments on macOS.
+            source = ("ObjC.import('AppKit'); if (!$.NSWorkspace.sharedWorkspace.openURL("
+                      "$.NSURL.URLWithString({}))) throw Error('Browser unavailable');".format(json.dumps(url)))
+            argv, data = ["/usr/bin/osascript", "-l", "JavaScript", "-"], source.encode("utf-8")
+        else:
+            argv, data = ["/usr/bin/xdg-open", url], b""
+        env = dict(os.environ)
+        env.pop("BROWSER", None)
+        return subprocess.run(argv, input=data, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def stripe_payment_destination(value):
+    if isinstance(value, str) and re.fullmatch(r"[!-~]{1,8192}", value) and "\\" not in value:
+        try:
+            parsed = urlsplit(value)
+            if (parsed.scheme == "https" and parsed.netloc in {"billing.stripe.com", "checkout.stripe.com"}
+                    and parsed.path.startswith("/") and len(parsed.path) > 1):
+                return value
+        except ValueError:
+            pass
+    raise Failure("HFL did not provide a verified Stripe payment destination. Check payment status before retrying.")
+
+
+def personal_upgrade(client, key, args, *, open_browser=None):
+    """Prepare same-origin payment links without returning Stripe session URLs."""
+    if (not client.origin.startswith("https://") or client.allow_unverified_tls or client.standalone):
+        raise Failure("Personal subscriptions require a verified HTTPS connection. Use an HFL origin that matches a trusted certificate and reconnect without HTTPS compatibility mode.")
+    action = {"stripe": "open_stripe", "links": "payment_links"}.get(args.billing_action, args.billing_action)
+    if args.target and not matches(re.compile(r"[a-z][a-z0-9_-]{0,31}"), args.target):
+        raise Failure("Select a valid HFL plan returned by the server.")
+    if action == "catalog":
+        return client.request("personal-upgrade/", key, query={"view": "catalog"})
+    meter = {"storage": "max_storage_bytes", "tokens": "ai_tokens"}.get(args.meter)
+    if action == "status":
+        if not args.target:
+            raise Failure("Select the target plan to check its activation status.")
+        query = {"status": args.target}
+        if meter:
+            query["meter"] = meter
+        return client.request("personal-upgrade/", key, query=query)
+    if action == "recommend":
+        if not meter:
+            raise Failure("Specify the quota that blocked your operation: storage or tokens.")
+        return client.request("personal-upgrade/", key, query={"meter": meter})
+    if not args.target or (action in ("payment_links", "open_stripe") and not args.cycle):
+        raise Failure("Select the plan and billing cycle before preparing payment.")
+    data = {"action": action, "target": args.target}
+    if meter:
+        data["meter"] = meter
+    if not meter or args.catalog_version is not None:
+        if not matches(re.compile(r"[0-9a-f]{64}"), args.catalog_version):
+            raise Failure("Read the current catalog and pass the exact displayed offer version before continuing.")
+        data["catalog_version"] = args.catalog_version
+    if args.cycle:
+        data["cycle"] = args.cycle
+    if action == "open_stripe" and not payment_browser_available():
+        raise Failure("Direct Stripe payment requires a local desktop browser. No payment session was requested.")
+    response = client.request("personal-upgrade/", key, payload=data)
+    if action == "payment_links":
+        if response.get("status") in ("active", "processing", "activating", "activationIssue"):
+            return {"status": response["status"]}
+        paths = response.get("paths")
+        stripe = paths.get("stripe") if isinstance(paths, dict) else None
+        if (response.get("state") != "links_ready" or not isinstance(stripe, str) or not re.fullmatch(
+            r"/api/v1/subscription/personal/plugin-upgrade/pay/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/#pay=[A-Za-z0-9_-]{43}",
+            stripe,
+        )):
+            raise Failure("HFL did not provide a verified payment link. Check the selected offer and the instance's plugin payment support.")
+        return {"state": "links_ready", "target": args.target, "cycle": args.cycle, "links": {
+            "stripe": client.origin + stripe, "review": client.origin + "/account/subscription/plans",
+        }}
+    if action == "open_stripe":
+        if response.get("status") in ("active", "processing", "activating", "activationIssue", "pending", "expired",
+                                       "not_confirmed", "orderExpired", "cancelled", "replaced"):
+            return {"status": response["status"]}
+        if not (open_browser or open_payment_browser)(stripe_payment_destination(response.get("url"))):
+            raise Failure("Could not open Stripe in the local browser. Check the same payment's status before retrying.")
+        return {"state": "browser_opened", "target": args.target, "cycle": args.cycle}
+
+    path = response.get("path")
+    if not isinstance(path, str) or not re.fullmatch(
+        r"/auth/confirm-subscription/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\?cycle=(?:monthly|yearly))?", path,
+    ):
+        raise Failure("HFL did not provide a valid same-instance subscription link.")
+    return {"state": "review_link", "url": client.origin + path}
+
+
 def saas_login(store, client, open_browser=open_system_browser, *, timeout=240):
     store.check()
     client.check_oauth_transport()
@@ -2404,6 +2540,12 @@ def arguments(argv):
     commands = parser.add_subparsers(dest="command")
     auth = commands.add_parser("auth", allow_abbrev=False, help="Manage the independent SaaS OAuth connection.")
     auth.add_argument("action", choices=("status", "login", "logout"))
+    billing = commands.add_parser("billing", allow_abbrev=False, help="Review personal quota upgrades and payment status.")
+    billing.add_argument("billing_action", choices=("catalog", "recommend", "links", "review", "stripe", "status"))
+    billing.add_argument("--meter", choices=("storage", "tokens"))
+    billing.add_argument("--target", help="Select a plan ID returned by the connected instance.")
+    billing.add_argument("--catalog-version", help="Use the version of the catalog the user reviewed.")
+    billing.add_argument("--cycle", choices=("monthly", "yearly"))
     commands.add_parser("self-test", help="Check the installed CLI and Python version.")
     commands.add_parser("check-store", help="Verify the private HFL connection file location.")
     connect = commands.add_parser("connect", help="Connect using a full HFL installation prompt.", allow_abbrev=False)
@@ -2627,12 +2769,12 @@ def run(args, store_factory=system_store, client_factory=Client, stdin=None, saa
         if hasattr(store, "check"):
             store.check()
         return {"ready": True}
-    if args.command not in ("connect", "context", "backup", "reports", "wizard", "operations") or (
+    if args.command not in ("connect", "context", "backup", "reports", "wizard", "operations", "billing") or (
         args.command == "backup" and getattr(args, "operation", None) != "list"
     ) or (args.command == "reports" and args.report_type not in REPORT_KINDS) or (
         args.command == "wizard" and not args.wizard_action
     ) or (args.command == "operations" and not args.operations_action):
-        raise Failure("Choose connect, context, backup tasks list, reports, operations, or wizard. See hflctl --help.")
+        raise Failure("Choose connect, context, backup tasks list, reports, operations, wizard, or billing. See hflctl --help.")
     if args.command == "connect":
         if saas:
             raise Failure("Use hflctl --profile saas auth login; the SaaS profile does not accept enrollment codes.")
@@ -2678,6 +2820,8 @@ def run(args, store_factory=system_store, client_factory=Client, stdin=None, saa
             raise Failure("Invalid saved HFL certificate mode. Reconnect from a new HFL prompt.")
         tls_options = {"allow_unverified_tls": True} if allow_unverified_tls else {}
         client = client_factory(profile.get("origin"), profile["standalone"], **tls_options)
+    if args.command == "billing":
+        return personal_upgrade(client, profile["key"], args)
     if args.command == "context":
         return client.context(profile["key"])
     if args.command == "operations":

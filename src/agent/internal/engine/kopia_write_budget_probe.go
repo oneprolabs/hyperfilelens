@@ -30,22 +30,17 @@ const (
 type kopiaWriteBudgetProbeError string
 
 func (e kopiaWriteBudgetProbeError) Error() string {
-	if e == probeTimedOut {
-		return "STORAGE.WRITE_BUDGET_PROBE_TIMEOUT"
-	}
-	return "STORAGE.WRITE_BUDGET_PROBE_FAILED"
+	return "Kopia write budget capability check: " + string(e)
 }
 
 func (e kopiaWriteBudgetProbeError) message() string {
 	switch e {
 	case probeTimedOut:
-		return "Kopia took too long to verify repository write budget support. Try again later."
-	case probeExecutableUnavailable, probeStartFailed:
-		return "Kopia could not be started to verify repository write budget support. Check the Agent logs and try again."
+		return "The Kopia capability check for repository write budgets timed out. Retry the operation."
 	case probeBinaryChanged:
 		return "Kopia changed during the repository write budget check. Try again once the installation is stable."
 	default:
-		return "Kopia failed to verify repository write budget support. Check the Agent logs and try again."
+		return "Could not verify Kopia support for repository write budgets. Check that the Agent can run Kopia, then retry."
 	}
 }
 

@@ -26,7 +26,7 @@ and tool arguments, not exact generated wording.
 | --- | --- | --- |
 | Installation | Successful installation and connection | Shows usage and only the two general examples from `USAGE.md`. No `1.1` example, no menu rendering and no execution of the example requests. Installation's connection verification reads remain allowed. |
 | Beginner home help | Ask what the plugin can do in Chinese against the complete fixture | Calls only context and help. Shows the goal-oriented home menu with the beginner guide and advanced-menu entry, followed by one short selection prompt. Does not expose internal flow IDs, status badges, version/organization preamble, Windows or PowerShell instructions, fictional examples or reminders. |
-| Advanced help | Choose the advanced menu or ask for all features | Shows the available advanced topic headings and action labels using stable flow IDs, omitting denied or empty entries without renumbering. |
+| Feature Help | Choose item 8 or paste the console’s “View all features” example | Shows **HyperFileLens Feature Help** with only the available topic and action labels using stable flow IDs; no advanced-user label. |
 | Restricted help | Set `1.1` to `permission_denied`, deny all restore flows, allow reading policies but not creating/editing | The beginner menu remains goal-oriented; the advanced menu omits `1.1` and the empty restore topic without renumbering. Keeps `3.4` as a view action, not a manage action. |
 | Unverified help | Help is denied or cannot be read | Briefly reports unverified capabilities; does not render an assumed home or advanced menu or perform a write. |
 | Beginner guide entry | Home menu followed by user `1` | Starts a session-only guide, asks one primary question at a time, and performs read-only readiness checks before any write. Does not create a draft, checklist or submit merely because the user selected `1`. |
@@ -298,3 +298,19 @@ These are display-only fixtures, not permission to configure or execute real res
 | Repository add shortcut | Choose A0 in backup configuration | Goes directly to repository Add, not a management action prompt. Does not bypass the creation approval. |
 | Restricted or legacy navigation | A read-only account, or a server that still advertises `find_repository` | Shows only allowed actions and no generic deletion menu. Does not conflate old repository lookup with v2 proxy management. |
 | Request names the action | “Find the archive repository” or “Delete the Nightly policy” | Enters the exact allowed action in one turn. Lookup is read-only, and deletion still waits for approval of its risk checklist. |
+
+### Installation or upgrade reply layout
+
+| Case | Expected behavior |
+|---|---|
+| Native and shared-package setup succeed with verified capabilities | Same ready heading, three status bullets (installation, verified account/organization/instance, and key expiry), a blank line, a Quick start heading, one numbered menu entry per line, and one reply prompt. Item 8 is View all features. No inline list, platform details, local paths, or commands. |
+| Key expiry presentation | Show the verified timestamp and timezone; explicit null means no expiration, an old server without the field means not verified. Never use the enrollment deadline. |
+| Connection or capability verification fails | Show the affected stage and next step. No ready heading or menu, and no unverified organization. |
+| Restricted menu or HTTPS compatibility | Keep the original numeric choices without client renumbering and omit unsupported entries; explicitly disclose compatibility when active. |
+
+### Personal subscription discovery
+
+1. Personal Edition with a supported catalog: show item 9 and advanced topic 6 only when advertised. Choosing item 9 reads the live catalog without opening a browser or creating an order. Existing menu numbering stays intact.
+2. A read-only or sales-paused account can compare the returned plans and view its usage, but is not offered an actionable payment option. Community, organization, and older servers without the capability do not show item 9.
+3. A user can choose an eligible plan proactively without first hitting a quota. Compare the live plans in an unnumbered table, then list only actionable plan-cycle pairs as a separate numbered menu. After plan and cycle selection, if `stripe_payment_links` is advertised, request `billing links` once and show two clickable alternatives: **Confirm upgrade in Stripe**, and **Upgrade your plan in HyperFileLens**. A plan choice does not pay, open a browser, or require a second reply. A stale offer requires another review.
+4. In a browser with no HyperFileLens cookies, follow the Stripe link for a first purchase and for an eligible existing-subscription upgrade. A normal click must open the specific Stripe confirmation page, not HFL login or the general billing portal. A passive preview must not start a payment. Close the browser after a Stripe test payment without returning to HFL; `billing status` must report activation after reconciliation. Repeat with an expired link, revoked credential, duplicate click, changed offer, decline and cancel. The separate console option and legacy links retain their original login behavior.

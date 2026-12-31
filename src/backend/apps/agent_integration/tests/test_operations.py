@@ -45,6 +45,19 @@ class OperationsTests(APITestCase):
         return override_settings(HFL_INTEGRATION_OPERATIONS_KEY_IDS=keys, HFL_INTEGRATION_OPERATIONS_AUDIT_KEY_IDS=keys,
                                  HFL_INTEGRATION_WIZARD_KEY_IDS=keys)
 
+    def test_task_upgrade_hint_is_only_for_the_connected_storage_owner(self):
+        meta = {"scope": "personal_subscription", "quota_type": "max_storage_bytes", "user_id": self.user.pk}
+        task = Task.objects.create(organization_id=self.org.pk, task_type=Task.Type.BACKUP, status=Task.Status.FAILED,
+                                   error_code="SUBSCRIPTION.QUOTA_EXCEEDED", result_payload={"error_meta": meta})
+        url = BASE + f"operations/tasks/{task.task_uuid}/"
+        own = self.client.get(url, secure=True).json()["data"]["diagnosis"]
+        self.assertEqual(own["upgrade_meter"], "storage")
+        meta["user_id"] = self.user.pk + 1
+        task.save(update_fields=["result_payload"])
+        other = self.client.get(url, secure=True).json()["data"]["diagnosis"]
+        self.assertNotIn("upgrade_meter", other)
+        self.assertNotIn("user_id", other)
+
     def test_task_is_account_type_and_tenant_scoped_and_excludes_raw_diagnostics(self):
         task = Task.objects.create(organization_id=self.org.pk, task_type=Task.Type.RESTORE, status=Task.Status.FAILED,
                                    display_name="Private label", error_code="private-error", error_message="private-message",

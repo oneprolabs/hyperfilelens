@@ -331,8 +331,16 @@ let sessionWatchdogChecking = false
 let sessionExpiredHandling = false
 let sessionNoticeSubscriptionStarted = false
 
+const subscriptionPaymentReturn = '/auth/subscription-payment-return'
+
+function isPluginSubscriptionPath(path: string): boolean {
+  return path === subscriptionPaymentReturn
+    || /^\/auth\/(?:confirm|continue)-subscription\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/.test(path)
+}
+
 function isPublicSessionPath(path: string): boolean {
-  return path === desktopResultPath || ['/impersonation/', '/login', '/register', '/auth/oauth/callback', '/auth/oauth/error'].some(publicPath => path.startsWith(publicPath))
+  return path === desktopResultPath || isPluginSubscriptionPath(path)
+    || ['/impersonation/', '/login', '/register', '/auth/oauth/callback', '/auth/oauth/error'].some(publicPath => path.startsWith(publicPath))
 }
 
 async function redirectToLoginForSession(
@@ -525,12 +533,18 @@ export function setupAuthGuard() {
     }
     const publicPaths = ['/login', '/register', '/auth/oauth/callback', '/auth/oauth/error']
     const isPublicPath = publicPaths.some(path => to.path.startsWith(path))
+    const isPluginSubscriptionEntry = to.meta.pluginSubscriptionEntry === true && isPluginSubscriptionPath(to.path)
+    const isStripeCheckoutReturn = to.meta.personalBilling === true && to.path === '/account/subscription/billing'
+      && to.query.stripe_return === '1' && typeof to.query.order === 'string'
+      && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(to.query.order)
+    const signedOutReturn = isStripeCheckoutReturn ? { path: subscriptionPaymentReturn, replace: true } : '/login'
     const isPlatformOpsPath = to.path.startsWith('/platform-ops')
     if (!isPublicPath && !isPlatformOpsPath && to.path !== '/account/setup') {
       const profile = await fetchDeployProfile()
       // Never mount a tenant shell before the serving site's role is known.
-      if (profile === null) {
-        next('/login')
+      // Subscription entry is a standalone page; its API still gates access.
+      if (profile === null && !isPluginSubscriptionEntry) {
+        next(signedOutReturn)
         return
       }
       const siteRedirect = operationsSiteRedirect(to.path, profile)
@@ -538,6 +552,12 @@ export function setupAuthGuard() {
         next(siteRedirect)
         return
       }
+    }
+    // Let the exact linked entry reach its own API before requiring a web session.
+    // Do not accept organization switches or bypass the operations-site redirect.
+    if (isPluginSubscriptionEntry) {
+      next()
+      return
     }
     // Admin Console deep links select a target, but only the backend decides
     // whether the authenticated actor may enter it. Never infer membership.
@@ -622,7 +642,7 @@ export function setupAuthGuard() {
           return
         }
         clearAuth()
-        next('/login')
+        next(signedOutReturn)
         return
       }
 
@@ -682,13 +702,20 @@ export function setupAuthGuard() {
           return
         }
 
-        // Preserve only the desktop OAuth continuation through sign-in.
-        next(to.path === desktopConsentPath
-          ? { path: '/login', query: { redirect: to.fullPath } } : '/login')
+        // An anonymous Stripe return shows no order details or asserted status.
+        // The integration can verify activation independently of this browser.
+        if (isStripeCheckoutReturn) {
+          next(signedOutReturn)
+          return
+        }
+        // Preserve the desktop OAuth continuation and the console Plans & Pricing
+        // deep link. The latter carries no checkout or organization parameters.
+        const loginTarget = to.path === desktopConsentPath ? to.fullPath
+          : to.meta.personalBilling === true && to.path === '/account/subscription/plans' ? to.path : null
+        next(loginTarget ? { path: '/login', query: { redirect: loginTarget } } : '/login')
         return
       } catch {
-        // Network error - redirect to login
-        next('/login')
+        next(signedOutReturn)
         return
       }
     }

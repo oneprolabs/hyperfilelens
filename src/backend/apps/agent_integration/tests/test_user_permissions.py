@@ -63,6 +63,7 @@ class UserPermissionOperationsTests(APITestCase):
         self.assertEqual(response.status_code, 200, response.data)
         help_data = response.json()["data"]
         self.assertEqual([topic["id"] for topic in help_data["topics"]], ["1", "2", "3", "4", "5"])
+        self.assertNotIn("personal_subscription", help_data)
         self.assertTrue(all(topic["flows"] for topic in help_data["topics"]))
         self.assertEqual(next(flow for flow in help_data["topics"][2]["flows"] if flow["id"] == "3.4")["create"], "confirmable")
         request_id = uuid.uuid4()

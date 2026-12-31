@@ -50,11 +50,19 @@ func TestKopiaWriteBudgetProbeTimeout(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), tc.parent)
 				defer cancel()
 				started := time.Now()
-				if _, err := cache.check(ctx, bin); !errors.Is(err, tc.want) {
+				_, err := cache.check(ctx, bin)
+				if !errors.Is(err, tc.want) {
 					t.Fatalf("probe returned %v, want %v", err, tc.want)
 				}
 				if elapsed, want := time.Since(started), min(tc.delay, tc.parent, 30*time.Second); elapsed != want {
 					t.Fatalf("probe took %s, want %s", elapsed, want)
+				}
+				if errors.Is(err, probeTimedOut) {
+					out := writeBudgetFailure(err, nil)
+					if out.Status != "failed" || out.Result["error_code"] != "STORAGE.WRITE_BUDGET_UNAVAILABLE" ||
+						out.Result["probe_failure"] != "timeout" || !strings.Contains(out.Error, "timed out") {
+						t.Fatalf("unexpected timeout result: %#v", out)
+					}
 				}
 			})
 		})

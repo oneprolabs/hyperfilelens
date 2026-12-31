@@ -94,6 +94,7 @@ class DesktopOAuthTests(APITestCase):
         self.assertEqual(data["organization"]["key"], self.company.key)
         self.assertEqual(data["credential_type"], "oauth")
         self.assertNotIn("key_id", data)
+        self.assertNotIn("key_expires_at", data)
         self.assertEqual(runtime.get(BASE + "context/?org=" + self.personal.key, secure=True).status_code, 403)
         self.assertEqual(runtime.get(BASE + "context/", HTTP_X_ORG_KEY=self.personal.key, secure=True).status_code, 403)
         self.browser.get(endpoint, secure=True, HTTP_X_ORG_KEY=self.personal.key)

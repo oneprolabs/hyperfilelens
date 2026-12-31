@@ -185,6 +185,8 @@ func writeBudgetFailure(err error, result map[string]any) Result {
 	message := "Repository write capacity could not be authorized. Try again later."
 	var probeErr kopiaWriteBudgetProbeError
 	if errors.As(err, &probeErr) {
+		// Keep the existing failure code understood by the control plane.
+		result["error_code"] = "STORAGE.WRITE_BUDGET_UNAVAILABLE"
 		result["probe_failure"] = string(probeErr)
 		return Result{Status: "failed", Result: result, Error: probeErr.message()}
 	}
